@@ -1,19 +1,18 @@
 <div align="center">
 
 <p>
-  <img src="web/public/icon.svg" width="112" height="112" alt="MailLite Logo" />
+  <img src="web/public/icon.svg" width="108" height="108" alt="MailLite Logo" />
 </p>
 
 <h1>MailLite</h1>
 
-<p><strong>Local multi-mailbox inbox &amp; OTP extractor · No AI mail reading · No telemetry</strong></p>
+<p><strong>Local multi-mailbox client &amp; OTP hub</strong></p>
 
-<p>Single-binary Go backend (no CGO) with native macOS, Windows, and Linux desktop apps</p>
+<p>Pure-Go single binary &amp; desktop apps · No AI reading · No telemetry</p>
 
 <p>
   <a href="https://github.com/jzPPP3333/MailLite/releases/latest"><img src="https://img.shields.io/github/v/release/jzPPP3333/MailLite?style=flat-square&label=Release&color=2563eb" alt="Release" /></a>
   <a href="https://github.com/jzPPP3333/MailLite/actions"><img src="https://img.shields.io/github/actions/workflow/status/jzPPP3333/MailLite/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-  <a href="https://github.com/jzPPP3333/MailLite/releases/latest"><img src="https://img.shields.io/badge/Desktop-macOS%20%7C%20Windows%20%7C%20Linux-6366f1?style=flat-square" alt="Desktop" /></a>
   <a href="https://github.com/jzPPP3333/MailLite/pkgs/container/maillite"><img src="https://img.shields.io/badge/GHCR-amd64%20%7C%20arm64-0ea5e9?style=flat-square&logo=docker&logoColor=white" alt="GHCR" /></a>
   <img src="https://img.shields.io/badge/Go-1.26%2B%20(CGO__ENABLED%3D0)-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Pure Go" />
   <a href="LICENSE"><img src="https://img.shields.io/github/license/jzPPP3333/MailLite?style=flat-square&color=10b981" alt="License" /></a>
@@ -23,7 +22,7 @@
 <p>
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#otp-and-query-api">OTP API</a> ·
+  <a href="#otp-api">OTP API</a> ·
   <a href="#reference">Reference</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -36,7 +35,7 @@
 
 <p>
   <img src="docs/screenshots/classic-workbench-en-v1.3.13.webp" width="49%" alt="Three-Pane Inbox" />
-  <img src="docs/screenshots/telemail-otp-bot-en-v1.3.13.webp" width="49%" alt="TeleMail OTP Bot and Audit Drawer" />
+  <img src="docs/screenshots/telemail-otp-bot-en-v1.3.13.webp" width="49%" alt="TeleMail View" />
 </p>
 
 <p>
@@ -45,43 +44,33 @@
 
 </div>
 
-MailLite is a self-hosted multi-mailbox client and OTP aggregator that runs on your own machine. The server compiles into a single 14–15 MB pure-Go binary (embedding the React UI and SQLite FTS5) and typically uses 30–50 MB of RAM with dozens of IMAP accounts, paired with Wails v3 desktop apps and Docker images. All credentials and mail stay encrypted on local disk.
-
-> [!NOTE]
-> Looking for the read-only edition with all SMTP, translation, push, and self-update code physically removed? See **[`jzPPP3333/maillite-onlyin`](https://github.com/jzPPP3333/maillite-onlyin)** (comparison in [EDITIONS.md](EDITIONS.md)).
-
-<details>
-<summary>Legacy MailLite Lite migration &amp; running both editions</summary>
-
-- **Legacy Lite users**: Uninstall older `MailLite Lite` (e.g. `v1.3.3`) and install `MailLite OnlyIn` from [maillite-onlyin Releases](https://github.com/jzPPP3333/maillite-onlyin/releases/latest) or switch to Full here. Both share `~/.mailbox-hub`.
-- **Running both editions**: Both apps share port `18888` and `~/.mailbox-hub`, so **do not run two default installs at once**. Use the portable build or a custom port and data directory for side-by-side use.
-
-</details>
+MailLite is a self-hosted multi-mailbox client and OTP aggregator that runs on your machine. The server compiles into a 16–17 MB pure-Go binary (embedding the pre-compressed React UI and SQLite FTS5) with `IMAP` and `Microsoft Graph` sync, paired with Wails v3 desktop apps and Docker images. All credentials and mail stay encrypted on local disk.
 
 ---
 
 ## Features
 
-- **Two Inbox Views (`/` & `/tg`)**: Switch between a 3-pane inbox and `TeleMail` sender-grouped chat, with Inbox/Sent/Spam folders, shared compose/drafts, attachment lightbox, and 5-second `Undo`.
-- **Desktop App (Wails v3)**: Switch at runtime between `Local` (built-in engine), `Attach` (local CLI), and `Remote` (NAS/Docker proxy), with tray unread dots, one-click OTP copy, and OS notifications.
-- **Local Privacy & Security**: Local regex OTP extraction with zero LLM SDKs, sandboxed HTML that blocks tracking pixels, secret masking before translation, and `AES-256-GCM` credential encryption.
-- **Split Routing & Mobile Access**: Routes international providers via proxy and Chinese providers `DIRECT`, fetches via `BODY.PEEK[]` without altering unread state, and supports QR PWA, Bark, Telegram Bot, and OTP APIs.
+- **Dual Views & Outbound Control**: Switch between `/` 3-pane inbox and `/tg` sender-grouped chat with Inbox/Sent/Spam folders, sender aliases, external SMTP relays, 5s Undo Send, scheduled send, and 5s Undo delete.
+- **Protocols & Scale**: Supports `IMAP`, `Microsoft Graph`, and native Google / Microsoft OAuth2 auto-refresh, plus multi-column paste import, staggered bulk checks, zero-disk ephemeral mode, and inline filtering for 100+ accounts.
+- **Search Operators & Regex**: Indexes messages and attachment filenames via SQLite FTS5 with `from:`, `to:`, `has:`, `is:`, `filename:` operators, RE2 regex matching, saved searches, and the `?` cheatsheet.
+- **Local Privacy & Anti-Tracking**: Extracts 4–8 digit OTPs locally without LLM SDKs; sanitizes HTML, proxies remote images per account while stripping trackers, and supports DKIM-verified RFC 8058 unsubscribe, `/s#token` read-only shares, and `.mlbak` backups.
+- **Desktop & Notifications**: Wails v3 desktop app switches at runtime between `Local`, `Attach`, and `Remote` (NAS/Docker) with tray OTP copy; supports QR PWA, NTFY, HMAC Webhooks, Bark, Telegram Bot, quiet hours, and redacted OTP APIs.
 
 ---
 
 ## Quick Start
 
-### 1. Desktop App (GUI)
+### Desktop
 
 Download packages from [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases/latest):
 
-| Platform | Package Files | Notes |
+| Platform | Packages | Notes |
 | --- | --- | --- |
-| **macOS** (11.0+) | `MailLite-Full-*-macos-arm64.dmg` / `x64.dmg` | Drag into `Applications`; if Gatekeeper blocks first launch, run `xattr -cr "/Applications/MailLite.app"` |
+| **macOS** (11.0+) | `MailLite-Full-*-macos-arm64.dmg` / `x64.dmg` | Drag to `Applications`; if blocked on first launch, run `xattr -cr "/Applications/MailLite.app"` |
 | **Windows** (10/11 x64) | `MailLite-Full-*-windows-x64-setup.exe` / `portable.zip` | Portable build includes `maillite.portable` and stores data in `./data/` |
-| **Linux** (x86_64) | `MailLite-Full-*-linux-amd64.deb` / `portable.tar.gz` | On Ubuntu 24.04+, `sudo apt install ./MailLite-Full-*.deb` pulls dependencies automatically |
+| **Linux** (x86_64) | `MailLite-Full-*-linux-amd64.deb` / `portable.tar.gz` | On Ubuntu 24.04+, run `sudo apt install ./MailLite-Full-*.deb` |
 
-### 2. Single-Binary CLI / Homebrew
+### CLI / Homebrew
 
 ```bash
 # One-line installer (macOS & Linux · verifies SHA256SUMS.txt)
@@ -94,7 +83,7 @@ brew install maillite && brew services start maillite
 ```
 
 <details>
-<summary>Manual binary download, background service &amp; in-place update</summary>
+<summary>Manual binary &amp; service</summary>
 
 ```bash
 tar -xzf maillite-full-v1.3.17-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
@@ -106,105 +95,76 @@ xattr -cr maillite-full-darwin-arm64
 
 </details>
 
-### 3. Docker / NAS (`amd64` + `arm64`)
+### Docker / NAS
 
-Automatically matches the host `/data` bind-mount `UID:GID` and drops root privileges on startup (works out of the box on fnOS, Synology, UGREEN, Unraid); attach from desktop via `Remote` mode.
+Matches the host `/data` bind-mount `UID:GID` and drops root privileges automatically (fnOS, Synology, UGREEN, Unraid); connect from desktop via `Remote` mode.
 
 ```bash
-# GHCR multi-arch image
 docker run -d --name maillite --restart unless-stopped -p 18888:18888 \
   -e TZ=UTC -e MAILBOX_ACCESS_PIN="your-passcode" -v ./maillite-data:/data ghcr.io/jzppp3333/maillite:latest
 
-# Docker Compose
+# Or via Docker Compose
 MAILBOX_ACCESS_PIN="your-passcode" docker compose up -d
 ```
 
 <details>
-<summary>Running behind Cloudflare Tunnel, Nginx, or Caddy</summary>
+<summary>Reverse proxy &amp; SSO</summary>
 
-1. Bind only to loopback and require authentication (`-p 127.0.0.1:18888:18888` in Docker, or `--host 127.0.0.1 --require-auth` with `MAILBOX_ACCESS_PIN`). Enable TOTP 2FA when exposed publicly:
-   ```bash
-   MAILBOX_ACCESS_PIN="your-passcode" maillite serve --host 127.0.0.1 --port 18888 --require-auth
-   cloudflared tunnel --url http://127.0.0.1:18888
-   ```
-2. Validates Cloudflare edge CIDRs and trusted proxy headers (`CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`); 5 failed attempts cool down only the caller's public IP for 10 minutes.
-3. `/api/events` sends a 20s heartbeat with `X-Accel-Buffering: no`. If using **Cloudflare Access**, set `/manifest.webmanifest`, `/tg-manifest.webmanifest`, `/icon*`, and `/tg-icon*` to `Bypass` so iOS *Add to Home Screen* can fetch PWA icons.
+1. Bind to loopback and require authentication (`-p 127.0.0.1:18888:18888` in Docker, or `--host 127.0.0.1 --require-auth` with `MAILBOX_ACCESS_PIN`); enable TOTP 2FA when exposed publicly.
+2. Validates Cloudflare edge CIDRs and trusted proxy headers, cooling down only the caller's IP for 10 minutes after 5 failed attempts; supports `MAILLITE_TRUSTED_PROXY_CIDRS` and `MAILLITE_PROXY_SECRET` for ForwardAuth SSO (Authelia / Authentik).
+3. `/api/events` sends a 20s heartbeat; if using Cloudflare Access, set `/manifest.webmanifest`, `/tg-manifest.webmanifest`, `/icon*`, and `/tg-icon*` to `Bypass`.
 
 </details>
 
 <details>
-<summary>Build from source (Go 1.26+ &amp; Node.js 20+)</summary>
+<summary>Build from source</summary>
 
 ```bash
-# CLI / Server (pure Go, CGO_ENABLED=0)
+# CLI & Server (Go 1.26+ & Node.js 20+, CGO_ENABLED=0)
 make build              # Build bin/mailbox-hub standalone binary
-make run                # Build & run server
 make test               # Run Go test suite with -race
-make release            # Cross-compile all 5 single-binary CLI targets into dist/
+make release            # Cross-compile 5 CLI targets into dist/
 
-# Wails v3 Desktop App (separate desktop/ Go module)
-make desktop-dmg                                      # macOS: build .app & .dmg
-./scripts/package-desktop-windows.ps1 -Edition full   # Windows: NSIS installer + portable .zip
-./scripts/package-desktop-linux.sh full               # Linux: .deb + portable .tar.gz
+# Wails v3 Desktop
+make desktop-dmg                                      # macOS .app & .dmg
+./scripts/package-desktop-windows.ps1 -Edition full   # Windows installer + portable .zip
+./scripts/package-desktop-linux.sh full               # Linux .deb + portable .tar.gz
 ```
 
 </details>
 
 ---
 
-## OTP and Query API
+## OTP API
 
-Open `Connect & Audit` (`Alt+I`) inside the pinned **OTP Bot** in `/tg` (or `Settings → Security & API`) to issue read-only `mht_*` tokens (via `Authorization: Bearer`, `X-API-Token`, or `?token=`) or mailbox/domain-scoped zero-content sub-bot tokens `mhb_*`. Long-polling wakes immediately from an in-memory event bus.
+Open `Connect & Audit` (`Alt+I`) inside **OTP Bot** in `/tg` (or `Settings → Security & API`) to issue read-only `mht_*` tokens or mailbox/domain-scoped zero-content sub-bot tokens `mhb_*`.
 
 ```bash
-# Wait up to 25s for a fresh OTP with redact=1 (omits snippet/body; supports Catch-All & +aliases)
+# Long-poll up to 25s for a fresh OTP (redact=1 omits snippet and body)
 curl -s -H "Authorization: Bearer mht_your_readonly_token" \
   "http://127.0.0.1:18888/api/v1/otp/latest?to=reg%2B01@catchall.dev&sender=github&after_id=120&wait=25s&redact=1"
 ```
 
 <details>
-<summary>Full API params, response example, zero-content sub-bot API (/api/bot/v1/*) &amp; custom CLI hook</summary>
+<summary>Parameters &amp; sub-bot API</summary>
 
-#### `GET /api/v1/otp/latest` Query Parameters
-
-| Query Param | Description |
+| Param | Description |
 | --- | --- |
-| `to` (or `email`) | Exact recipient match with Catch-All sub-address and `+` alias isolation (checks `X-Original-To` / `Envelope-To` / `Delivered-To`) |
-| `sender` (or `from`) | Case-insensitive substring match on sender address or display name (e.g. `github`, `openai`) |
-| `after_id` | Only match messages with `id > after_id` so parallel scripts skip older codes |
-| `within` | Time window (default `30m`; accepts `5m`, `300`, or `0` / `all` for no limit) |
-| `unread_only` | Set `1` to match unread messages only |
-| `wait` | Long-poll wait duration (e.g. `25s` or `25`, max `60s`); omit or `0` to return immediately |
-| `redact` | Set `1` to strip `snippet` and body text, returning only `otp_code`, `verify_url`, and envelope metadata |
-
-Example response with `redact=1`:
-```json
-{
-  "ok": true,
-  "found": true,
-  "id": 121,
-  "mailbox": "INBOX",
-  "otp_code": "849201",
-  "verify_url": "https://github.com/login/device/...",
-  "subject": "[GitHub] Please verify your device",
-  "from_name": "GitHub",
-  "from_address": "noreply@github.com",
-  "account_email": "master@gmail.com",
-  "to_address": "reg+01@catchall.dev",
-  "received_at": "2026-12-05T13:20:08Z"
-}
-```
-
-#### Additional Endpoints & Scoped Sub-Bot API
+| `to` (or `email`) | Exact recipient match with Catch-All and `+` alias isolation (checks top-most delivery header) |
+| `sender` (or `from`) | Case-insensitive substring match on sender address or name (e.g. `github`, `openai`) |
+| `after_id` | Match only messages with `id > after_id` |
+| `within` | Time window (default `30m`; pass `0` or `all` for no limit) |
+| `unread_only` | Pass `1` to match unread messages only |
+| `wait` | Long-poll wait duration (e.g. `25s`, max `60s`) |
+| `redact` | Pass `1` to return only `otp_code`, `verify_url`, and envelope metadata |
 
 - **`GET /api/v1/messages`**: Lists recent messages with `to`, `sender`, `within`, `only_otp=1`, `unread_only=1`, `redact=1`, and `limit=10`.
-- **Zero-Content Sub-Bot API (`/api/bot/v1/*`)**: Send `/newbot` in OTP Bot to create a scoped `mhb_*` token (header auth only via `Authorization: Bearer` or `X-Bot-Token`); never reads or returns subjects, snippets, bodies, or attachments:
+- **Zero-Content Sub-Bot API (`/api/bot/v1/*`)**: Send `/newbot` in OTP Bot to create a scoped `mhb_*` token (`Authorization: Bearer` or `X-Bot-Token` header only); never reads or returns subjects, bodies, or attachments:
   ```bash
   curl -s -H "Authorization: Bearer mhb_your_sub_bot_token" \
     "http://127.0.0.1:18888/api/bot/v1/otp/wait?to=reg%2B01@catchall.dev&platform=github&wait=25s&consume=1"
   ```
-  Also provides `GET /api/bot/v1/getMe`, `GET /api/bot/v1/otp/list`, and `GET /api/bot/v1/getUpdates?offset=0&timeout=20`.
-- **Custom Local CLI Hook**: Official builds do not bundle AI-agent mail-reading CLI subcommands; to compile custom local hooks yourself, see [docs/local-agent-extension.md](docs/local-agent-extension.md).
+- **Custom CLI Hook**: See [docs/local-agent-extension.md](docs/local-agent-extension.md) to build optional local CLI subcommands.
 
 </details>
 
@@ -213,61 +173,63 @@ Example response with `redact=1`:
 ## Reference
 
 <details>
-<summary>Keyboard Shortcuts (/ and /tg)</summary>
+<summary>Shortcuts &amp; search operators</summary>
 
-Automatically disabled while typing in form inputs or during IME composition:
+Automatically disabled inside form inputs and during IME composition:
 
 | Key | Scope | Action |
 | --- | --- | --- |
-| `⌘K` / `Ctrl + K` | `/` & `/tg` | Search & command palette (FTS5 search, copy OTP, switch reading mode & remote images) |
-| `J` / `K` (or `Alt + ↓ / ↑`) | `/` & `/tg` | Move to next / previous message or thread |
-| `C` | `/` & `/tg` | Open compose window |
-| `R` / `A` / `F` | `/` | Reply / Reply All / Forward current message |
-| `S` / `U` | `/` | Toggle Star / toggle Read & Unread |
-| `#` | `/` | Delete current message (shows 5-second `Undo` bar) |
-| `Alt + I` | `/tg` | Toggle right-hand sender OTP/attachment drawer (or `Connect & Audit` in OTP Bot) |
-| `Alt + B` | `/tg` | Collapse or expand left conversation list |
+| `⌘K` / `Ctrl + K` | `/` & `/tg` | Search & command palette |
+| `?` | `/` & `/tg` | Shortcuts & search operators cheatsheet |
+| `Alt + C` / `Option + C` | `/` & `/tg` | Copy OTP from current or latest email |
+| `Alt + F` / `Option + F` | `/` & `/tg` | Collapse or expand sidebar |
+| `J` / `K` | `/` & `/tg` | Next / previous message or thread |
+| `C` / `R` / `A` / `F` | `/` (`C` global) | Compose / Reply / Reply All / Forward |
+| `S` / `U` / `#` | `/` | Star / Read & Unread / Delete (5s Undo) |
+| `Alt + I` / `Alt + B` | `/tg` | Toggle right drawer / toggle left chat list |
+
+Search operators: `from:`, `to:`, `subject:"..."`, `has:attachment`, `has:otp`, `is:unread`, `-is:read`, `after:2026-01-01`, `filename:invoice`, `re:(?i)order-[0-9]{4}`.
 
 </details>
 
 <details>
-<summary>Built-in Provider Presets &amp; Bulk Import</summary>
+<summary>Providers &amp; bulk import</summary>
 
-Enter email and app password for automatic server setup. Bulk import accepts `email@example.com----app_password` or `email@example.com----app_password----proxy_url` (including `ip:port:user:pass`):
+Supports multi-column paste parsing (`email----password` or with proxy/token columns) and staggered concurrent verification:
 
-| Default Routing | Built-in Presets |
+| Default Routing | Presets |
 | --- | --- |
-| **Via Proxy** | `Gmail`, `Outlook / Hotmail / Microsoft 365` (OAuth2 `XOAUTH2` auto-refresh), `iCloud Mail`, `Fastmail`, `Yahoo Mail` (incl. `yahoo.co.jp`), `Yandex Mail`, `Zoho Mail` (`.com / .eu / .in / .com.au`) |
-| **Direct (`DIRECT`)** | `QQ Mail / Foxmail`, `NetEase 163 / 126 / yeah.net / 188.com / vip.163.com / vip.126.com` (`IMAP ID`), `Zoho China`, `Tencent Exmail`, `Alibaba Mail`, `Feishu Mail` |
-| **Custom IMAP / SMTP** | Any standard `SSL/TLS` server, with per-account SMTP and proxy overrides |
+| **Via Proxy** | `Gmail` (password or native OAuth2), `Outlook / Hotmail / Microsoft 365` (OAuth2 + `IMAP` / `Microsoft Graph`), `iCloud Mail`, `Fastmail`, `Yahoo Mail`, `Yandex Mail`, `Zoho Mail` |
+| **Direct** | `QQ Mail / Foxmail`, `NetEase 163 / 126 / yeah.net / 188.com / vip`, `Zoho China`, `Tencent Exmail`, `Alibaba Mail`, `Feishu Mail` |
+| **Custom** | Any `SSL/TLS` IMAP server and dedicated external SMTP relay, with per-account proxy overrides |
 
 </details>
 
 <details>
-<summary>CLI Flags &amp; Environment Variables</summary>
+<summary>CLI flags &amp; env vars</summary>
 
 | `serve` Flag | Default | Description |
 | --- | --- | --- |
-| `--host` | `0.0.0.0` | HTTP bind address (loopback guard active by default; LAN/remote access needs LAN toggle or `--require-auth`) |
-| `--port` | `18888` | HTTP listen port (pass `0` to pick a free port and write `runtime.json`) |
-| `--data-dir` | `~/.mailbox-hub` | Encrypted SQLite DB, master key, and attachment cache directory |
-| `--open` | `false` | Open the Web UI in the default browser on startup |
-| `--require-auth` | `false` | Require PIN (+ optional TOTP) on all requests; enabled by default in Docker |
-| `--auto-port-fallback` | `false` | Pick another free port automatically if the requested port is busy |
-| `--disable-keychain` | `false` | Skip macOS Keychain and use only the `0600` `.master.key` file |
+| `--host` / `--port` | `0.0.0.0` / `18888` | HTTP bind address & port (loopback guard active; `--port 0` picks a free port) |
+| `--data-dir` | `~/.mailbox-hub` | Encrypted SQLite DB, master key, and attachment cache |
+| `--open` | `false` | Open Web UI in default browser on startup |
+| `--require-auth` | `false` | Require PIN (+ optional TOTP) on all requests; default in Docker |
+| `--auto-port-fallback` | `false` | Pick another free port if busy |
+| `--disable-keychain` | `false` | Use only the `0600` `.master.key` file |
 
 | Variable | Description |
 | --- | --- |
 | `MAILBOX_ACCESS_PIN` | Initial access PIN (required with `--require-auth` and Docker) |
-| `MAILBOX_MASTER_KEY` | Custom AES-256-GCM master key (auto-stored in Keychain or `0600` `.master.key` when unset) |
-| `MAILBOX_TRUSTED_PROXIES` | Trusted proxy IPs/CIDRs (loopback, RFC1918 private, IPv6 ULA, or Tailscale ranges) |
-| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | Default proxy URLs (case-insensitive; also configurable in Web Settings) |
-| `PUID` / `PGID` | Optional container runtime UID/GID (auto-matches host `/data` owner when unset) |
+| `MAILBOX_MASTER_KEY` | Custom AES-256-GCM master key |
+| `MAILBOX_TRUSTED_PROXIES` | Trusted proxy CIDRs for client IP extraction |
+| `MAILLITE_TRUSTED_PROXY_CIDRS` | ForwardAuth SSO proxy CIDRs (with `MAILLITE_PROXY_SECRET` & `MAILLITE_SSO_USER_HEADER`) |
+| `HTTP_PROXY` / `ALL_PROXY` | Default proxy URLs (also configurable in Web Settings) |
+| `PUID` / `PGID` | Optional container UID/GID (auto-matches `/data` owner when unset) |
 
 </details>
 
 ---
 
-## Community & License
+## License
 
-Thanks to the [LINUX DO Community](https://linux.do/) for discussions and support. Released under the [MIT License](LICENSE).
+Thanks to the [LINUX DO Community](https://linux.do/) for discussions and support; see [EDITIONS.md](EDITIONS.md) for the read-only build comparison. Released under the [MIT License](LICENSE).

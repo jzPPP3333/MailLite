@@ -6,6 +6,36 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [Unreleased]
 
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **Microsoft Graph 收发与 Google / Microsoft 原生 OAuth2**：支持通过 Microsoft Graph API 增量收信、大附件分片发信与状态回写，并提供统一的 Google 与 Microsoft 桌面端 OAuth2 授权续期流程。
+- **多发件身份、5 秒撤回发信与定时发送**：单邮箱支持配置多个发件别名与独立外部 SMTP 服务器，发信队列加密暂存并支持 5 秒内撤回或按指定时间自动发送。
+- **批量错峰验活、无痕快查与百号治理**：批量导入支持多元组粘贴自动拆列与错峰并发验活，新增不落盘数据库与缓存的临时无痕快查模式，支持百号规模内联检索与文件夹跳过治理。
+- **附件检索、搜索算子、正则匹配与保存搜索**：搜索面板支持检索附件文件名、引号短语与 `from:` / `to:` / `has:` / `is:` / `after:` / `filename:` 算子及 RE2 正则，可保存常用搜索并按 `?` 查看速查表。
+- **外链媒体反追踪代理、一键退订与免密只读分享**：单账号代理邮箱的外链图片统一经对应代理拉取并剥离追踪参数，支持校验 DKIM 后的 RFC 8058 一键退订，以及生成带时间范围隔离的 `/s#token` 免密只读分享链接。
+- **NTFY / Webhook 推送、免打扰、备份防覆盖与反代 SSO**：新增 NTFY 与 HMAC 签名 Webhook 通知及免打扰时段，`.mlbak` 备份包导入增加防误覆盖门锁，并支持受信任反向代理 ForwardAuth 免密登录。
+- **内嵌资产预压缩与工作台首帧布局优化**：构建期预压缩内嵌前端静态资产以缩减单文件体积，并将工作台挂载时的几何测量延后至布局完成回调、合并分段滑块读写以消除切换首帧回流卡顿。
+
+#### 问题修复
+- **信封投递头防伪造与简繁体编码兼容**：仅信任栈顶首个投递头提取收件别名以防伪造头串箱，补齐裸 8 位简繁体邮件自动编码识别，并约束 Graph 账号原地升级时的方向隔离。
+- **代理连接端口保留、分享弹窗输入法兼容与列表滚动稳定**：修复 HTTP 代理请求丢失显式 `:443` 端口及 DNS 重绑定风险，避免分享弹窗在中文输入法选词按回车时误提交，并消除列表滚动边缘闪烁。
+
+### What's New (English)
+
+#### Added & Changed
+- **Microsoft Graph Transport & Google / Microsoft OAuth2**: Added incremental mail sync, chunked large-attachment sending, and flag write-back over Microsoft Graph API alongside unified Google and Microsoft OAuth2 flows.
+- **Multiple Sender Identities, 5s Undo Send & Scheduled Send**: Supported per-account sender aliases and dedicated external SMTP relays, with encrypted outbox staging for 5-second Undo Send and scheduled delivery.
+- **Staggered Bulk Verification, Ephemeral Check & Scale Controls**: Added multi-column paste parsing, staggered concurrent account checks, a zero-disk ephemeral inbox viewer, and inline filtering and sync controls for large account sets.
+- **Attachment Search, Operators, Regex & Saved Searches**: Added attachment filename indexing, quoted search operators (`from:`, `to:`, `has:`, `is:`, `after:`, `filename:`), RE2 regex matching, saved searches, and the `?` cheatsheet.
+- **Media Proxy Isolation, One-Click Unsubscribe & Read-Only Shares**: Routed remote images through per-account proxies while stripping tracking parameters, added DKIM-verified RFC 8058 one-click unsubscribe, and added scoped `/s#token` read-only share links.
+- **NTFY / Webhook Push, Quiet Hours, Backup Guard & ForwardAuth SSO**: Added NTFY and HMAC-signed Webhook notifications with quiet hours, overwrite protection for `.mlbak` backups, and trusted reverse-proxy ForwardAuth SSO.
+- **Pre-Compressed Assets & Initial Layout Reflow Elimination**: Pre-compressed embedded web assets to shrink the binary, deferred initial DOM measurements to `ResizeObserver`, and batched sliding-pill reads to avoid forced synchronous layouts on view switches.
+
+#### Fixed
+- **Anti-Spoofed Delivery Headers & CJK Charset Decoding**: Restricted alias routing to the top-most delivery header to prevent header spoofing, added fallback decoding for bare 8-bit Traditional/Simplified Chinese mail, and isolated direction on Graph upgrades.
+- **HTTP Proxy `:443` Port Pinning, IME Guard & Scroll Stability**: Preserved explicit `:443` ports with pinned IPs on HTTP proxy requests, ignored `Enter` during IME composition in the share modal, and fixed list edge flicker while scrolling.
+
 ---
 
 ## [v1.3.17] - 2026-12-20
