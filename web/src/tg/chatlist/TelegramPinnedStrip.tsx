@@ -164,9 +164,16 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
     : pinnedSenders;
 
   useEffect(() => {
-    updateFadeRight();
     const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!el) {
+      updateFadeRight();
+      return;
+    }
+    // 首次溢出检测交给 ResizeObserver 首轮回调（浏览器完成布局后），避免挂载瞬间读取 scrollWidth 强制整树回流
+    if (typeof ResizeObserver === 'undefined') {
+      updateFadeRight();
+      return;
+    }
     let pendingAfterPane = false;
     const onSettled = () => {
       if (!pendingAfterPane) return;

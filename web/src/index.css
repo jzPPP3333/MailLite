@@ -1850,6 +1850,13 @@ html[data-mh-pane-animating="1"] .tg-mailbox-lens-menu[data-menu-open="0"] {
   contain: layout style;
 }
 
+/* 会话列表行高恒定（58px）：视口外行跳过样式/布局/绘制，滚动高度零漂移；
+   置顶对话框行保持完整渲染（窄轨 Dock 悬停放大与角标不被 paint 裁切） */
+.tg-pane-list-scroll .tg-sender-row-outer:not([data-pinned-outer="1"]) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+}
+
 .classic-mail-row {
   contain: layout style;
 }

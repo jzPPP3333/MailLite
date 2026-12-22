@@ -3630,6 +3630,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             unreadCount={counts.unread}
             accountCount={accounts.length}
             accounts={accounts}
+            moodMotionDeferred={messages.length > 0}
             detailViewMode={detailViewMode}
             onChangeDetailViewMode={handleChangeDetailViewMode}
             contactMessageCount={detailContactSenderThread?.total_count}

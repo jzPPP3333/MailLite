@@ -218,6 +218,24 @@ const RootRouter: React.FC = () => {
     };
   }, []);
 
+  // 过渡结束后再摘除 <html> 上的过渡标记：立即 removeAttribute 会让 <html> 属性变更触发整页
+  // （数千节点）同步样式重算，正好卡在光圈动画落定的那一帧；放到空闲时段清理，画面已稳定无感知。
+  const scheduleWorkbenchVtAttrCleanup = useCallback((seq: number) => {
+    const cleanup = () => {
+      if (seq !== vtSeqRef.current) return;
+      document.documentElement.removeAttribute('data-mh-workbench-vt');
+      document.documentElement.removeAttribute('data-mh-workbench-dir');
+    };
+    const idle = (window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    }).requestIdleCallback;
+    if (typeof idle === 'function') {
+      idle(cleanup, { timeout: 1200 });
+    } else {
+      window.setTimeout(cleanup, 180);
+    }
+  }, []);
+
   const clearStageInlineStyles = useCallback(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -252,7 +270,17 @@ const RootRouter: React.FC = () => {
         startViewTransition?: (cb: () => void) => ViewTransitionLike;
       };
 
-      if (typeof docWithVT.startViewTransition === 'function') {
+      // 实测：当前工作台约 6000 节点，startViewTransition 在旧/新快照捕获时各触发一次全量样式重算（约 90ms/次），
+      // 叠加 clip-path 光圈逐帧栅格化还会再掉一帧，切回邮箱时首帧延迟可达 230–280ms。
+      // 重 DOM 页面改用下方合成器级 opacity/transform 兜底过渡（仅约 1 次挂载任务），轻量页面仍保留光学光圈。
+      const WORKBENCH_VT_MAX_DOM_ELEMENTS = 2500;
+      const domTooHeavyForViewTransition =
+        document.getElementsByTagName('*').length > WORKBENCH_VT_MAX_DOM_ELEMENTS;
+
+      if (
+        !domTooHeavyForViewTransition &&
+        typeof docWithVT.startViewTransition === 'function'
+      ) {
         const supportsClipCircle =
           typeof CSS !== 'undefined' &&
           typeof CSS.supports === 'function' &&
@@ -319,8 +347,7 @@ const RootRouter: React.FC = () => {
             } finally {
               cancelActiveVTAnimations(myAnims);
               if (mySeq === vtSeqRef.current) {
-                document.documentElement.removeAttribute('data-mh-workbench-vt');
-                document.documentElement.removeAttribute('data-mh-workbench-dir');
+                scheduleWorkbenchVtAttrCleanup(mySeq);
               }
             }
           })();
@@ -328,8 +355,7 @@ const RootRouter: React.FC = () => {
         } catch {
           cancelActiveVTAnimations(myAnims);
           if (mySeq === vtSeqRef.current) {
-            document.documentElement.removeAttribute('data-mh-workbench-vt');
-            document.documentElement.removeAttribute('data-mh-workbench-dir');
+            scheduleWorkbenchVtAttrCleanup(mySeq);
           }
         }
       }

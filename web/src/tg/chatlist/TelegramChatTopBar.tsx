@@ -300,9 +300,16 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   }, []);
 
   useEffect(() => {
-    updateFoldersFade();
     const el = foldersScrollRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!el) {
+      updateFoldersFade();
+      return;
+    }
+    // 首次溢出检测交给 ResizeObserver 首轮回调（浏览器完成布局后），避免挂载瞬间读取 scrollWidth 强制整树回流
+    if (typeof ResizeObserver === 'undefined') {
+      updateFoldersFade();
+      return;
+    }
     let pendingAfterPane = false;
     const onSettled = () => {
       if (!pendingAfterPane) return;
@@ -560,15 +567,34 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   }, []);
 
   // 测量精确数字像素宽度供胶囊 width 线性插值，避免 max-width 空转死区与首帧闪烁
+  // 数字宽度改由 ResizeObserver 在浏览器完成布局后回报（首次 observe 自动触发一次），
+  // 避免在 commit 阶段或首帧 rAF 里同步读取 offsetWidth 触发整棵会话列表的强制同步布局
   useLayoutEffect(() => {
-    const el = numMeasureRef.current;
-    if (isDefaultMailboxTrigger && el && el.offsetWidth > 0) {
-      const measured = Math.round(el.offsetWidth * 2) / 2;
-      setNumWidthPx((prev) => (Math.abs(prev - measured) > 0.2 ? measured : prev));
-    } else {
+    const applyEstimated = () => {
       const estimated = estimateRefreshDigitWidthPx(accounts.length);
       setNumWidthPx((prev) => (Math.abs(prev - estimated) > 0.2 ? estimated : prev));
+    };
+    const el = numMeasureRef.current;
+    if (!isDefaultMailboxTrigger || !el) {
+      applyEstimated();
+      return;
     }
+    const measure = () => {
+      const w = el.offsetWidth;
+      if (w > 0) {
+        const measured = Math.round(w * 2) / 2;
+        setNumWidthPx((prev) => (Math.abs(prev - measured) > 0.2 ? measured : prev));
+      } else {
+        applyEstimated();
+      }
+    };
+    if (typeof ResizeObserver === 'undefined') {
+      const raf = window.requestAnimationFrame(measure);
+      return () => window.cancelAnimationFrame(raf);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [accounts.length, isDefaultMailboxTrigger]);
 
   // 融合刷新徽章状态机：整圈相位对齐后再进入 settling，在 3 点钟切点顺时针追收弧线并无断帧滑落回 [● N]

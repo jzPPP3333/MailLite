@@ -149,6 +149,8 @@ interface MessageDetailProps {
   detailViewMode?: ClassicDetailViewMode;
   onChangeDetailViewMode?: (mode: ClassicDetailViewMode) => void;
   contactMessageCount?: number;
+  /** 列表已有邮件、空态仅为自动选中前的瞬时占位时，跳过空态重动画初始化 */
+  moodMotionDeferred?: boolean;
 }
 
 export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
@@ -174,6 +176,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   detailViewMode = 'single',
   onChangeDetailViewMode,
   contactMessageCount,
+  moodMotionDeferred = false,
 }) => {
   const { isEn, tr } = useI18n();
   const hostApp = useIsHostApp();
@@ -318,7 +321,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     setForceLightMail(false);
   }
 
+  // 首次挂载正文区默认就在顶部：跳过 scrollTop 写入，避免在经典三栏整树刚挂载时触发强制同步布局
+  const detailScrollResetKeyRef = useRef<string | null>(null);
   useLayoutEffect(() => {
+    const nextScrollResetKey = `${activeMail?.id ?? ''}:${bodyMode}`;
+    if (detailScrollResetKeyRef.current === null) {
+      detailScrollResetKeyRef.current = nextScrollResetKey;
+      return;
+    }
+    if (detailScrollResetKeyRef.current === nextScrollResetKey) return;
+    detailScrollResetKeyRef.current = nextScrollResetKey;
     if (richScrollRef.current) {
       richScrollRef.current.scrollTop = 0;
     }
@@ -450,6 +462,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           unreadCount={unreadCount}
           accountCount={accountCount}
           onOpenPalette={onOpenPalette}
+          motionDeferred={moodMotionDeferred}
         />
       </main>
     );
