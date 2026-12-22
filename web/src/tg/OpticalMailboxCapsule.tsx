@@ -85,13 +85,24 @@ export const OpticalMailboxCapsule: React.FC<OpticalMailboxCapsuleProps> = ({
     };
   }, []);
 
-  useLayoutEffect(() => {
+  // 离屏探针宽度改由 ResizeObserver 在浏览器完成布局后回报（首次 observe 会自动回调一次），
+  // 避免挂载/切换邮箱瞬间在 commit 阶段同步调用 getBoundingClientRect 强迫整棵会话列表立即回流。
+  useEffect(() => {
     const el = probeRef.current;
     if (!el) return;
-    const w = Math.ceil(el.getBoundingClientRect().width);
-    if (w > 0) {
-      setMeasuredTriggerWidth(w);
+    const applyMeasured = () => {
+      const w = Math.ceil(el.getBoundingClientRect().width);
+      if (w > 0) {
+        setMeasuredTriggerWidth((prev) => (prev === w ? prev : w));
+      }
+    };
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(applyMeasured);
+      ro.observe(el);
+      return () => ro.disconnect();
     }
+    const raf = requestAnimationFrame(applyMeasured);
+    return () => cancelAnimationFrame(raf);
   }, [visual.key, visual.label, visual.suffix, visual.showErrorDot, size]);
 
   useEffect(() => {

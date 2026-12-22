@@ -294,6 +294,51 @@ export const AnimatedFloatingPresence: React.FC<{
   );
 };
 
+interface SlidingPillGeometry {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface SlidingPillSyncJob {
+  read: () => SlidingPillGeometry | null;
+  apply: (geometry: SlidingPillGeometry | null) => void;
+}
+
+// 同一帧内多个分段滑块（侧栏视图切换、智能信箱、邮箱列表等）会同时挂载/更新：
+// 先集中完成全部几何读取，再统一写入样式，把 N 次强制同步布局合并为 1 次。
+// 使用微任务而非 rAF：仍在浏览器绘制与新视图快照捕获之前落定，滑块首帧即可就位不闪跳。
+const slidingPillSyncJobs = new Set<SlidingPillSyncJob>();
+let slidingPillSyncScheduled = false;
+
+function flushSlidingPillSyncJobs(): void {
+  slidingPillSyncScheduled = false;
+  const jobs = Array.from(slidingPillSyncJobs);
+  slidingPillSyncJobs.clear();
+  const measured = jobs.map((job) => {
+    try {
+      return { job, geometry: job.read() };
+    } catch {
+      return { job, geometry: null };
+    }
+  });
+  for (const { job, geometry } of measured) {
+    try {
+      job.apply(geometry);
+    } catch {
+      // 节点在调度与落定之间被卸载时安全忽略
+    }
+  }
+}
+
+function scheduleSlidingPillSync(job: SlidingPillSyncJob): void {
+  slidingPillSyncJobs.add(job);
+  if (slidingPillSyncScheduled) return;
+  slidingPillSyncScheduled = true;
+  queueMicrotask(flushSlidingPillSyncJobs);
+}
+
 /**
  * 5. Anime.js `createAnimatable` 连续重定目标分段胶囊滑块（Sliding Pill Indicator）：
  *    - 容器挂载 `containerRef`，内部放 `<span ref={pillRef} aria-hidden="true" className="anime-sliding-pill ..." />`，
@@ -311,12 +356,16 @@ export function useAnimeSlidingPill<TContainer extends HTMLElement = HTMLDivElem
   const roRef = useRef<ResizeObserver | null>(null);
   const animatableRef = useRef<AnimatableObject | null>(null);
   const initializedRef = useRef<boolean>(false);
+  const activeKeyRef = useRef(activeKey);
+  activeKeyRef.current = activeKey;
 
-  const syncPosition = useCallback(
-    (immediate: boolean) => {
-      const container = containerElRef.current;
-      const pill = pillElRef.current;
-      if (!container || !pill) return;
+  const applyGeometry = useCallback(
+    (
+      pill: HTMLSpanElement | null,
+      geometry: SlidingPillGeometry | null,
+      immediate: boolean
+    ) => {
+      if (!pill || pillElRef.current !== pill) return;
 
       // 若弹窗或条件分支重新挂载产生了新的 DOM 节点，立即释放旧 Animatable 并重新绑定新节点
       if (boundPillElRef.current !== pill) {
@@ -326,26 +375,19 @@ export function useAnimeSlidingPill<TContainer extends HTMLElement = HTMLDivElem
         boundPillElRef.current = pill;
       }
 
-      if (activeKey === null || activeKey === undefined || activeKey === '') {
+      const key = activeKeyRef.current;
+      if (key === null || key === undefined || key === '') {
         pill.style.opacity = '0';
         initializedRef.current = false;
         return;
       }
 
-      const escapedKey = String(activeKey).replace(/"/g, '\\"');
-      const target = container.querySelector<HTMLElement>(
-        `[data-pill-key="${escapedKey}"]`
-      );
-      if (!target || target.offsetWidth <= 0 || target.offsetHeight <= 0) {
+      if (!geometry) {
         pill.style.opacity = '0';
         return;
       }
 
-      const x = target.offsetLeft;
-      const y = target.offsetTop;
-      const w = target.offsetWidth;
-      const h = target.offsetHeight;
-
+      const { x, y, width: w, height: h } = geometry;
       const shouldSnap =
         immediate ||
         !initializedRef.current ||
@@ -385,11 +427,64 @@ export function useAnimeSlidingPill<TContainer extends HTMLElement = HTMLDivElem
       animatableRef.current.height(h);
       pill.style.opacity = '1';
     },
-    [activeKey]
+    []
+  );
+
+  const measureGeometry = useCallback(
+    (container: HTMLElement): SlidingPillGeometry | null => {
+      const key = activeKeyRef.current;
+      if (key === null || key === undefined || key === '') return null;
+      const escapedKey = String(key).replace(/"/g, '\\"');
+      const target = container.querySelector<HTMLElement>(
+        `[data-pill-key="${escapedKey}"]`
+      );
+      if (!target) return null;
+      const width = target.offsetWidth;
+      const height = target.offsetHeight;
+      if (width <= 0 || height <= 0) return null;
+      return { x: target.offsetLeft, y: target.offsetTop, width, height };
+    },
+    []
+  );
+
+  const syncPosition = useCallback(
+    (immediate: boolean) => {
+      const container = containerElRef.current;
+      const pill = pillElRef.current;
+      if (!container || !pill) return;
+      applyGeometry(pill, measureGeometry(container), immediate);
+    },
+    [applyGeometry, measureGeometry]
   );
 
   const syncPositionRef = useRef(syncPosition);
   syncPositionRef.current = syncPosition;
+
+  const jobRef = useRef<SlidingPillSyncJob>({
+    read: () => null,
+    apply: () => undefined,
+  });
+
+  const scheduleSync = useCallback(
+    (immediate: boolean) => {
+      if (!containerElRef.current || !pillElRef.current) return;
+      jobRef.current.read = () => {
+        const liveContainer = containerElRef.current;
+        if (!liveContainer) return null;
+        return measureGeometry(liveContainer);
+      };
+      jobRef.current.apply = (geometry) => {
+        applyGeometry(pillElRef.current, geometry, immediate);
+      };
+      scheduleSlidingPillSync(jobRef.current);
+    },
+    [applyGeometry, measureGeometry]
+  );
+
+  const scheduleSyncRef = useRef(scheduleSync);
+  scheduleSyncRef.current = scheduleSync;
+
+  const mountedOnceRef = useRef(false);
 
   const containerRef = useCallback((node: TContainer | null) => {
     if (containerElRef.current === node) return;
@@ -400,12 +495,14 @@ export function useAnimeSlidingPill<TContainer extends HTMLElement = HTMLDivElem
       if (typeof ResizeObserver !== 'undefined') {
         const ro = new ResizeObserver(() => {
           if (isPaneTransitioning() || isPaneResizing()) return;
-          syncPositionRef.current(true);
+          scheduleSyncRef.current(true);
         });
         ro.observe(node);
         roRef.current = ro;
+      } else {
+        // 无 ResizeObserver 的旧引擎：退回下一帧定位
+        window.requestAnimationFrame(() => scheduleSyncRef.current(true));
       }
-      requestAnimationFrame(() => syncPositionRef.current(true));
     }
   }, []);
 
@@ -418,16 +515,30 @@ export function useAnimeSlidingPill<TContainer extends HTMLElement = HTMLDivElem
       initializedRef.current = false;
     }
     pillElRef.current = node;
-    if (node && containerElRef.current) {
-      syncPositionRef.current(true);
+    // 首次挂载交由 ResizeObserver 首轮回调（浏览器完成布局后触发）定位；
+    // 仅后续条件分支重挂载滑块节点时才主动调度。
+    if (node && containerElRef.current && mountedOnceRef.current) {
+      scheduleSyncRef.current(true);
     }
   }, []);
 
   useLayoutEffect(() => {
-    syncPosition(!initializedRef.current);
-  }, [syncPosition, extraDep]);
+    if (!mountedOnceRef.current) {
+      mountedOnceRef.current = true;
+      // 首次挂载：不在 commit 阶段读取几何（会对整棵新挂载页面触发强制同步布局）。
+      // ResizeObserver 会在浏览器完成布局后自动回调一次，此时读取几何不再产生额外回流。
+      return;
+    }
+    // 已挂载后的选项切换/依赖变化：保持同步更新，让弹簧动画立即起步不拖拍。
+    if (!initializedRef.current) {
+      scheduleSyncRef.current(true);
+      return;
+    }
+    syncPosition(false);
+  }, [activeKey, extraDep, syncPosition]);
 
   useEffect(() => {
+    const job = jobRef.current;
     const onPaneSettled = () => {
       syncPositionRef.current(true);
     };
@@ -438,6 +549,7 @@ export function useAnimeSlidingPill<TContainer extends HTMLElement = HTMLDivElem
       if (typeof window !== 'undefined') {
         window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
       }
+      slidingPillSyncJobs.delete(job);
       roRef.current?.disconnect();
       roRef.current = null;
       animatableRef.current?.revert();

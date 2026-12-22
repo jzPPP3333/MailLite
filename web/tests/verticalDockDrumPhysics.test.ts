@@ -150,9 +150,21 @@ assert.equal(dockHookSrc.includes('const drum = FLAT_DRUM_RESULT;'), true);
 assert.equal(dockHookSrc.includes('export function useListDrumScroll('), true);
 assert.equal(dockHookSrc.includes('data-drum-anchor'), false);
 
-// 7.4 index.css：已移除 .classic-mail-row 和 .tg-sender-row-outer 的 content-visibility: auto，且补齐滚动期悬停冻结与入场动画中断
-assert.equal(indexCssSrc.includes('content-visibility: auto'), false);
-assert.equal(indexCssSrc.includes('contain-intrinsic-size'), false);
+// 7.4 index.css：经典邮件行保持不使用 content-visibility（避免行高不一导致滚动高度漂移与入场动画中断）；
+// 仅行高恒定的 /tg 普通会话行（排除置顶行）启用视口外跳过，且补齐滚动期悬停冻结与入场动画中断
+assert.equal(
+  /\.classic-mail-row\s*\{[^}]*content-visibility/.test(indexCssSrc),
+  false
+);
+assert.equal(indexCssSrc.includes('contain-intrinsic-size: auto 78px'), false);
+assert.equal(
+  indexCssSrc.includes('.tg-pane-list-scroll .tg-sender-row-outer:not([data-pinned-outer="1"])'),
+  true
+);
+assert.equal(
+  indexCssSrc.includes('contain-intrinsic-size: auto 58px'),
+  true
+);
 assert.equal(
   indexCssSrc.includes(
     '.pane-quiet-scrollbar[data-scrolling="1"] .classic-mail-row:not([data-classic-selected="1"]):not([data-classic-highlighted="1"]):hover'
