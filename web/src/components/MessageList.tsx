@@ -657,7 +657,13 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const drilledContactKey = isContactListMode
     ? ''
     : activeContact?.senderKey || '';
+  // 首次挂载时列表本就位于顶部：跳过 scrollTop 写入，避免在整树刚挂载后同步读取/刷新滚动几何触发强制布局
+  const listScrollResetMountedRef = useRef(false);
   useEffect(() => {
+    if (!listScrollResetMountedRef.current) {
+      listScrollResetMountedRef.current = true;
+      return;
+    }
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }

@@ -50,6 +50,11 @@ export interface EmptyStageMoodProps {
   tgCustomFolderName?: string;
   tgScopedAccountLabel?: string;
   onOpenPalette?: () => void;
+  /**
+   * 列表已有邮件但详情仍在自动选中途中：此时空态只存在极短瞬间，
+   * 跳过 SVG 描边/错峰入场等重动画初始化，避免刚挂载整树时同步读取计算样式与随后卸载回收造成首帧卡顿。
+   */
+  motionDeferred?: boolean;
 }
 
 // 模块级记录上次展示的场景，每次重新回到空态时避开连撞
@@ -95,6 +100,7 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
   tgCustomFolderName,
   tgScopedAccountLabel,
   onOpenPalette,
+  motionDeferred = false,
 }) => {
   const { isEn, tr } = useI18n();
   const { enabled: moodEnabled } = useEmptyMoodPrefs();
@@ -123,51 +129,88 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
   // 初始化 Anime.js 组件级沙箱 Scope：统一管理首帧 SVG 矢量描边入场与卸载自动回收
   useEffect(() => {
     const rootEl = stageRootRef.current;
-    if (!rootEl || !moodEnabled || !canRunRichMotion()) return;
+    if (!rootEl || !moodEnabled || !canRunRichMotion() || motionDeferred) return;
 
-    const scope = createScope({
-      root: rootEl,
-      mediaQueries: {
-        reduceMotion: '(prefers-reduced-motion: reduce)',
-      },
-    }).add((self) => {
-      if (self?.matches.reduceMotion) return;
+    let scope: Scope | null = null;
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
 
-      // 1. 对场景内标记了 [data-mood-draw] 或时段图标内部的几何线条执行柔和流光描边入场
-      const drawNodes = rootEl.querySelectorAll<SVGGeometryElement>(
-        '[data-mood-draw="1"], [data-ambient-icon] svg path, [data-ambient-icon] svg circle, [data-ambient-icon] svg line'
-      );
-      if (drawNodes.length > 0) {
-        const drawables = svg.createDrawable(drawNodes);
-        animate(drawables, {
-          draw: ['0 0', '0 1'],
-          duration: 560,
-          delay: stagger(34, { start: 40, ease: 'outQuad' }),
-          ease: 'outCubic',
-        });
-      }
+    const startMotion = () => {
+      if (cancelled || !rootEl.isConnected) return;
+      scope = createScope({
+        root: rootEl,
+        mediaQueries: {
+          reduceMotion: '(prefers-reduced-motion: reduce)',
+        },
+      }).add((self) => {
+        if (self?.matches.reduceMotion) return;
 
-      // 2. 主体文案与元信息轻柔错峰浮现
-      const textItems = rootEl.querySelectorAll<HTMLElement>('[data-mood-stagger]');
-      if (textItems.length > 0) {
-        waapi.animate(textItems, {
-          opacity: [0, 1],
-          transform: ['translate3d(0, 6px, 0)', 'translate3d(0, 0, 0)'],
-          duration: 280,
-          delay: stagger(55, { start: 70 }),
-          ease: 'outCubic',
-        });
-      }
-    });
+        // 1. 对场景内标记了 [data-mood-draw] 或时段图标内部的几何线条执行柔和流光描边入场
+        const drawNodes = rootEl.querySelectorAll<SVGGeometryElement>(
+          '[data-mood-draw="1"], [data-ambient-icon] svg path, [data-ambient-icon] svg circle, [data-ambient-icon] svg line'
+        );
+        if (drawNodes.length > 0) {
+          const drawables = svg.createDrawable(drawNodes);
+          animate(drawables, {
+            draw: ['0 0', '0 1'],
+            duration: 560,
+            delay: stagger(34, { start: 40, ease: 'outQuad' }),
+            ease: 'outCubic',
+          });
+        }
 
-    scopeRef.current = scope;
+        // 2. 主体文案与元信息轻柔错峰浮现
+        const textItems = rootEl.querySelectorAll<HTMLElement>('[data-mood-stagger]');
+        if (textItems.length > 0) {
+          waapi.animate(textItems, {
+            opacity: [0, 1],
+            transform: ['translate3d(0, 6px, 0)', 'translate3d(0, 0, 0)'],
+            duration: 280,
+            delay: stagger(55, { start: 70 }),
+            ease: 'outCubic',
+          });
+        }
+      });
+      scopeRef.current = scope;
+    };
+
+    // 顺延两帧再启动描边/文案入场：等新挂载的工作台完成首帧布局与绘制后，
+    // 再让 Anime.js 读取 SVG 计算样式（否则会在 commit 后立刻触发整树强制样式重算，阻塞切换首帧）
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(startMotion);
+      });
+    } else {
+      startMotion();
+    }
+
     return () => {
+      cancelled = true;
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
       stampTimelineRef.current?.cancel();
       stampTimelineRef.current = null;
-      scope.revert();
+      if (scope) {
+        if (rootEl.isConnected) {
+          scope.revert();
+        } else {
+          // 卸载清理：节点已脱离文档。Anime.js 的 WAAPI 回收会先 commitStyles() 回写计算样式，
+          // 若紧接在经典三栏整树挂载后同步执行，会强迫浏览器对整个新挂载页面做一次全量样式重算（约 70ms 阻塞首帧）。
+          // 顺延到当前任务结束后再回收（此时目标已脱离文档，计算样式只作用于孤立节点），动画注册表仍会被完整释放。
+          const scopeToRevert = scope;
+          window.setTimeout(() => {
+            try {
+              scopeToRevert.revert();
+            } catch {
+              // ignore
+            }
+          }, 0);
+        }
+      }
       scopeRef.current = null;
     };
-  }, [moodEnabled, scene]);
+  }, [moodEnabled, scene, motionDeferred]);
 
   const animateCopyCrossfade = useCallback((selector: string) => {
     const rootEl = stageRootRef.current;
@@ -203,21 +246,27 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
   }, [moodEnabled]);
 
   // 15 秒呼吸引导（仅轻点表盘时启动，驱动 SVG 进度圆环连续描绘，随时可再次点击中止）
+  const breatheWasActiveRef = useRef(false);
   useEffect(() => {
     const arcEl = breatheArcRef.current;
     if (!breatheActive) {
-      if (arcEl && canRunRichMotion()) {
-        const drawable = svg.createDrawable(arcEl);
-        animate(drawable, {
-          draw: '0 0',
-          duration: 260,
-          ease: 'outCubic',
-          composition: 'replace',
-        });
+      // 仅在一次呼吸结束后回缩清零；首次挂载圆环本就为空，跳过以避免同步读取 SVG 计算样式触发整树回流
+      if (breatheWasActiveRef.current) {
+        breatheWasActiveRef.current = false;
+        if (arcEl && canRunRichMotion() && !motionDeferred) {
+          const drawable = svg.createDrawable(arcEl);
+          animate(drawable, {
+            draw: '0 0',
+            duration: 260,
+            ease: 'outCubic',
+            composition: 'replace',
+          });
+        }
       }
       return;
     }
 
+    breatheWasActiveRef.current = true;
     breatheStartRef.current = Date.now();
     setBreatheElapsedMs(0);
 
@@ -250,7 +299,7 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
       if (finishTimer) clearTimeout(finishTimer);
       arcAnim?.cancel();
     };
-  }, [breatheActive]);
+  }, [breatheActive, motionDeferred]);
 
   const period = resolveDayPeriod(now.getHours());
   const periodCopy = getPeriodCopy(period);
