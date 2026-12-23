@@ -115,7 +115,10 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 			m.text_body, m.html_body,
 			m.translated_subject,
 			m.translated_body,
-			m.translated_html
+			m.translated_html,
+			COALESCE(m.list_unsubscribe, ''),
+			COALESCE(m.list_unsubscribe_post, ''),
+			COALESCE(m.dkim_status, '')
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
 		WHERE %s
@@ -142,6 +145,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 			rows,
 			&item.InReplyTo, &item.References,
 			&item.TextBody, &rawHTML, &item.TranslatedSubject, &item.TranslatedBody, &rawTransHTML,
+			&item.ListUnsubscribe, &item.ListUnsubscribePost, &item.DKIMStatus,
 		)
 		if err != nil {
 			return nil, 0, err

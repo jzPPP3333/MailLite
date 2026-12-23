@@ -32,6 +32,7 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
   const [batchTesting, setBatchTesting] = useState(false);
   const [batchTestReport, setBatchTestReport] = useState<BatchTestResponse | null>(null);
   const [ephemeralLoading, setEphemeralLoading] = useState(false);
+  const [ephemeralTruncated, setEphemeralTruncated] = useState(false);
   const [ephemeralReport, setEphemeralReport] =
     useState<EphemeralPreviewResponse | null>(null);
   const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
@@ -109,8 +110,10 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
   };
 
   const handleEphemeralPreview = async () => {
+    const exceededLimit = parsedInputLines.length > 10;
     const lines = parsedInputLines.slice(0, 10).join('\n');
     if (!lines) return;
+    setEphemeralTruncated(exceededLimit);
     setEphemeralLoading(true);
     setErrorMsg('');
     setEphemeralReport(null);
@@ -223,7 +226,10 @@ sub04@icloud.com----app-specific-password----1.2.3.5:8080:proxyuser:proxypass
         autoCapitalize="off"
         spellCheck={false}
         value={batchLines}
-        onChange={(e) => setBatchLines(e.target.value)}
+        onChange={(e) => {
+          setBatchLines(e.target.value);
+          if (ephemeralTruncated) setEphemeralTruncated(false);
+        }}
         placeholder={tr(
           '在此粘贴多行账号与应用专用密码/授权码...',
           'Paste accounts and app passwords here (one per line)...'
@@ -341,6 +347,19 @@ sub04@icloud.com----app-specific-password----1.2.3.5:8080:proxyuser:proxypass
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {ephemeralTruncated && (
+        <div
+          role="status"
+          data-ephemeral-limit-notice="1"
+          className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200"
+        >
+          {tr(
+            '无痕快查单次最多预览前 10 个账号，其余行已忽略',
+            'Ephemeral preview checks up to 10 accounts at once; remaining lines were skipped'
+          )}
         </div>
       )}
 

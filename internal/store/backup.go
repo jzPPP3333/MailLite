@@ -35,6 +35,7 @@ type BackupAccountEntry struct {
 	SMTPHost            string                `json:"smtp_host,omitempty"`
 	SMTPPort            int                   `json:"smtp_port,omitempty"`
 	SMTPUsername        string                `json:"smtp_username,omitempty"`
+	SMTPPassword        string                `json:"smtp_password,omitempty"`
 	Identities          []BackupIdentityEntry `json:"identities,omitempty"`
 	AuthType            string                `json:"auth_type"`
 	Password            string                `json:"password,omitempty"`
@@ -227,6 +228,13 @@ func (s *Store) exportEncryptedBackupWithIter(passphrase, appVersion string, fil
 			}
 		}
 
+		plainSMTPPwd := ""
+		if strings.TrimSpace(acc.EncryptedSMTPPassword) != "" {
+			if spwd, dErr := s.DecryptAccountSMTPPassword(acc); dErr == nil {
+				plainSMTPPwd = spwd
+			}
+		}
+
 		var oauthPayload *BackupOAuthPayload
 		if strings.TrimSpace(acc.EncryptedOAuth) != "" {
 			cred, dErr := s.DecryptAccountOAuth(acc)
@@ -266,6 +274,7 @@ func (s *Store) exportEncryptedBackupWithIter(passphrase, appVersion string, fil
 			SMTPHost:            strings.TrimSpace(acc.SMTPHost),
 			SMTPPort:            acc.SMTPPort,
 			SMTPUsername:        strings.TrimSpace(acc.SMTPUsername),
+			SMTPPassword:        plainSMTPPwd,
 			Identities:          identityEntries,
 			AuthType:            authType,
 			Password:            plainPwd,
@@ -491,6 +500,7 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 			SMTPHost:            entry.SMTPHost,
 			SMTPPort:            entry.SMTPPort,
 			SMTPUsername:        entry.SMTPUsername,
+			SMTPPassword:        entry.SMTPPassword,
 			AuthType:            authType,
 			Password:            entry.Password,
 			ProxyMode:           entry.ProxyMode,

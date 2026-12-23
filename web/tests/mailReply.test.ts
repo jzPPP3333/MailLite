@@ -14,6 +14,7 @@ import {
   resolveReplyDockEffectiveSubject,
   resolveReplyDockReplyToMsgId,
   resolveReplyDockRouteBadge,
+  resolveReplyDockSenderOverride,
   resolveReplyDockTargetEmail,
   resolveReplyIdentitySelection,
 } from '../src/utils/mailReply.ts';
@@ -890,6 +891,93 @@ function makeDetail(overrides: Partial<MessageDetail> = {}): MessageDetail {
   assert(
     idempotent === withSig,
     `重复应用相同签名应保持幂等，实际: ${JSON.stringify(idempotent)}`
+  );
+
+  // 8.9 TeleMail 底部回信栏 delivered_to 子地址与已存别名发件身份对齐
+  const plusSubAddrOverride = resolveReplyDockSenderOverride({
+    replyFromAccountId: 7,
+    userEditedReplyFrom: false,
+    isNewTopicMode: false,
+    orderedMessages: [
+      {
+        id: 401,
+        account_id: 7,
+        direction: 'inbound',
+        delivered_to: 'me+github@gmail.com',
+        to_address: 'me+github@gmail.com',
+      },
+    ],
+    accounts,
+  });
+  assert(
+    plusSubAddrOverride.accountId === 7 &&
+      plusSubAddrOverride.fromEmail === 'me+github@gmail.com',
+    `存在 delivered_to 子地址时应自动透传 fromEmail，实际: ${JSON.stringify(plusSubAddrOverride)}`
+  );
+
+  const identityOverride = resolveReplyDockSenderOverride({
+    replyFromAccountId: 7,
+    userEditedReplyFrom: false,
+    isNewTopicMode: false,
+    quotedMsg: {
+      id: 402,
+      account_id: 7,
+      direction: 'inbound',
+      delivered_to: 'sales@company.com',
+      to_address: 'sales@company.com',
+    },
+    orderedMessages: [],
+    accounts,
+  });
+  assert(
+    identityOverride.accountId === 7 &&
+      identityOverride.identityId === 11 &&
+      identityOverride.fromEmail === 'sales@company.com' &&
+      identityOverride.fromName === 'Sales Team' &&
+      identityOverride.replyTo === 'support@company.com',
+    `匹配已配置别名时应一并恢复 identityId/fromName/replyTo，实际: ${JSON.stringify(identityOverride)}`
+  );
+
+  const newTopicNoInherit = resolveReplyDockSenderOverride({
+    replyFromAccountId: 7,
+    userEditedReplyFrom: false,
+    isNewTopicMode: true,
+    orderedMessages: [
+      {
+        id: 403,
+        account_id: 7,
+        direction: 'inbound',
+        delivered_to: 'me+old@gmail.com',
+        to_address: 'me+old@gmail.com',
+      },
+    ],
+    accounts,
+  });
+  assert(
+    newTopicNoInherit.fromEmail === undefined &&
+      newTopicNoInherit.identityId === undefined,
+    '新话题模式下不应继承历史入站邮件的 delivered_to 子地址'
+  );
+
+  const manualSwitchAccountNoLeak = resolveReplyDockSenderOverride({
+    replyFromAccountId: 9,
+    userEditedReplyFrom: true,
+    isNewTopicMode: false,
+    orderedMessages: [
+      {
+        id: 404,
+        account_id: 7,
+        direction: 'inbound',
+        delivered_to: 'sales@company.com',
+        to_address: 'sales@company.com',
+      },
+    ],
+    accounts,
+  });
+  assert(
+    manualSwitchAccountNoLeak.accountId === 9 &&
+      manualSwitchAccountNoLeak.fromEmail === undefined,
+    '用户手动切换至其他发件账号时不得串用原入站账号的 delivered_to'
   );
 }
 

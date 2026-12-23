@@ -241,7 +241,10 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
   // 双击胶囊底座空白处可快速展开/收起置顶对话框
   const handleStripDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!onToggleCollapse) return;
-    if ((e.target as HTMLElement).closest('button')) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (typeof targetEl?.closest === 'function' && targetEl.closest('button')) {
+      return;
+    }
     onToggleCollapse();
   };
 

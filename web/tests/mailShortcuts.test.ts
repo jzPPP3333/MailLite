@@ -3,6 +3,7 @@ import {
   matchGlobalMailShortcut,
   pickBestOTPMessageForShortcut,
 } from '../src/utils/mailShortcuts.ts';
+import { isEditablePrivacyTarget } from '../src/hooks/usePrivacyMask.ts';
 
 function assert(cond: unknown, msg: string): void {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
@@ -79,6 +80,21 @@ assert(
 assert(
   !isEditableEventTarget({ tagName: 'BUTTON' } as unknown as EventTarget),
   '普通按钮不应被误判为可编辑目标'
+);
+assert(
+  !isEditableEventTarget({ addEventListener: () => {} } as unknown as EventTarget),
+  'window / document 等无 closest 方法的目标不得抛异常且应返回 false'
+);
+assert(
+  !isEditablePrivacyTarget({ addEventListener: () => {} } as unknown as EventTarget),
+  'usePrivacyMask 在 window / document 等无 closest 方法目标上不得抛 TypeError'
+);
+assert(
+  isEditablePrivacyTarget({
+    tagName: 'SPAN',
+    closest: (selector: string) => (selector.includes('contenteditable') ? {} : null),
+  } as unknown as EventTarget),
+  'usePrivacyMask 应正确识别 contenteditable 祖先内的节点'
 );
 
 // 3. 一键复制目标优先级：detail 非空验证码 > 列表最新含验证码 > 无。

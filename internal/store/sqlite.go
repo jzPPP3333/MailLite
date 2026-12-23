@@ -93,6 +93,8 @@ func DefaultSettings() SystemSettings {
 		OutlookTenant:          "common",
 		UpdateSourceID:         "github",
 		AutoUpdate:             false,
+		DNDStart:               "22:00",
+		DNDEnd:                 "08:00",
 	}
 }
 
@@ -213,7 +215,7 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-const currentSchemaVersion = 6
+const currentSchemaVersion = 7
 
 type schemaMigration struct {
 	version int
@@ -229,6 +231,7 @@ var schemaMigrations = []schemaMigration{
 	{version: 4, name: "v1.4.0-M3 outbox_queue for undo send and send later", up: (*Store).migrateV4},
 	{version: 5, name: "v1.4.0-M6 account_shares for read-only temporary links", up: (*Store).migrateV5},
 	{version: 6, name: "v1.4.0-M5-M7 attachments_fts saved_searches and unsubscribe columns", up: (*Store).migrateV6},
+	{version: 7, name: "v1.3.19 encrypted_smtp_password for decoupled external SMTP", up: (*Store).migrateV7},
 }
 
 func (s *Store) migrate() error {
@@ -496,6 +499,29 @@ func (s *Store) migrateV6() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交 v6 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV7 在单个事务内幂等补齐 accounts.encrypted_smtp_password，实现外部独立 SMTP 密码与收信凭据/OAuth2 解耦
+func (s *Store) migrateV7() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v7 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := ensureColumnTx(tx, "accounts", "encrypted_smtp_password", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("补充列 accounts.encrypted_smtp_password 失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 7`); err != nil {
+		return fmt.Errorf("写入 v7 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v7 迁移事务失败: %w", err)
 	}
 	return nil
 }
@@ -1545,6 +1571,12 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	}
 	if strings.TrimSpace(cfg.UpdateSourceID) == "" {
 		cfg.UpdateSourceID = "github"
+	}
+	if strings.TrimSpace(cfg.DNDStart) == "" {
+		cfg.DNDStart = "22:00"
+	}
+	if strings.TrimSpace(cfg.DNDEnd) == "" {
+		cfg.DNDEnd = "08:00"
 	}
 	return cfg, nil
 }

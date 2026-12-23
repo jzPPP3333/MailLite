@@ -1,15 +1,17 @@
 import React, { startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import {
-  api, ApiRequestError, type Account, type ArchivedSummary, type Attachment, type ChannelThread,
-  type ChatBubbleMessage, type MessageSummary, type OutboxItemSummary, type OTPBotSummary,
-  type OverviewCounts, type ProviderPreset, type SenderThread,
+  api, ApiRequestError, copyText, type Account, type ArchivedSummary, type Attachment, type ChannelThread,
+  type ChatBubbleMessage, type MailFilter, type MessageSummary, type OutboxItemSummary, type OTPBotSummary,
+  type OverviewCounts, type ProviderPreset, type SavedSearch, type SenderThread,
   type TGCategoryCounts, type TGCustomFolder, type TGCustomFolderInput,
   type TGListGroupSortMode, type TGPrefAction, type TGSceneKey,
 } from '../api/client';
 import { AccountModal } from '../components/AccountModal';
 import { PaneResizeHandle } from '../components/PaneResizeHandle';
 import { SettingsModal } from '../components/SettingsModal';
+import { ShareLinksModal } from '../components/ShareLinksModal';
+import { ShortcutsModal } from '../components/ShortcutsModal';
 import { UpdateModal } from '../components/UpdateModal';
 import { WallpaperStage } from '../components/WallpaperStage';
 import { IS_LITE_EDITION } from '../edition';
@@ -74,6 +76,7 @@ import { TelegramHTMLModal } from './TelegramHTMLModal';
 import { TelegramTriageModal, type TriageExecutionResult } from './TelegramTriageModal';
 import { resolveThreadScene } from './chatlist/TelegramChatRows';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
+import { pickBestOTPMessageForShortcut } from '../utils/mailShortcuts';
 import { TG_SCENE_ORDER, computeConversationKey } from './tgUtils';
 import {
   doesMessageMatchActiveRoom, getChatIdentity, parseInitialChatFromLocation,
@@ -536,6 +539,10 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shareLinksOpen, setShareLinksOpen] = useState(false);
+  const [shareLinksAccountId, setShareLinksAccountId] = useState<number | null>(null);
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
   const [focusAliasNonce, setFocusAliasNonce] = useState(0);
   const [sseConnected, setSseConnected] = useState(false);
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<FocusedMessageTarget | null>(null);
@@ -545,6 +552,23 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   useEffect(() => {
     return () => {
       if (historyRefreshTimerRef.current) clearTimeout(historyRefreshTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listSavedSearches()
+      .then((items) => {
+        if (!cancelled) {
+          setSavedSearches(Array.isArray(items) ? items : []);
+        }
+      })
+      .catch(() => {
+        // 已保存搜索加载失败不阻塞主界面
+      });
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -1531,14 +1555,151 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     otpBotPinned,
   ]);
 
+  const handleCopyOTPForShortcut = useStableCallback(async () => {
+    const roomPicked = pickBestOTPMessageForShortcut(
+      htmlModalMessage,
+      null,
+      messagesDescRef.current
+    );
+    let code = roomPicked?.otp_code?.trim() || otpBot.last_otp_code?.trim() || '';
+    if (!code) {
+      try {
+        const scoped = await api.listMessages({
+          account_id: accountScopeId > 0 ? accountScopeId : undefined,
+          filter: 'otp',
+          limit: 1,
+        });
+        code = scoped.items?.[0]?.otp_code?.trim() || '';
+        if (!code && accountScopeId > 0) {
+          const globalRes = await api.listMessages({
+            filter: 'otp',
+            limit: 1,
+          });
+          code = globalRes.items?.[0]?.otp_code?.trim() || '';
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!code) {
+      showQuickToast(
+        tr('当前没有可复制的验证码', 'No verification code available'),
+        2200
+      );
+      return;
+    }
+    const copied = await copyText(code);
+    showQuickToast(
+      copied
+        ? tr(`已一键复制验证码 ${code}`, `Copied OTP ${code}`)
+        : tr('复制验证码失败', 'Failed to copy verification code'),
+      2200
+    );
+  });
+
+  const handleOpenShareLinksModal = useCallback(
+    (acc?: Account | null) => {
+      const preferredId =
+        acc?.id ??
+        (accountScopeId > 0
+          ? accounts.find((a) => a.id === accountScopeId)?.id ?? null
+          : null);
+      setShareLinksAccountId(preferredId);
+      setShareLinksOpen(true);
+    },
+    [accountScopeId, accounts]
+  );
+
+  const handleApplySavedSearch = useStableCallback((item: SavedSearch) => {
+    if (viewMode !== 'sender') {
+      setViewModePersisted('sender');
+    }
+    setViewingArchived(false);
+    const allowedFolders: ReadonlyArray<TGFolderFilter> = [
+      'all',
+      'unread',
+      'otp',
+      'starred',
+      'spam',
+    ];
+    const nextFolder: TGFolderFilter = allowedFolders.includes(
+      item.filter as TGFolderFilter
+    )
+      ? (item.filter as TGFolderFilter)
+      : 'all';
+    setFolder(nextFolder);
+    if (item.account_id > 0 && accounts.some((a) => a.id === item.account_id)) {
+      setAccountScopeId(item.account_id);
+    } else if (item.account_id === 0) {
+      setAccountScopeId(0);
+    }
+    setSearchInput(item.query);
+    setMobileInRoom(false);
+  });
+
+  const handleSaveSearchInTG = useStableCallback(async (rawQuery: string) => {
+    const trimmed = rawQuery.trim();
+    if (!trimmed) {
+      showQuickToast(tr('请先输入搜索关键词', 'Enter a search query first'));
+      return;
+    }
+    try {
+      const filterForSave: MailFilter =
+        folder === 'unread' ||
+        folder === 'otp' ||
+        folder === 'starred' ||
+        folder === 'spam'
+          ? folder
+          : 'all';
+      await api.createSavedSearch({
+        name: trimmed.slice(0, 64),
+        query: trimmed,
+        account_id: viewMode === 'sender' ? accountScopeId : 0,
+        filter: filterForSave,
+      });
+      const refreshed = await api.listSavedSearches().catch(() => null);
+      if (refreshed) {
+        setSavedSearches(Array.isArray(refreshed) ? refreshed : []);
+      }
+      showQuickToast(tr('已保存搜索条件', 'Search saved'));
+      setPaletteOpen(false);
+    } catch (err) {
+      showQuickToast(
+        err instanceof Error
+          ? err.message
+          : tr('保存搜索条件失败', 'Failed to save search')
+      );
+    }
+  });
+
+  const handleDeleteSavedSearchInTG = useStableCallback(
+    async (item: SavedSearch) => {
+      try {
+        await api.deleteSavedSearch(item.id);
+        setSavedSearches((prev) => prev.filter((s) => s.id !== item.id));
+        showQuickToast(
+          tr(`已删除搜索「${item.name}」`, `Deleted search "${item.name}"`)
+        );
+      } catch (err) {
+        showQuickToast(
+          err instanceof Error
+            ? err.message
+            : tr('删除已保存搜索失败', 'Failed to delete saved search')
+        );
+      }
+    }
+  );
+
   const { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom } = useTelegramShortcuts({
     viewMode, senders, senderNavTargets, channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
-    folderModalOpen, chatSearchInput, inspectorOpen, sidebarCollapsed,
-    setPaletteOpen, setTriageOpen, setHtmlModalMessage, setComposeOpen,
+    folderModalOpen, shortcutsOpen, shareLinksOpen,
+    chatSearchInput, inspectorOpen, sidebarCollapsed,
+    setPaletteOpen, setTriageOpen, setShortcutsOpen, setHtmlModalMessage, setComposeOpen,
     setChatSearchInput, setInspectorOpen, setSidebarCollapsed, setActiveChat,
     setMobileInRoom, onSelectChat: handleSelectChat,
     onOpenCompose: !IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined,
+    onCopyOTPShortcut: handleCopyOTPForShortcut,
   });
 
   const runtimeRef = useRef({ activeChat, roomAccountScopeId, debouncedChatSearch, loadThreads, loadChatMessages, accounts, accountScopeId, activeFolderId });
@@ -1708,6 +1869,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setTriageOpen(false);
       setFolderModalOpen(false);
       setAccountModalOpen(false);
+      setShortcutsOpen(false);
+      setShareLinksOpen(false);
       setHtmlModalMessage(null);
 
       let msgId = typeof target === 'number' ? target : 0;
@@ -2939,6 +3102,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onOpenCompose={handleOpenComposeNew}
           onSyncAll={handleSyncAll} onSyncAccount={handleSyncSingleAccount}
           onFullSyncAccount={handleFullSyncSingleAccount} onOpenAddAccount={openAddAccountModal}
+          onOpenShareLinks={() => handleOpenShareLinksModal(null)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
           onEditAccount={openEditAccountModal} onOpenSettings={handleOpenSettings}
           onOpenUpdates={handleOpenUpdates}
           onToggleTheme={toggleQuickTheme}
@@ -3015,6 +3180,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onToggleStar={handleToggleStar} onToggleRead={handleToggleRead}
           onDeleteMessage={handleDeleteMessage} onMarkChatAllRead={handleMarkChatAllRead}
           onPrefAction={handlePrefAction} onSentMessage={handleSentMessage}
+          onOutboxQueued={handleOutboxQueued}
           onSyncAccount={handleSyncSingleAccount} onEditAccount={openEditAccountModal}
           onUpdateCachedTranslation={handleUpdateCachedTranslation}
           onBatchAction={handleBatchBubbleAction}
@@ -3179,7 +3345,27 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onEditAccount={openEditAccountModal}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenUpdates={() => setUpdateModalOpen(true)}
+        onOpenShareLinks={() => handleOpenShareLinksModal(null)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onMarkAllRead={handleMarkAllChatsRead}
+        currentSearch={searchInput}
+        savedSearches={savedSearches}
+        onApplySavedSearch={handleApplySavedSearch}
+        onSaveSearch={handleSaveSearchInTG}
+        onDeleteSavedSearch={handleDeleteSavedSearchInTG}
         onSwitchClassic={onNavigateClassic}
+      />
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
+
+      <ShareLinksModal
+        open={shareLinksOpen}
+        accounts={accounts}
+        initialAccountId={shareLinksAccountId}
+        onClose={() => setShareLinksOpen(false)}
       />
 
       <TelegramTriageModal

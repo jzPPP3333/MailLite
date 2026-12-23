@@ -60,7 +60,10 @@ export function evaluateWindowDragTarget({
 }: EvaluateWindowDragTargetParams): boolean {
   if (!el || hasActiveModal) return false;
 
-  if (el.closest(INTERACTIVE_DRAG_EXCLUDE_SELECTOR)) {
+  if (
+    typeof el.closest === 'function' &&
+    el.closest(INTERACTIVE_DRAG_EXCLUDE_SELECTOR)
+  ) {
     return false;
   }
 

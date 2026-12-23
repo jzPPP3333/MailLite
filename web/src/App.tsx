@@ -1724,6 +1724,58 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [showQuickToast, tr]
   );
 
+  const matchedSavedSearch = useMemo(() => {
+    const q = searchInput.trim().toLowerCase();
+    if (!q) return null;
+    return (
+      savedSearches.find(
+        (s) =>
+          s.query.trim().toLowerCase() === q &&
+          (s.account_id || 0) === selectedAccountId &&
+          (s.filter || 'all') === selectedFilter
+      ) ||
+      savedSearches.find((s) => s.query.trim().toLowerCase() === q) ||
+      null
+    );
+  }, [searchInput, savedSearches, selectedAccountId, selectedFilter]);
+
+  const handleToggleQuickSaveSearch = useCallback(async () => {
+    const query = searchInput.trim();
+    if (!query) return;
+    if (matchedSavedSearch) {
+      await handleDeleteSavedSearch(matchedSavedSearch);
+      return;
+    }
+    const name = query.slice(0, 64);
+    try {
+      await api.createSavedSearch({
+        name,
+        query,
+        account_id: selectedAccountId,
+        filter: selectedFilter,
+      });
+      const refreshed = await api.listSavedSearches().catch(() => null);
+      if (refreshed) {
+        setSavedSearches(Array.isArray(refreshed) ? refreshed : []);
+      }
+      showQuickToast(tr(`已保存搜索「${name}」`, `Saved search "${name}"`));
+    } catch (err) {
+      showQuickToast(
+        err instanceof Error
+          ? err.message
+          : tr('保存搜索条件失败', 'Failed to save search')
+      );
+    }
+  }, [
+    searchInput,
+    matchedSavedSearch,
+    handleDeleteSavedSearch,
+    selectedAccountId,
+    selectedFilter,
+    showQuickToast,
+    tr,
+  ]);
+
   const handleSaveCurrentSearch = useCallback(async () => {
     const query = searchInput.trim();
     if (!query) {
@@ -2887,6 +2939,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       settingsOpen ||
       composeConfig.open ||
       folderModalOpen ||
+      shareLinksOpen ||
       shortcutsOpen;
 
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -3093,6 +3146,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     settingsOpen,
     composeConfig.open,
     folderModalOpen,
+    shareLinksOpen,
     paletteOpen,
     shortcutsOpen,
     handleCopyOTPForShortcut,
@@ -3343,10 +3397,18 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     setShareLinksAccountId(acc?.id ?? null);
     setShareLinksOpen(true);
   }, []);
-  const handleOpenSidebarShareLinks = useCallback((acc: Account) => {
-    setMobileMenuOpen(false);
-    handleOpenShareLinks(acc);
-  }, [handleOpenShareLinks]);
+  const handleOpenSidebarShareLinks = useCallback(
+    (acc?: Account) => {
+      setMobileMenuOpen(false);
+      handleOpenShareLinks(
+        acc ??
+          (selectedAccountId > 0
+            ? accounts.find((item) => item.id === selectedAccountId) || null
+            : null)
+      );
+    },
+    [handleOpenShareLinks, selectedAccountId, accounts]
+  );
   const handleDetailReply = useCallback(
     (d: MessageDetailType) => void handleOpenDetailCompose(d, 'reply'),
     [handleOpenDetailCompose]
@@ -3502,7 +3564,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           }
           onEditAccount={handleEditAccountModal}
           onOpenSettings={handleOpenSettings}
+          onOpenShareLinks={() => handleOpenSidebarShareLinks()}
           onSearchChange={setSearchInput}
+          isCurrentSearchSaved={Boolean(matchedSavedSearch)}
+          onToggleSaveCurrentSearch={handleToggleQuickSaveSearch}
           onSelectFilter={handleSelectFilter}
           onSelectMessage={handleSelectMessage}
           onPrefetchMessage={handlePrefetchSummary}

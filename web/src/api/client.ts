@@ -63,6 +63,7 @@ export interface Account {
   unread_count: number;
   total_count: number;
   has_password: boolean;
+  has_smtp_password?: boolean;
   has_oauth_token?: boolean;
   oauth_provider?: string;
   oauth_client_id?: string;
@@ -144,6 +145,7 @@ export interface AccountInput {
   smtp_host?: string;
   smtp_port?: number;
   smtp_username?: string;
+  smtp_password?: string;
   auth_type?: 'password' | 'oauth2' | string;
   password?: string;
   oauth_ticket?: string;
@@ -512,6 +514,9 @@ export interface ChatBubbleMessage extends MessageSummary {
   translated_body: string;
   translated_html?: string;
   has_translated_html: boolean;
+  list_unsubscribe?: string;
+  list_unsubscribe_post?: string;
+  dkim_status?: string;
   attachments: Attachment[];
 }
 
@@ -1514,6 +1519,26 @@ export const api = {
           method: 'POST',
           body: JSON.stringify(payload),
         }),
+
+  testNtfy: (payload: {
+    ntfy_url?: string;
+    ntfy_token?: string;
+    public_url?: string;
+  }) =>
+    request<{ ok: boolean }>('/api/notify/test-ntfy', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  testWebhook: (payload: {
+    webhook_url?: string;
+    webhook_secret?: string;
+    public_url?: string;
+  }) =>
+    request<{ ok: boolean }>('/api/notify/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getServiceStatus: () => request<ServiceStatus>('/api/service/status'),
 

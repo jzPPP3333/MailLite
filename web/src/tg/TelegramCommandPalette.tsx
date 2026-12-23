@@ -1,9 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
+  Bookmark,
   Check,
+  CheckCheck,
   ChevronDown,
   ChevronUp,
+  Clock,
   Code2,
   Columns3,
   Copy,
@@ -12,9 +15,11 @@ import {
   FolderPlus,
   Image as ImageIcon,
   KeyRound,
+  Keyboard,
   Languages,
   Layers,
   LayoutList,
+  Link2,
   ListChecks,
   Loader2,
   Mail,
@@ -33,6 +38,7 @@ import {
   Sparkles,
   SquarePen,
   Sun,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -43,6 +49,8 @@ import {
   type ChannelThread,
   type MessageSummary,
   type OTPBotSummary,
+  type OutboxItemSummary,
+  type SavedSearch,
   type SenderThread,
   type TGCustomFolder,
   type TGListGroupSortMode,
@@ -126,17 +134,27 @@ interface TelegramCommandPaletteProps {
   onEditAccount?: (acc: Account) => void;
   onOpenSettings?: () => void;
   onOpenUpdates?: () => void;
+  onOpenShareLinks?: () => void;
+  onOpenShortcuts?: () => void;
+  onMarkAllRead?: () => void | Promise<unknown>;
+  currentSearch?: string;
+  savedSearches?: SavedSearch[];
+  onApplySavedSearch?: (search: SavedSearch) => void;
+  onSaveSearch?: (query: string) => void | Promise<void>;
+  onDeleteSavedSearch?: (search: SavedSearch) => void | Promise<void>;
   onSwitchClassic: () => void;
 }
 
 interface PaletteEntry {
   id: string;
-  section: 'otp' | 'threads' | 'messages' | 'actions';
+  section: 'otp' | 'saved' | 'threads' | 'messages' | 'actions';
   title: string;
   subtitle: string;
   badge?: string;
   icon: React.ReactNode;
   run: () => void | Promise<void>;
+  onDelete?: () => void | Promise<void>;
+  deleteTitle?: string;
 }
 
 interface TelegramCommandPaletteInnerProps extends TelegramCommandPaletteProps {
@@ -175,6 +193,14 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
   onEditAccount,
   onOpenSettings,
   onOpenUpdates,
+  onOpenShareLinks,
+  onOpenShortcuts,
+  onMarkAllRead,
+  currentSearch = '',
+  savedSearches = [],
+  onApplySavedSearch,
+  onSaveSearch,
+  onDeleteSavedSearch,
   onSwitchClassic,
 }) => {
   const { isEn, toggleLang, tr } = useI18n();
@@ -217,6 +243,37 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
   const [remoteSenders, setRemoteSenders] = useState<SenderThread[]>([]);
   const [remoteMessages, setRemoteMessages] = useState<MessageSummary[]>([]);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [pendingOutbox, setPendingOutbox] = useState<OutboxItemSummary[]>([]);
+  const [batchTestStatus, setBatchTestStatus] = useState<{
+    running: boolean;
+    text?: string;
+    error?: string;
+  } | null>(null);
+
+  const runBatchTestAllAccounts = useCallback(async () => {
+    if (accounts.length === 0) return;
+    setBatchTestStatus({ running: true });
+    try {
+      const res = await api.batchTestAccounts({
+        account_ids: accounts.map((a) => a.id),
+      });
+      setBatchTestStatus({
+        running: false,
+        text: tr(
+          `批量验活完成：通过 ${res.success_count} / 失败 ${res.failed_count}`,
+          `Batch test complete: ${res.success_count} passed / ${res.failed_count} failed`
+        ),
+      });
+    } catch (err: unknown) {
+      setBatchTestStatus({
+        running: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : tr('批量验活失败', 'Batch test failed'),
+      });
+    }
+  }, [accounts, tr]);
 
   useEffect(() => {
     if (!open) {
@@ -231,10 +288,24 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
     setRemoteSenders([]);
     setRemoteMessages([]);
     setCopiedCode(null);
+    setBatchTestStatus(null);
+    setPendingOutbox([]);
+    let cancelled = false;
+    api
+      .listOutbox('pending')
+      .then((items) => {
+        if (!cancelled) {
+          setPendingOutbox(Array.isArray(items) ? items : []);
+        }
+      })
+      .catch(() => {
+        // 忽略待发队列查询失败
+      });
     const t = setTimeout(() => {
       inputRef.current?.focus();
     }, 20);
     return () => {
+      cancelled = true;
       clearTimeout(t);
       if (closeTimerRef.current) {
         clearTimeout(closeTimerRef.current);
@@ -351,6 +422,41 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
           onSelectChat({ kind: 'otp_bot' });
           onClose();
         },
+      });
+    }
+
+    // 1.5 已保存搜索（无输入或匹配时展示，点击直接回填到 /tg 搜索框，支持右侧一键删除）
+    for (const saved of savedSearches) {
+      if (
+        kw &&
+        !saved.name.toLowerCase().includes(kw) &&
+        !saved.query.toLowerCase().includes(kw) &&
+        !'saved search bookmark 已保存 搜索 书签 条件'.includes(kw)
+      ) {
+        continue;
+      }
+      list.push({
+        id: `saved-search:${saved.id}`,
+        section: 'saved',
+        title: saved.name,
+        subtitle: `${tr('已保存搜索', 'Saved search')} · ${saved.query}`,
+        badge: saved.pinned ? tr('置顶', 'Pinned') : undefined,
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-tg-elevated text-tg-accent-ink dark:text-tg-accent-soft flex items-center justify-center shrink-0">
+            <Bookmark className="w-4 h-4" />
+          </div>
+        ),
+        run: () => {
+          onApplySavedSearch?.(saved);
+          onClose();
+        },
+        onDelete: onDeleteSavedSearch
+          ? () => onDeleteSavedSearch(saved)
+          : undefined,
+        deleteTitle: tr(
+          `删除已保存搜索「${saved.name}」`,
+          `Delete saved search "${saved.name}"`
+        ),
       });
     }
 
@@ -539,14 +645,41 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
       }
     }
 
+    const effectiveSaveQuery = (query.trim() || currentSearch.trim()).trim();
+    const alreadySavedEffectiveQuery = effectiveSaveQuery
+      ? savedSearches.some(
+          (s) => s.query.trim().toLowerCase() === effectiveSaveQuery.toLowerCase()
+        )
+      : false;
+
     const commands: Array<{
       id: string;
       keywords: string;
       title: string;
       subtitle: string;
       icon: React.ReactNode;
-      run: () => void;
+      run: () => void | Promise<void>;
     }> = [
+      ...(effectiveSaveQuery && !alreadySavedEffectiveQuery && onSaveSearch
+        ? [
+            {
+              id: 'cmd-save-current-search',
+              keywords: `save search bookmark 保存 搜索 书签 条件 ${effectiveSaveQuery.toLowerCase()}`,
+              title: tr(
+                `保存搜索条件「${effectiveSaveQuery.slice(0, 48)}」`,
+                `Save Search "${effectiveSaveQuery.slice(0, 48)}"`
+              ),
+              subtitle: tr(
+                '保存到命令面板，下次打开 ⌘K 可一键复现此过滤条件',
+                'Save to command palette for one-click reuse via ⌘K'
+              ),
+              icon: <Bookmark className="w-4 h-4 text-tg-accent" />,
+              run: async () => {
+                await onSaveSearch(effectiveSaveQuery);
+              },
+            },
+          ]
+        : []),
       ...(!IS_LITE_EDITION && onOpenCompose
         ? [
             {
@@ -854,6 +987,89 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
           onClose();
         },
       },
+      ...(onMarkAllRead
+        ? [
+            {
+              id: 'cmd-mark-all-read',
+              keywords: 'read mark all unread 已读 全部已读 清除未读 当前范围',
+              title: tr(
+                '将当前范围未读全部标为已读',
+                'Mark All Unread in Current Scope as Read'
+              ),
+              subtitle: tr(
+                '一键清除当前筛选、邮箱或文件夹范围内的全部未读邮件',
+                'Mark all unread emails in the active scope, mailbox, or folder as read'
+              ),
+              icon: <CheckCheck className="w-4 h-4 text-tg-accent" />,
+              run: () => {
+                void onMarkAllRead();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...(accounts.length > 0
+        ? [
+            {
+              id: 'cmd-batch-test-accounts',
+              keywords:
+                'batch test verify ping health connection 批量 验活 检测 全部 邮箱 连接',
+              title: tr(
+                `批量验活全部已绑邮箱（${accounts.length}）`,
+                `Batch Test All Connected Mailboxes (${accounts.length})`
+              ),
+              subtitle: tr(
+                '错峰并发检测全部账号 IMAP / Graph 连通性并汇总通过数与失败数',
+                'Staggered concurrency health check across all accounts with pass/fail summary'
+              ),
+              icon: <ShieldCheck className="w-4 h-4 text-emerald-500" />,
+              run: () => {
+                void runBatchTestAllAccounts();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: 'cmd-open-shortcuts',
+              keywords:
+                'shortcut shortcuts keyboard help operators syntax 快捷键 键盘 帮助 算子 语法 速查 ?',
+              title: tr(
+                '查看键盘快捷键与搜索算子',
+                'Keyboard Shortcuts & Search Operators'
+              ),
+              subtitle: tr(
+                'Alt+F 沉浸阅读 · Alt+C 复制验证码 · ? 速查 · from:/has:/re: 算子',
+                'Alt+F immersive · Alt+C copy OTP · ? help · from:/has:/re: operators'
+              ),
+              icon: <Keyboard className="w-4 h-4 text-violet-500" />,
+              run: () => {
+                onClose();
+                onOpenShortcuts();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenShareLinks
+        ? [
+            {
+              id: 'cmd-share-links',
+              keywords:
+                'share link temporary readonly otp read-only 临时 只读 分享 免密 链接 验证码 收件人',
+              title: tr('免密只读临时分享', 'Read-only Temporary Share Links'),
+              subtitle: tr(
+                '为白名单收件人生成免登录只读临时链接，仅展示新增邮件的验证码与正文',
+                'Create read-only guest links for allowed recipients with OTP & plain text only'
+              ),
+              icon: <Link2 className="w-4 h-4 text-tg-accent" />,
+              run: () => {
+                onClose();
+                onOpenShareLinks();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-cycle-wallpaper',
         keywords:
@@ -1274,6 +1490,53 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
       },
     ];
 
+    for (const item of pendingOutbox) {
+      if (item.status && item.status !== 'pending') continue;
+      const deliverDate = new Date(item.deliver_at);
+      const deliverLabel = Number.isNaN(deliverDate.getTime())
+        ? item.deliver_at
+        : deliverDate.toLocaleString(isEn ? 'en-US' : 'zh-CN', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+      const targetLabel = (item.subject || '').trim() || item.to || `#${item.id}`;
+      const outboxKeywords = `outbox scheduled pending send later cancel 定时 待发 队列 取消 撤回 ${item.to || ''} ${item.subject || ''}`;
+      if (
+        !kw ||
+        targetLabel.toLowerCase().includes(kw) ||
+        deliverLabel.toLowerCase().includes(kw) ||
+        outboxKeywords.toLowerCase().includes(kw)
+      ) {
+        commands.unshift({
+          id: `cmd-cancel-outbox-${item.id}`,
+          keywords: outboxKeywords,
+          title: tr(
+            `取消待发邮件：${targetLabel}`,
+            `Cancel pending email: ${targetLabel}`
+          ),
+          subtitle: tr(
+            `预计 ${deliverLabel} 发出 · 收件人 ${item.to || '-'}`,
+            `Scheduled ${deliverLabel} · To ${item.to || '-'}`
+          ),
+          icon: <Clock className="w-4 h-4 text-amber-500" />,
+          run: () => {
+            onClose();
+            void api
+              .cancelOutbox(item.id)
+              .then(() => {
+                setPendingOutbox((prev) => prev.filter((x) => x.id !== item.id));
+              })
+              .catch(() => {
+                // 已被 Worker 抢占投递时保持静默，由 SSE 刷新状态
+              });
+          },
+        });
+      }
+    }
+
     for (const cmd of commands) {
       if (
         !kw ||
@@ -1350,6 +1613,16 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
     onEditAccount,
     onOpenSettings,
     onOpenUpdates,
+    onOpenShareLinks,
+    onOpenShortcuts,
+    onMarkAllRead,
+    currentSearch,
+    savedSearches,
+    onApplySavedSearch,
+    onSaveSearch,
+    onDeleteSavedSearch,
+    pendingOutbox,
+    runBatchTestAllAccounts,
     onSwitchClassic,
     updateState.hasUpdate,
     updateHint,
@@ -1413,6 +1686,8 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
     switch (sec) {
       case 'otp':
         return tr('最新验证码速递', 'Latest OTPs');
+      case 'saved':
+        return tr('已保存搜索', 'Saved Searches');
       case 'threads':
         return query.trim()
           ? tr('匹配的联系人与频道', 'Matching Conversations')
@@ -1477,6 +1752,30 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
           </kbd>
         </div>
 
+        {batchTestStatus && (
+          <div
+            className={`mx-4 mt-2 px-3 py-2 rounded-xl border text-[11px] flex items-center gap-2 ${
+              batchTestStatus.running
+                ? 'bg-blue-50 dark:bg-blue-500/15 border-blue-200/70 dark:border-blue-500/30 text-blue-700 dark:text-blue-300'
+                : batchTestStatus.error
+                ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300'
+                : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200/70 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            {batchTestStatus.running && (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            )}
+            <span className="truncate">
+              {batchTestStatus.running
+                ? tr(
+                    '正在批量验活全部已绑邮箱...',
+                    'Batch testing all connected mailboxes...'
+                  )
+                : batchTestStatus.error || batchTestStatus.text}
+            </span>
+          </div>
+        )}
+
         {/* 搜索结果与快捷指令滚动区 */}
         <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-1">
           {entries.length === 0 ? (
@@ -1496,6 +1795,9 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
                 <React.Fragment key={entry.id}>
                   {showHeader && (
                     <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-semibold text-slate-400 dark:text-tg-subtle flex items-center gap-1.5 select-none">
+                      {entry.section === 'saved' && (
+                        <Bookmark className="w-3 h-3" />
+                      )}
                       {entry.section === 'threads' && (
                         <Users className="w-3 h-3" />
                       )}
@@ -1506,64 +1808,86 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
                     </div>
                   )}
 
-                  <button
-                    type="button"
+                  <div
                     data-palette-idx={idx}
                     onMouseMove={() => {
                       if (activeIndex !== idx) setActiveIndex(idx);
                     }}
-                    onClick={() => entry.run()}
-                    className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-3 text-left transition-colors cursor-pointer ${
+                    className={`group/pitem w-full rounded-xl flex items-center transition-colors ${
                       active
                         ? 'bg-tg-accent dark:bg-tg-selected text-white'
                         : 'hover:bg-slate-100/80 dark:hover:bg-tg-surface text-slate-900 dark:text-slate-100'
                     }`}
                   >
-                    {entry.icon}
-                    <div className="min-w-0 flex-1">
-                      <div
-                        data-privacy={
-                          entry.section === 'otp'
-                            ? 'otp'
-                            : entry.section === 'threads'
-                            ? 'identity'
-                            : entry.section === 'messages'
-                            ? 'content'
-                            : undefined
-                        }
-                        className="text-xs font-semibold truncate"
-                      >
-                        {entry.title}
+                    <button
+                      type="button"
+                      onClick={() => entry.run()}
+                      className="flex-1 min-w-0 px-2.5 py-2 flex items-center gap-3 text-left cursor-pointer"
+                    >
+                      {entry.icon}
+                      <div className="min-w-0 flex-1">
+                        <div
+                          data-privacy={
+                            entry.section === 'otp'
+                              ? 'otp'
+                              : entry.section === 'threads'
+                              ? 'identity'
+                              : entry.section === 'messages'
+                              ? 'content'
+                              : undefined
+                          }
+                          className="text-xs font-semibold truncate"
+                        >
+                          {entry.title}
+                        </div>
+                        <div
+                          data-privacy={
+                            entry.section === 'otp' || entry.section === 'messages'
+                              ? 'identity'
+                              : entry.section === 'threads'
+                              ? 'content'
+                              : undefined
+                          }
+                          className={`text-[11px] truncate mt-0.5 ${
+                            active
+                              ? 'text-white/85'
+                              : 'text-slate-500 dark:text-tg-subtle'
+                          }`}
+                        >
+                          {entry.subtitle}
+                        </div>
                       </div>
-                      <div
-                        data-privacy={
-                          entry.section === 'otp' || entry.section === 'messages'
-                            ? 'identity'
-                            : entry.section === 'threads'
-                            ? 'content'
-                            : undefined
-                        }
-                        className={`text-[11px] truncate mt-0.5 ${
+                      {entry.badge && (
+                        <span
+                          className={`shrink-0 text-[10.5px] px-2 py-0.5 rounded-full tabular-nums ${
+                            active
+                              ? 'bg-white/20 text-white font-medium'
+                              : 'bg-slate-100 dark:bg-tg-input text-slate-500 dark:text-tg-muted'
+                          }`}
+                        >
+                          {entry.badge}
+                        </span>
+                      )}
+                    </button>
+                    {entry.onDelete && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void entry.onDelete?.();
+                        }}
+                        title={entry.deleteTitle || tr('删除', 'Delete')}
+                        aria-label={entry.deleteTitle || tr('删除', 'Delete')}
+                        className={`mr-2 p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
                           active
-                            ? 'text-white/85'
-                            : 'text-slate-500 dark:text-tg-subtle'
+                            ? 'text-white/80 hover:text-white hover:bg-white/15'
+                            : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:text-tg-subtle dark:hover:text-rose-300 dark:hover:bg-rose-950/40'
                         }`}
                       >
-                        {entry.subtitle}
-                      </div>
-                    </div>
-                    {entry.badge && (
-                      <span
-                        className={`shrink-0 text-[10.5px] px-2 py-0.5 rounded-full tabular-nums ${
-                          active
-                            ? 'bg-white/20 text-white font-medium'
-                            : 'bg-slate-100 dark:bg-tg-input text-slate-500 dark:text-tg-muted'
-                        }`}
-                      >
-                        {entry.badge}
-                      </span>
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     )}
-                  </button>
+                  </div>
                 </React.Fragment>
               );
             })

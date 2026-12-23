@@ -93,6 +93,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPortInput, setSmtpPortInput] = useState('');
   const [smtpUsername, setSmtpUsername] = useState('');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [showSmtpPassword, setShowSmtpPassword] = useState(false);
   const [identities, setIdentities] = useState<AccountIdentity[]>([]);
   const [identitiesLoading, setIdentitiesLoading] = useState(false);
   const [identityBusy, setIdentityBusy] = useState(false);
@@ -213,6 +215,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     userEditedHostRef.current = false;
     lastVerifiedSigRef.current = '';
     setShowPassword(false);
+    setShowSmtpPassword(false);
+    setSmtpPassword('');
     setConfirmingDelete(false);
     setOauthTicket('');
     setOauthAuthorizedMeta(null);
@@ -304,7 +308,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
         !IS_LITE_EDITION &&
         (Boolean(editingAccount.smtp_host?.trim()) ||
           Boolean(editingAccount.smtp_port && editingAccount.smtp_port > 0) ||
-          Boolean(editingAccount.smtp_username?.trim()));
+          Boolean(editingAccount.smtp_username?.trim()) ||
+          Boolean(editingAccount.has_smtp_password));
       const hasGovernance =
         (editingAccount.preferred_transport &&
           editingAccount.preferred_transport !== 'auto') ||
@@ -560,6 +565,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       base.smtp_host = smtpHost.trim();
       base.smtp_port = parsedSmtpPort > 0 ? parsedSmtpPort : 0;
       base.smtp_username = smtpUsername.trim();
+      if (smtpPassword.trim()) {
+        base.smtp_password =
+          smtpPassword.trim() === 'CLEAR' ? 'CLEAR' : smtpPassword;
+      }
     }
     return base;
   };
@@ -873,6 +882,10 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       cd: p.catchall_domain,
       sg: p.default_signature,
       op: p.oauth_provider,
+      sh: p.smtp_host,
+      spt: p.smtp_port,
+      su: p.smtp_username,
+      spw: p.smtp_password,
     });
 
   const handleEmailPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
@@ -1828,10 +1841,67 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                     )}
                     className={inputCls}
                   />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="font-medium text-slate-700 dark:text-slate-300">
+                      {tr('SMTP 密码 / API Key（选填）', 'SMTP Password / API Key (Optional)')}
+                    </label>
+                    {editingAccount?.has_smtp_password && (
+                      <span className="text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
+                        {tr(
+                          '已加密存储（留空保留，输入 CLEAR 清空）',
+                          'Encrypted & saved (leave blank to keep, type CLEAR to clear)'
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showSmtpPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      value={smtpPassword}
+                      onChange={(e) => {
+                        setSmtpPassword(e.target.value);
+                        if (allowForceSave) setAllowForceSave(false);
+                      }}
+                      placeholder={
+                        editingAccount?.has_smtp_password
+                          ? tr(
+                              '已加密存储（留空保留，输入 CLEAR 清空）',
+                              'Encrypted & saved (leave blank to keep, type CLEAR to clear)'
+                            )
+                          : tr(
+                              '留空默认复用收信密码或 OAuth2 令牌',
+                              'Leave blank to reuse incoming password or OAuth2 token'
+                            )
+                      }
+                      className={`${inputCls} pr-9 font-mono`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSmtpPassword((v) => !v)}
+                      title={
+                        showSmtpPassword
+                          ? tr('隐藏 SMTP 密码', 'Hide SMTP password')
+                          : tr('显示 SMTP 密码', 'Show SMTP password')
+                      }
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showSmtpPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
                   <p className="mt-1 text-[10.5px] text-slate-400 dark:text-tg-subtle">
                     {tr(
-                      '修改 SMTP 服务器或登录用户名后，保存时需重新输入邮箱密码或授权码',
-                      'Changing SMTP host or username requires re-entering the password or app password when saving'
+                      '留空默认复用收信密码或 OAuth2 令牌；对接第三方发信网关时可单独填写，输入 CLEAR 清空已存独立密码',
+                      'Leave blank to reuse incoming password or OAuth2 token; set a separate key for external SMTP relays, or type CLEAR to remove saved password'
                     )}
                   </p>
                 </div>

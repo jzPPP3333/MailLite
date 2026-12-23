@@ -746,6 +746,36 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     [onDelete]
   );
 
+  const handleUnsubscribeMsg = useCallback(
+    async (msg: ChatBubbleMessage) => {
+      if (msg.dkim_status !== 'pass') {
+        onCopyToast?.(
+          '',
+          tr(
+            '该邮件 DKIM 未通过可信验证，已禁用一键退订',
+            'DKIM verification not trusted — one-click unsubscribe disabled'
+          )
+        );
+        return;
+      }
+      try {
+        await api.unsubscribeMessage(msg.id, false);
+        onCopyToast?.(
+          '',
+          tr('已提交一键退订请求', 'One-click unsubscribe request sent')
+        );
+      } catch (err) {
+        onCopyToast?.(
+          '',
+          err instanceof Error && err.message
+            ? err.message
+            : tr('退订失败，请稍后重试', 'Unsubscribe failed')
+        );
+      }
+    },
+    [onCopyToast, tr]
+  );
+
   const handleForwardMsg = useCallback(
     async (msg: ChatBubbleMessage) => {
       if (!onOpenComposeWithDraft) return;
@@ -1047,7 +1077,9 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       ev.preventDefault();
       ev.stopPropagation();
       const selectedText = extractBubbleSelectedText(ev.currentTarget);
-      const anchorEl = (ev.target as HTMLElement | null)?.closest('a');
+      const targetEl = ev.target instanceof Element ? ev.target : null;
+      const anchorEl =
+        typeof targetEl?.closest === 'function' ? targetEl.closest('a') : null;
       const linkHref = normalizeContextMenuLinkHref(
         anchorEl?.getAttribute('href') || ''
       );
@@ -1899,6 +1931,29 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                   >
                                     <Trash2 className="w-3 h-3" />
                                   </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const rect = e.currentTarget.getBoundingClientRect();
+                                      setBubbleCtxMenu({
+                                        anchorX: rect.right,
+                                        anchorY: rect.bottom + 4,
+                                        msg,
+                                        isOutbound,
+                                        replyTargetId: replyTarget?.id,
+                                        effectiveBodyMode: bodyState.effectiveBodyMode,
+                                        rawBody: bodyState.rawBody,
+                                        selectedText: '',
+                                        linkHref: '',
+                                      });
+                                    }}
+                                    title={tr('更多操作', 'More actions')}
+                                    aria-label={tr('更多操作', 'More actions')}
+                                    className="p-1 rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.10] cursor-pointer"
+                                  >
+                                    <MoreHorizontal className="w-3 h-3" />
+                                  </button>
                                 </div>
                               </div>
                             </div>
@@ -2091,6 +2146,29 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setBubbleCtxMenu({
+                                anchorX: rect.right,
+                                anchorY: rect.bottom + 4,
+                                msg,
+                                isOutbound,
+                                replyTargetId: replyTarget?.id,
+                                effectiveBodyMode: bodyState.effectiveBodyMode,
+                                rawBody: bodyState.rawBody,
+                                selectedText: '',
+                                linkHref: '',
+                              });
+                            }}
+                            title={tr('更多操作', 'More actions')}
+                            aria-label={tr('更多操作', 'More actions')}
+                            className="p-1 rounded hover:bg-black/[0.06] dark:hover:bg-white/[0.10] text-[#6A6862] dark:text-[#989690] cursor-pointer"
+                          >
+                            <MoreHorizontal className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -2177,6 +2255,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           onToggleStar={(m) => void handleToggleStarMsg(m)}
           onToggleRead={(m) => void handleToggleReadMsg(m)}
           onSelectForBatch={onBatchAction ? handleSelectForBatch : undefined}
+          onUnsubscribe={(m) => void handleUnsubscribeMsg(m)}
           onChangeBodyMode={(m, mode) =>
             setRichModeOverrideIds((prev) => ({ ...prev, [m.id]: mode }))
           }

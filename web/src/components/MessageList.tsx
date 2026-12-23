@@ -36,6 +36,7 @@ import {
   ArchiveRestore,
   BellOff,
   Ban,
+  Bookmark,
   Users,
   ArrowUp,
   Link2,
@@ -163,7 +164,10 @@ interface MessageListProps {
   onOpenFeedbackCompose?: (subjectPrefix?: string) => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings?: () => void;
+  onOpenShareLinks?: () => void;
   onSearchChange: (q: string) => void;
+  isCurrentSearchSaved?: boolean;
+  onToggleSaveCurrentSearch?: () => void | Promise<void>;
   onSelectFilter?: (filter: MailFilter, accountId?: number) => void;
   onSelectMessage: (msg: MessageSummary) => void;
   onPrefetchMessage?: (msg: MessageSummary) => void;
@@ -249,7 +253,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   onOpenFeedbackCompose,
   onEditAccount,
   onOpenSettings,
+  onOpenShareLinks,
   onSearchChange,
+  isCurrentSearchSaved = false,
+  onToggleSaveCurrentSearch,
   onSelectFilter,
   onSelectMessage,
   onPrefetchMessage,
@@ -1112,22 +1119,59 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   aria-label={tr('搜索邮件', 'Search mail')}
                   aria-hidden={!showSearchField}
                   tabIndex={showSearchField ? 0 : -1}
-                  className="classic-list-search-input w-full min-w-0 h-7 pl-7 pr-6 text-[11.5px] bg-transparent text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] rounded-full outline-none"
+                  className={`classic-list-search-input w-full min-w-0 h-7 pl-7 ${
+                    searchQuery.trim() && onToggleSaveCurrentSearch
+                      ? 'pr-11'
+                      : 'pr-6'
+                  } text-[11.5px] bg-transparent text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] rounded-full outline-none`}
                 />
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    if (searchQuery) onSearchChange('');
-                    else setSearchExpanded(false);
-                  }}
-                  title={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
-                  aria-label={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
-                  tabIndex={showSearchField ? 0 : -1}
-                  className="absolute right-2 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
+                <div className="absolute right-1.5 flex items-center gap-0.5">
+                  {Boolean(searchQuery.trim()) && onToggleSaveCurrentSearch && (
+                    <button
+                      type="button"
+                      data-classic-save-search-btn="1"
+                      aria-pressed={isCurrentSearchSaved}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void onToggleSaveCurrentSearch()}
+                      title={
+                        isCurrentSearchSaved
+                          ? tr('取消保存此搜索', 'Remove saved search')
+                          : tr('快捷保存当前搜索', 'Save current search')
+                      }
+                      aria-label={
+                        isCurrentSearchSaved
+                          ? tr('取消保存此搜索', 'Remove saved search')
+                          : tr('快捷保存当前搜索', 'Save current search')
+                      }
+                      tabIndex={showSearchField ? 0 : -1}
+                      className={`p-0.5 rounded-full transition-colors cursor-pointer ${
+                        isCurrentSearchSaved
+                          ? 'text-amber-500 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-300'
+                          : 'text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white'
+                      }`}
+                    >
+                      <Bookmark
+                        className={`w-3 h-3 ${
+                          isCurrentSearchSaved ? 'fill-current' : ''
+                        }`}
+                      />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (searchQuery) onSearchChange('');
+                      else setSearchExpanded(false);
+                    }}
+                    title={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
+                    aria-label={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
+                    tabIndex={showSearchField ? 0 : -1}
+                    className="p-0.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1378,6 +1422,23 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     </button>
                   )}
 
+                  {onOpenShareLinks && accounts.length > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        onOpenShareLinks();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    >
+                      <Link2 className="w-4 h-4 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                      <span className="truncate">
+                        {tr('免密只读临时分享', 'Read-only Share Links')}
+                      </span>
+                    </button>
+                  )}
+
                   <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
 
                   <button
@@ -1446,18 +1507,52 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   ? tr('搜索联系人、邮箱...', 'Search contacts...')
                   : tr('搜索主题、发件人...', 'Search subject, sender...')
               }
-              className="classic-list-search-input w-full h-9 pl-8.5 pr-8 text-[13px] bg-white dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] focus:border-black/[0.2] dark:focus:border-white/[0.2] rounded-[11px] outline-none transition-colors"
+              className={`classic-list-search-input w-full h-9 pl-8.5 ${
+                searchQuery.trim() && onToggleSaveCurrentSearch
+                  ? 'pr-14'
+                  : 'pr-8'
+              } text-[13px] bg-white dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] focus:border-black/[0.2] dark:focus:border-white/[0.2] rounded-[11px] outline-none transition-colors`}
             />
             {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSearchChange('')}
-                title={tr('清空搜索', 'Clear search')}
-                aria-label={tr('清空搜索', 'Clear search')}
-                className="absolute right-2.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              <div className="absolute right-2 flex items-center gap-1">
+                {Boolean(searchQuery.trim()) && onToggleSaveCurrentSearch && (
+                  <button
+                    type="button"
+                    aria-pressed={isCurrentSearchSaved}
+                    onClick={() => void onToggleSaveCurrentSearch()}
+                    title={
+                      isCurrentSearchSaved
+                        ? tr('取消保存此搜索', 'Remove saved search')
+                        : tr('快捷保存当前搜索', 'Save current search')
+                    }
+                    aria-label={
+                      isCurrentSearchSaved
+                        ? tr('取消保存此搜索', 'Remove saved search')
+                        : tr('快捷保存当前搜索', 'Save current search')
+                    }
+                    className={`p-0.5 rounded-full transition-colors cursor-pointer ${
+                      isCurrentSearchSaved
+                        ? 'text-amber-500 hover:text-amber-600 dark:text-amber-400'
+                        : 'text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white'
+                    }`}
+                  >
+                    <Bookmark
+                      className={`w-3.5 h-3.5 ${
+                        isCurrentSearchSaved ? 'fill-current' : ''
+                      }`}
+                    />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  title={tr('清空搜索', 'Clear search')}
+                  aria-label={tr('清空搜索', 'Clear search')}
+                  className="p-0.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
           </div>
 

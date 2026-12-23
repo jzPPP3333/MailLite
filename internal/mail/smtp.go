@@ -589,8 +589,9 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 	now := p.now
 
 	smtpUsername := strings.TrimSpace(acc.SMTPUsername)
+	hasDedicatedSMTPPwd := strings.TrimSpace(acc.EncryptedSMTPPassword) != ""
 	isOAuth := acc.AuthType == store.AuthTypeOAuth2
-	useOAuthSMTP := isOAuth
+	useOAuthSMTP := isOAuth && !hasDedicatedSMTPPwd
 	authUsername := strings.TrimSpace(acc.Email)
 	if smtpUsername != "" {
 		authUsername = smtpUsername
@@ -610,7 +611,7 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 			return nil, fmt.Errorf("获取发件账号 OAuth2 访问令牌失败: %w", err)
 		}
 	} else {
-		pwd, err = m.store.DecryptAccountPassword(acc)
+		pwd, err = m.store.DecryptAccountSMTPPassword(acc)
 		if err != nil {
 			return nil, fmt.Errorf("解密发件账号凭证失败: %w", err)
 		}

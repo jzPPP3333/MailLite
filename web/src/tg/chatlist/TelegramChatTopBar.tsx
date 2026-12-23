@@ -8,8 +8,8 @@ import React, {
 } from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, CheckCheck, CheckSquare, Clock,
-  Columns3, EyeOff, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
-  ListChecks, Mail, Moon, PanelLeft, PanelLeftOpen, Plus, Radio, RefreshCw, Search,
+  Columns3, EyeOff, Folder, FolderPlus, Inbox, KeyRound, Keyboard, Layers, LayoutGrid,
+  Link2, ListChecks, Mail, Moon, PanelLeft, PanelLeftOpen, Plus, Radio, RefreshCw, Search,
   Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Trash2, X,
 } from 'lucide-react';
 import {
@@ -115,6 +115,8 @@ interface TelegramChatTopBarProps {
   onSyncAll: () => void | Promise<unknown>;
   onSyncAccount?: (id: number) => void | Promise<unknown>;
   onOpenAddAccount: () => void;
+  onOpenShareLinks?: () => void;
+  onOpenShortcuts?: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
   onOpenUpdates?: () => void;
@@ -137,7 +139,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     onOpenTriage, onRefreshTriage, onOpenCompose, onSyncAll, onSyncAccount,
     onMarkAllChatsRead, markingAllChatsRead = false,
     threadSelectionMode = false, onToggleThreadSelectionMode,
-    onOpenAddAccount, onEditAccount, onOpenSettings, onOpenUpdates, onToggleTheme,
+    onOpenAddAccount, onOpenShareLinks, onOpenShortcuts, onEditAccount, onOpenSettings, onOpenUpdates, onToggleTheme,
     onSwitchClassic,
   } = props;
 
@@ -785,6 +787,14 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   );
 
   const hasSidebarToggle = Boolean(onToggleSidebar || onExpandSidebar);
+  const hasPinnedIsland = Boolean(canShowPinnedStrip && onTogglePinnedStrip);
+  const isStripOpen = !pinnedStripCollapsed;
+  const islandMode: 'otp' | 'card' | 'dots' = isOtpIslandActive
+    ? 'otp'
+    : isStripOpen
+    ? 'card'
+    : 'dots';
+  const yieldClassicForOtp = hasPinnedIsland && islandMode === 'otp';
 
   return (
     <div
@@ -1334,6 +1344,28 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 </button>
               )}
 
+              {yieldClassicForOtp && onMarkAllChatsRead && (
+                <button
+                  type="button"
+                  disabled={markingAllChatsRead}
+                  onClick={() => {
+                    setAppMenuOpen(false);
+                    void onMarkAllChatsRead();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer disabled:opacity-50"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <CheckCheck className="w-3.5 h-3.5 text-tg-accent" />
+                    <span>{tr('一键全部已读', 'Mark All as Read')}</span>
+                  </span>
+                  {markAllReadScopeUnread > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft text-[10px] font-semibold tabular-nums">
+                      {markAllReadScopeUnread > 99 ? '99+' : markAllReadScopeUnread}
+                    </span>
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -1431,6 +1463,37 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
               </button>
 
               <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+
+              {onOpenShareLinks && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppMenuOpen(false);
+                    onOpenShareLinks();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+                  <span>{tr('免密只读临时分享', 'Read-only Share Links')}</span>
+                </button>
+              )}
+
+              {onOpenShortcuts && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppMenuOpen(false);
+                    onOpenShortcuts();
+                  }}
+                  className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Keyboard className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+                    <span>{tr('快捷键与搜索算子', 'Shortcuts & Operators')}</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-[#8e8e93]">?</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1957,7 +2020,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
           {/* 右侧固定停靠微仪组：「一键已读」+「经典三栏 (/)」一键切换 + 单形态灵动岛（三圆圈 ⇄ 微缩卡片 ⇄ 新鲜验证码一键复制） */}
           {(() => {
-            const hasPinnedIsland = Boolean(canShowPinnedStrip && onTogglePinnedStrip);
             const dots =
               pinnedPreviewDots && pinnedPreviewDots.length > 0
                 ? pinnedPreviewDots
@@ -1966,14 +2028,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                     { gradient: 'from-sky-400 to-blue-500' },
                     { gradient: 'from-violet-400 to-indigo-500' },
                   ];
-            const isStripOpen = !pinnedStripCollapsed;
-            const islandMode: 'otp' | 'card' | 'dots' = isOtpIslandActive
-              ? 'otp'
-              : isStripOpen
-              ? 'card'
-              : 'dots';
             const isLongOtp = rawOtpCode.length > 6;
-            const yieldClassicForOtp = hasPinnedIsland && islandMode === 'otp';
             const markAllReadTitle =
               markAllReadScopeUnread > 0
                 ? tr(

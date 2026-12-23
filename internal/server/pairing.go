@@ -16,7 +16,7 @@ type pairTicket struct {
 const pairTicketTTL = 120 * time.Second
 
 func (s *Server) handleCreatePairing(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth && !s.isForwardAuthAuthenticated(r) {
 		cfg, err := s.store.GetSettings()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "读取安全配置失败")

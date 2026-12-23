@@ -24,6 +24,7 @@ import {
   type Attachment,
   type ChatBubbleMessage,
   type MessageSummary,
+  type OutboxItemSummary,
   type OutgoingAttachmentInput,
   type SenderThread,
   type TGPrefAction,
@@ -68,8 +69,10 @@ import {
   resolveReplyDockEffectiveSubject,
   resolveReplyDockReplyToMsgId,
   resolveReplyDockRouteBadge,
+  resolveReplyDockSenderOverride,
   resolveReplyDockTargetEmail,
 } from '../../utils/mailReply';
+import type { ComposeUndoSnapshot } from '../TelegramComposeModal';
 import {
   applyFeedbackVersionToOutgoing,
   formatFeedbackVersionCompactLabel,
@@ -197,12 +200,17 @@ interface TelegramReplyDockProps {
       feedbackVersion?: FeedbackVersionSelection;
       fallbackSubject?: string;
       replyToMsgId?: number;
+      defaultIdentityId?: number;
+      defaultFromEmail?: string;
+      defaultFromName?: string;
+      defaultReplyTo?: string;
     }
   ) => void;
   onSentMessage: (
     sent: MessageSummary,
     context?: { stillInOriginChat?: boolean }
   ) => void;
+  onQueued?: (queued: OutboxItemSummary, snapshot: ComposeUndoSnapshot) => void;
 }
 
 export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
@@ -232,6 +240,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   onMarkChatAllRead,
   onOpenComposeWithDraft,
   onSentMessage,
+  onQueued,
 }) => {
   const { tr } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -851,12 +860,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     setSendingReply(true);
     setSendErr('');
     try {
+      const carriedFiles = [...replyFiles];
       const atts: OutgoingAttachmentInput[] = [];
-      if (replyFiles.length > 0) {
+      if (carriedFiles.length > 0) {
         const { fileToOutgoingAttachment } = await import(
           '../TelegramComposeModal'
         );
-        for (const f of replyFiles) {
+        for (const f of carriedFiles) {
           atts.push(await fileToOutgoingAttachment(f));
         }
       }
@@ -866,6 +876,17 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         anchorMsg: continuationAnchor,
         isNewTopicMode,
       });
+
+      const senderOverride = resolveReplyDockSenderOverride({
+        replyFromAccountId,
+        userEditedReplyFrom: userEditedReplyFromRef.current,
+        isNewTopicMode,
+        quotedMsg,
+        orderedMessages,
+        accounts,
+      });
+      const effectiveAccountId =
+        senderOverride.accountId || replyFromAccountId;
 
       const outgoing = isOfficialFeedbackTarget
         ? applyFeedbackVersionToOutgoing(
@@ -879,16 +900,44 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
           )
         : { subject: cleanSubject, body: replyText };
 
-      const sent = await api.sendTGMail({
-        account_id: replyFromAccountId,
+      const mailPayload = {
+        account_id: effectiveAccountId,
+        identity_id: senderOverride.identityId,
+        from_email: senderOverride.fromEmail,
+        from_name: senderOverride.fromName,
+        reply_to: senderOverride.replyTo,
         to: replyToEmail.trim(),
         subject: outgoing.subject,
         text_body: outgoing.body,
-        reply_to_msg_id: matchedReplyToMsgId,
-        attachments: atts,
-      });
+        reply_to_msg_id: matchedReplyToMsgId || undefined,
+        attachments: atts.length > 0 ? atts : undefined,
+      };
 
-      // 发送成功后立即清除原会话的未发草稿（含截图附件与引用目标），并自动续接当前最新会话主题支持连续追发
+      const snapshot: ComposeUndoSnapshot = {
+        mode: matchedReplyToMsgId ? 'reply' : 'compose',
+        accountId: effectiveAccountId,
+        identityId: senderOverride.identityId || 0,
+        fromEmail: senderOverride.fromEmail || '',
+        fromName: senderOverride.fromName || '',
+        replyTo: senderOverride.replyTo || '',
+        to: replyToEmail.trim(),
+        cc: '',
+        bcc: '',
+        subject: outgoing.subject,
+        body: outgoing.body,
+        files: carriedFiles,
+        replyToMsgId: matchedReplyToMsgId || undefined,
+      };
+
+      const queued = onQueued
+        ? await api.enqueueOutbox({
+            ...mailPayload,
+            undo_window_sec: isOfficialFeedbackTarget ? 0 : 5,
+          })
+        : null;
+      const sent = !onQueued ? await api.sendTGMail(mailPayload) : null;
+
+      // 发送/入队成功后立即清除原会话的未发草稿（含截图附件与引用目标），并自动续接当前最新会话主题支持连续追发
       replyLoadGenRef.current += 1;
       clearReplyDockDraft(originIdentity);
       onClearQuotedMsg(originIdentity);
@@ -902,7 +951,13 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
         userEditedSubjectRef.current = false;
         setReplySubject('');
       }
-      onSentMessage(sent, { stillInOriginChat });
+      if (onQueued && queued) {
+        if (!isOfficialFeedbackTarget) {
+          onQueued(queued, snapshot);
+        }
+      } else if (sent) {
+        onSentMessage(sent, { stillInOriginChat });
+      }
     } catch (err: unknown) {
       if (latestChatIdentityRef.current === originIdentity) {
         setSendErr(
@@ -1526,11 +1581,39 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                             );
                           }
                         }
+                        const senderOverride = resolveReplyDockSenderOverride({
+                          replyFromAccountId,
+                          userEditedReplyFrom: userEditedReplyFromRef.current,
+                          isNewTopicMode,
+                          quotedMsg,
+                          orderedMessages,
+                          accounts,
+                        });
                         const composeOptions: {
                           feedbackVersion?: FeedbackVersionSelection;
                           fallbackSubject?: string;
                           replyToMsgId?: number;
+                          defaultIdentityId?: number;
+                          defaultFromEmail?: string;
+                          defaultFromName?: string;
+                          defaultReplyTo?: string;
                         } = {};
+                        if (senderOverride.identityId) {
+                          composeOptions.defaultIdentityId =
+                            senderOverride.identityId;
+                        }
+                        if (senderOverride.fromEmail) {
+                          composeOptions.defaultFromEmail =
+                            senderOverride.fromEmail;
+                        }
+                        if (senderOverride.fromName) {
+                          composeOptions.defaultFromName =
+                            senderOverride.fromName;
+                        }
+                        if (senderOverride.replyTo) {
+                          composeOptions.defaultReplyTo =
+                            senderOverride.replyTo;
+                        }
                         if (isOfficialFeedbackTarget) {
                           composeOptions.feedbackVersion =
                             feedbackVersionState.selection;
@@ -1548,7 +1631,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                         }
                         onOpenComposeWithDraft(
                           replyToEmail,
-                          replyFromAccountId,
+                          senderOverride.accountId || replyFromAccountId,
                           replyText,
                           replySubject,
                           carriedFiles,

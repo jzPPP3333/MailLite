@@ -20,23 +20,26 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"mailbox-hub/internal/httputil"
 	"mailbox-hub/internal/store"
 )
 
 // NtfyConfig 封装自托管 NTFY 推送参数。
 type NtfyConfig struct {
-	Enabled bool
-	URL     string
-	Token   string
-	OnlyOTP bool
+	Enabled  bool
+	URL      string
+	Token    string
+	OnlyOTP  bool
+	ProxyURL string
 }
 
 // WebhookConfig 封装 HMAC-SHA256 Webhook 推送参数。
 type WebhookConfig struct {
-	Enabled bool
-	URL     string
-	Secret  string
-	OnlyOTP bool
+	Enabled  bool
+	URL      string
+	Secret   string
+	OnlyOTP  bool
+	ProxyURL string
 }
 
 var notifyLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -279,6 +282,39 @@ func buildSafeNotifyHTTPClient() *http.Client {
 	}
 }
 
+func buildSafeNotifyHTTPClientWithProxy(proxyURL string) (*http.Client, error) {
+	p := strings.TrimSpace(proxyURL)
+	if p == "" {
+		return nil, nil
+	}
+	baseClient := buildSafeNotifyHTTPClient()
+	var safeDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	if baseTr, ok := baseClient.Transport.(*http.Transport); ok && baseTr != nil {
+		safeDial = baseTr.DialContext
+	}
+	cli, err := httputil.NewProxyClient(p, 12*time.Second, safeDial)
+	if err != nil {
+		return nil, err
+	}
+	if tr, ok := cli.Transport.(*http.Transport); ok && tr != nil && tr.Proxy == nil && tr.DialContext != nil {
+		socksDial := tr.DialContext
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, splitErr := net.SplitHostPort(addr)
+			if splitErr != nil {
+				return nil, splitErr
+			}
+			if _, vErr := validateNotifyTargetURL(ctx, "https://"+host); vErr != nil {
+				return nil, vErr
+			}
+			return socksDial(ctx, network, addr)
+		}
+	}
+	cli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return cli, nil
+}
+
 func filterNotifyMessages(msgs []store.MessageSummary, onlyOTP bool) []store.MessageSummary {
 	out := make([]store.MessageSummary, 0, len(msgs))
 	for _, m := range msgs {
@@ -324,7 +360,16 @@ func SendNtfyNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 	if len(filtered) == 0 {
 		return nil
 	}
-	cli := newNtfyHTTPClient()
+	var cli *http.Client
+	if strings.TrimSpace(cfg.ProxyURL) != "" {
+		pCli, pErr := buildSafeNotifyHTTPClientWithProxy(cfg.ProxyURL)
+		if pErr != nil {
+			return fmt.Errorf("初始化 NTFY 代理客户端失败: %w", pErr)
+		}
+		cli = pCli
+	} else {
+		cli = newNtfyHTTPClient()
+	}
 	if cli == nil {
 		return errors.New("NTFY 推送客户端初始化失败")
 	}
@@ -405,7 +450,16 @@ func SendWebhookNotifications(ctx context.Context, msgs []store.MessageSummary, 
 	if len(filtered) == 0 {
 		return nil
 	}
-	cli := newWebhookHTTPClient()
+	var cli *http.Client
+	if strings.TrimSpace(cfg.ProxyURL) != "" {
+		pCli, pErr := buildSafeNotifyHTTPClientWithProxy(cfg.ProxyURL)
+		if pErr != nil {
+			return fmt.Errorf("初始化 Webhook 代理客户端失败: %w", pErr)
+		}
+		cli = pCli
+	} else {
+		cli = newWebhookHTTPClient()
+	}
 	if cli == nil {
 		return errors.New("Webhook 推送客户端初始化失败")
 	}

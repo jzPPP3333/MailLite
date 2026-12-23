@@ -461,6 +461,112 @@ export function buildComposePresetFromDetail(
   return preset;
 }
 
+export interface ReplyDockSenderOverride {
+  accountId: number;
+  identityId?: number;
+  fromEmail?: string;
+  fromName?: string;
+  replyTo?: string;
+}
+
+/**
+ * 解析 TeleMail 底部回信栏提交或展开完整写信弹窗时的发件身份与子地址（delivered_to）对齐：
+ * - 新话题模式下不继承旧邮件投递子地址；
+ * - 优先定位当前回复关联的入站消息（quotedMsg 或最近入站邮件）；
+ * - 若匹配已配置别名或 Catch-All 域名，返回对应 identityId / fromEmail / fromName / replyTo；
+ * - 若原邮件携带有效 delivered_to（如 plus 子地址或独立投递别名），即使未显式建身份也透传 from_email 保持回信子地址一致。
+ */
+export function resolveReplyDockSenderOverride(params: {
+  replyFromAccountId: number;
+  userEditedReplyFrom?: boolean;
+  isNewTopicMode?: boolean;
+  quotedMsg?: Pick<
+    MessageSummary,
+    'id' | 'account_id' | 'direction' | 'delivered_to' | 'to_address' | 'cc_address'
+  > | null;
+  orderedMessages: ReadonlyArray<
+    Pick<
+      MessageSummary,
+      'id' | 'account_id' | 'direction' | 'delivered_to' | 'to_address' | 'cc_address'
+    >
+  >;
+  accounts?: ReadonlyArray<Account>;
+}): ReplyDockSenderOverride {
+  const {
+    replyFromAccountId,
+    userEditedReplyFrom = false,
+    isNewTopicMode = false,
+    quotedMsg,
+    orderedMessages,
+    accounts = [],
+  } = params;
+
+  if (isNewTopicMode || replyFromAccountId <= 0) {
+    return { accountId: replyFromAccountId };
+  }
+
+  let refInbound: Pick<
+    MessageSummary,
+    'id' | 'account_id' | 'direction' | 'delivered_to' | 'to_address' | 'cc_address'
+  > | null = null;
+
+  if (quotedMsg && quotedMsg.direction !== 'outbound') {
+    if (!userEditedReplyFrom || quotedMsg.account_id === replyFromAccountId) {
+      refInbound = quotedMsg;
+    }
+  }
+
+  if (!refInbound) {
+    for (let i = orderedMessages.length - 1; i >= 0; i--) {
+      const m = orderedMessages[i];
+      if (m.direction === 'outbound') continue;
+      if (m.account_id === replyFromAccountId) {
+        refInbound = m;
+        break;
+      }
+      if (!userEditedReplyFrom && !refInbound) {
+        refInbound = m;
+      }
+    }
+  }
+
+  if (!refInbound) {
+    return { accountId: replyFromAccountId };
+  }
+
+  if (userEditedReplyFrom && refInbound.account_id !== replyFromAccountId) {
+    return { accountId: replyFromAccountId };
+  }
+
+  const candidateAccounts = userEditedReplyFrom
+    ? accounts.filter((a) => a.id === replyFromAccountId)
+    : accounts;
+
+  const selection = resolveReplyIdentitySelection(refInbound, candidateAccounts);
+  const deliveredEmail = extractEmailAddresses(refInbound.delivered_to || '')[0]
+    ?.trim()
+    .toLowerCase();
+
+  if (selection && (!userEditedReplyFrom || selection.accountId === replyFromAccountId)) {
+    return {
+      accountId: selection.accountId,
+      identityId: selection.identityId && selection.identityId > 0 ? selection.identityId : undefined,
+      fromEmail: selection.fromEmail || deliveredEmail || undefined,
+      fromName: selection.fromName || undefined,
+      replyTo: selection.replyTo || undefined,
+    };
+  }
+
+  if (deliveredEmail && deliveredEmail.includes('@')) {
+    return {
+      accountId: replyFromAccountId,
+      fromEmail: deliveredEmail,
+    };
+  }
+
+  return { accountId: replyFromAccountId };
+}
+
 // 计算 TeleMail 底部快捷回信船坞的自动回信目标邮箱（优先匹配 quotedMsg 或最近入站消息的 Reply-To）
 export function resolveReplyDockTargetEmail(params: {
   activeChat: ReplyDockChatTarget;

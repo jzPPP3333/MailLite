@@ -57,6 +57,7 @@ import {
   detectMailTargetLang,
   isStaleSameLangTranslation,
 } from '../utils/mailLanguage';
+import { resolveOneClickUnsubscribeEndpoint } from '../utils/mailUnsubscribe';
 import { resolveMailRouteDisplay } from '../utils/mailRouteDisplay';
 import { formatTGBytes } from './tgUtils';
 
@@ -206,6 +207,11 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   const allowRemoteImages = remoteImageMode !== 'strict';
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
+  const [unsubscribeBusy, setUnsubscribeBusy] = useState(false);
+  const [unsubscribeFeedback, setUnsubscribeFeedback] = useState<{
+    tone: 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const [previewTarget, setPreviewTarget] =
     useState<PreviewAttachmentTarget | null>(null);
   const translateReqSeqRef = useRef(0);
@@ -213,6 +219,8 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   useEffect(() => {
     translateReqSeqRef.current++;
     setPreviewTarget(null);
+    setUnsubscribeBusy(false);
+    setUnsubscribeFeedback(null);
     if (!message) return;
     setMode('orig');
     setTranslating(false);
@@ -344,6 +352,10 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
 
   const nonInlineAttachments = (retainedMsg.attachments || []).filter(
     (att) => !att.is_inline
+  );
+  const oneClickUnsubscribeEndpoint = resolveOneClickUnsubscribeEndpoint(
+    retainedMsg.list_unsubscribe,
+    retainedMsg.list_unsubscribe_post
   );
 
   const isModalOpen = Boolean(message);
@@ -492,6 +504,65 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               </button>
             )}
 
+            {oneClickUnsubscribeEndpoint &&
+              (retainedMsg.dkim_status === 'pass' ? (
+                <button
+                  type="button"
+                  disabled={unsubscribeBusy}
+                  onClick={async () => {
+                    if (unsubscribeBusy) return;
+                    setUnsubscribeBusy(true);
+                    setUnsubscribeFeedback(null);
+                    try {
+                      await api.unsubscribeMessage(retainedMsg.id, false);
+                      setUnsubscribeFeedback({
+                        tone: 'ok',
+                        text: tr(
+                          '已提交一键退订请求',
+                          'One-click unsubscribe request sent'
+                        ),
+                      });
+                    } catch (err) {
+                      setUnsubscribeFeedback({
+                        tone: 'err',
+                        text:
+                          err instanceof Error && err.message
+                            ? err.message
+                            : tr('退订失败，请稍后重试', 'Unsubscribe failed'),
+                      });
+                    } finally {
+                      setUnsubscribeBusy(false);
+                    }
+                  }}
+                  title={tr('RFC 8058 一键退订', 'RFC 8058 One-click unsubscribe')}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border border-rose-200 dark:border-rose-500/35 bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed mh-pressable"
+                >
+                  {unsubscribeBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {unsubscribeBusy
+                      ? tr('正在退订…', 'Unsubscribing…')
+                      : tr('一键退订', 'Unsubscribe')}
+                  </span>
+                </button>
+              ) : (
+                <span
+                  title={tr(
+                    '该邮件 DKIM 未通过可信验证，已禁用一键退订',
+                    'DKIM verification not trusted — one-click unsubscribe disabled'
+                  )}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-amber-200 dark:border-amber-800/60 bg-amber-50/85 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 cursor-not-allowed select-none"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span className="hidden sm:inline">
+                    {tr('DKIM 未验证·禁退订', 'DKIM unverified')}
+                  </span>
+                </span>
+              ))}
+
             <a
               href={api.getRawMessageUrl(retainedMsg.id)}
               download
@@ -522,6 +593,18 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
         {translateErr && (
           <div className="px-4 py-2 bg-rose-50 dark:bg-rose-950/50 text-xs text-rose-600 dark:text-rose-300 border-b border-rose-200 dark:border-rose-800/60">
             {translateErr}
+          </div>
+        )}
+
+        {unsubscribeFeedback && (
+          <div
+            className={`px-4 py-2 text-xs border-b ${
+              unsubscribeFeedback.tone === 'ok'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 border-rose-200 dark:border-rose-800/60'
+            }`}
+          >
+            {unsubscribeFeedback.text}
           </div>
         )}
 
