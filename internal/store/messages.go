@@ -559,10 +559,18 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 
 	var storageUID int64
 	if transport == "graph" && remoteID != "" {
-		// a) Graph 外部唯一 ID 幂等命中直接跳过
+		// a) Graph 外部唯一 ID 幂等命中：不重复插邮件，但补齐或刷新附件元数据（支持修复历史缺失与后续新增附件）
 		var existingID int64
 		err := tx.QueryRow(`SELECT id FROM messages WHERE account_id = ? AND remote_id = ?`, in.AccountID, remoteID).Scan(&existingID)
 		if err == nil {
+			if aErr := upsertGraphAttachmentsTx(tx, existingID, in.Attachments); aErr != nil {
+				return 0, false, aErr
+			}
+			if in.HasAttachments {
+				if _, hErr := tx.Exec(`UPDATE messages SET has_attachments = 1 WHERE id = ? AND COALESCE(has_attachments, 0) = 0`, existingID); hErr != nil {
+					return 0, false, fmt.Errorf("更新 Graph 邮件附件标记失败: %w", hErr)
+				}
+			}
 			return existingID, false, nil
 		}
 		if err != sql.ErrNoRows {
@@ -842,6 +850,77 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 	}
 
 	return msgID, true, nil
+}
+
+// upsertGraphAttachmentsTx 按 remote_att_id 幂等补齐/刷新 Graph 邮件附件元数据。
+// 用于已有 Graph 邮件再次出现在 delta 同步中时补回附件（包括修复旧版本因集合 $select 失败导致的附件缺失），
+// 同时保留用户已下载缓存到本地的 local_path。
+func upsertGraphAttachmentsTx(tx *sql.Tx, messageID int64, attachments []Attachment) error {
+	if messageID <= 0 || len(attachments) == 0 {
+		return nil
+	}
+	type existingAtt struct {
+		id        int64
+		localPath string
+		remoteAtt string
+	}
+	rows, err := tx.Query(`SELECT id, COALESCE(local_path, ''), COALESCE(remote_att_id, '') FROM attachments WHERE message_id = ?`, messageID)
+	if err != nil {
+		return fmt.Errorf("读取已有 Graph 附件失败: %w", err)
+	}
+	byRemote := make(map[string]existingAtt)
+	for rows.Next() {
+		var row existingAtt
+		if sErr := rows.Scan(&row.id, &row.localPath, &row.remoteAtt); sErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("扫描已有 Graph 附件失败: %w", sErr)
+		}
+		if rid := strings.TrimSpace(row.remoteAtt); rid != "" {
+			if _, exists := byRemote[rid]; !exists {
+				byRemote[rid] = row
+			}
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return fmt.Errorf("遍历已有 Graph 附件失败: %w", rErr)
+	}
+	_ = rows.Close()
+
+	for _, att := range attachments {
+		rid := strings.TrimSpace(att.RemoteAttID)
+		if rid == "" {
+			continue
+		}
+		cleanContentID := strings.Trim(att.ContentID, "<> ")
+		localPath := strings.TrimSpace(att.LocalPath)
+		if existing, ok := byRemote[rid]; ok {
+			nextLocal := existing.localPath
+			if nextLocal == "" && localPath != "" {
+				nextLocal = localPath
+			}
+			if _, uErr := tx.Exec(`
+				UPDATE attachments
+				SET part_id = ?, encoding = ?, filename = ?, content_type = ?,
+					content_id = ?, is_inline = ?, size = ?, local_path = ?, remote_att_id = ?
+				WHERE id = ?
+			`, att.PartID, att.Encoding, att.Filename, att.ContentType,
+				cleanContentID, boolToInt(att.IsInline), att.Size, nextLocal, rid, existing.id); uErr != nil {
+				return fmt.Errorf("刷新 Graph 附件元数据失败: %w", uErr)
+			}
+			continue
+		}
+		if _, iErr := tx.Exec(`
+			INSERT INTO attachments (
+				message_id, part_id, encoding, filename, content_type,
+				content_id, is_inline, size, local_path, remote_att_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, messageID, att.PartID, att.Encoding, att.Filename, att.ContentType,
+			cleanContentID, boolToInt(att.IsInline), att.Size, localPath, rid); iErr != nil {
+			return fmt.Errorf("补齐 Graph 附件元数据失败: %w", iErr)
+		}
+	}
+	return nil
 }
 
 // SaveOutboundMessage 将本地通过 SMTP 发出的邮件写入数据库（分配负数递增本地 UID 避免与远端 IMAP UID 冲突）
