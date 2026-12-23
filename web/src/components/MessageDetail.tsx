@@ -457,26 +457,28 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     : '';
 
   const iconBtnCls =
-    'p-1.5 rounded-lg text-[#66645E] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-[#F4F3EF] hover:bg-black/[0.05] dark:hover:bg-white/[0.075] transition-colors shrink-0 cursor-pointer';
+    'p-1 @[360px]:p-1.5 rounded-lg text-[#66645E] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-[#F4F3EF] hover:bg-black/[0.05] dark:hover:bg-white/[0.075] transition-colors shrink-0 cursor-pointer';
 
   return (
     <main className={`${islandShellCls} flex flex-col min-w-0 h-full safe-area-top safe-area-bottom`}>
       {/* 悬浮精装信纸顶栏：零蓝光实体键帽 + 克制高频单色线性图标 + ⋯ 更多渐进式披露菜单 */}
       <div
-        className={`classic-detail-topbar classic-detail-surface relative z-30 ${
+        className={`classic-detail-topbar classic-detail-surface @container relative z-30 ${
           isTriIslands
             ? 'h-14 bg-white dark:bg-tg-canvas border-b border-[#eef1f6] dark:border-white/[0.08]'
             : 'h-12.5 bg-white dark:bg-[#1F1F23] border-b border-black/[0.055] dark:border-white/[0.065]'
-        } px-4 md:px-6 flex items-center justify-between gap-2 shrink-0 desktop-drag-region`}
+        } px-2 @[380px]:px-2.5 @[420px]:px-4 @[560px]:px-6 flex items-center justify-between gap-1 @[380px]:gap-1.5 @[420px]:gap-2 shrink-0 desktop-drag-region`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 @[420px]:gap-2 min-w-0 shrink-0">
           <button
             type="button"
             onClick={onBackMobile}
-            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[#484641] dark:text-[#D4D2CC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
+            title={tr('返回列表', 'Back to list')}
+            aria-label={tr('返回列表', 'Back to list')}
+            className="md:hidden inline-flex items-center gap-1 p-1.5 @[580px]:px-2 rounded-lg text-xs font-medium text-[#484641] dark:text-[#D4D2CC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>{tr('返回', 'Back')}</span>
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span className="hidden @[580px]:inline">{tr('返回', 'Back')}</span>
           </button>
 
           {onChangeDetailViewMode && (
@@ -498,7 +500,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 aria-selected={detailViewMode === 'single'}
                 data-classic-detail-mode="single"
                 onClick={() => onChangeDetailViewMode('single')}
-                className={`relative z-[1] px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`relative z-[1] whitespace-nowrap px-1.5 @[400px]:px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                   detailViewMode === 'single'
                     ? 'text-[#18181B] dark:text-[#F4F3EF]'
                     : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
@@ -517,7 +519,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   '像 TeleMail 一样在右栏聚合查看此联系人的全部往来邮件',
                   'View all emails with this contact in a unified thread'
                 )}
-                className={`relative z-[1] inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                className={`relative z-[1] whitespace-nowrap inline-flex items-center gap-1 px-1.5 @[400px]:px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                   detailViewMode === 'thread'
                     ? 'text-[#18181B] dark:text-[#F4F3EF]'
                     : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
@@ -525,7 +527,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
               >
                 <span>{tr('聚合', 'Thread')}</span>
                 {typeof contactMessageCount === 'number' && contactMessageCount > 1 && (
-                  <span className="text-[10px] tabular-nums opacity-70">
+                  <span className="hidden @[380px]:inline text-[10px] tabular-nums opacity-70">
                     {contactMessageCount}
                   </span>
                 )}
@@ -534,7 +536,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           )}
         </div>
 
-        <div className="flex items-center gap-1 ml-auto shrink-0">
+        <div className="flex items-center gap-0.5 @[420px]:gap-1 ml-auto shrink-0">
           {!IS_LITE_EDITION ? (
             <>
               {onReply && (
@@ -543,10 +545,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   disabled={!detail}
                   onClick={() => detail && onReply(detail)}
                   title={tr('回复此邮件 (R)', 'Reply (R)')}
-                  className="classic-outline-chip mh-pressable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] disabled:opacity-50 text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors cursor-pointer disabled:cursor-wait"
+                  aria-label={tr('回复此邮件', 'Reply')}
+                  className="classic-outline-chip mh-pressable inline-flex items-center gap-1.5 px-1.5 @[360px]:px-2 @[460px]:px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] disabled:opacity-50 text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors shrink-0 cursor-pointer disabled:cursor-wait"
                 >
-                  <Reply className="w-3.5 h-3.5 stroke-[1.85]" />
-                  <span>{tr('回复', 'Reply')}</span>
+                  <Reply className="w-3.5 h-3.5 stroke-[1.85] shrink-0" />
+                  <span className="hidden @[460px]:inline">{tr('回复', 'Reply')}</span>
                 </button>
               )}
 
@@ -561,21 +564,30 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     ? tr('一键保留排版译为英文', 'Translate to English')
                     : tr('一键保留排版译为中文', 'Translate to Chinese')
                 }
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] text-xs font-medium border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait ${
+                aria-label={
+                  showTranslated
+                    ? tr('切回原文', 'Show original')
+                    : tr('翻译邮件', 'Translate email')
+                }
+                className={`inline-flex items-center gap-1 ${
+                  isEn ? 'px-1.5 @[360px]:px-2 @[520px]:px-2.5' : 'px-1.5 @[360px]:px-2 @[460px]:px-2.5'
+                } py-1.5 rounded-[8px] text-xs font-medium border transition-colors shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-wait ${
                   showTranslated
                     ? 'bg-[#1C1B19] text-white border-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] dark:border-[#ECEAE3]'
                     : 'classic-outline-chip bg-white text-[#57554F] border-black/[0.08] hover:bg-[#F5F4F0] hover:text-[#1C1B19] dark:bg-transparent dark:text-[#B4B2AC] dark:border-white/[0.10] dark:hover:bg-white/[0.06] dark:hover:text-white'
                 }`}
               >
                 {translating ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 ) : (
-                  <Languages className="w-3.5 h-3.5 stroke-[1.8]" />
+                  <Languages className="w-3.5 h-3.5 stroke-[1.8] shrink-0" />
                 )}
-                <span>{tr('译', 'Translate')}</span>
+                <span className={isEn ? 'hidden @[520px]:inline' : 'hidden @[460px]:inline'}>
+                  {tr('译', 'Translate')}
+                </span>
               </button>
 
-              <div className="w-px h-4 bg-black/[0.08] dark:bg-white/[0.09] mx-1" />
+              <div className="hidden @[380px]:block w-px h-4 bg-black/[0.08] dark:bg-white/[0.09] mx-0.5 @[460px]:mx-1 shrink-0" />
 
               <button
                 type="button"
@@ -625,7 +637,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 onClick={() => onDelete(activeMail)}
                 title={tr('删除 (#)', 'Delete (#)')}
                 aria-label={tr('删除', 'Delete')}
-                className="p-1.5 rounded-lg text-slate-500 dark:text-tg-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
+                className="p-1 @[360px]:p-1.5 rounded-lg text-slate-500 dark:text-tg-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -680,7 +692,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 onClick={() => onDelete(activeMail)}
                 title={tr('删除 (#)', 'Delete (#)')}
                 aria-label={tr('删除', 'Delete')}
-                className="p-1.5 rounded-lg text-slate-500 dark:text-tg-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
+                className="p-1 @[360px]:p-1.5 rounded-lg text-slate-500 dark:text-tg-muted hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors shrink-0 cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -695,7 +707,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
               title={tr('更多阅读与排版选项', 'More options')}
               aria-label={tr('更多选项', 'More options')}
               aria-expanded={moreMenuOpen}
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+              className={`p-1 @[360px]:p-1.5 rounded-lg transition-colors cursor-pointer ${
                 moreMenuOpen
                   ? 'bg-black/[0.08] text-slate-900 dark:bg-white/[0.12] dark:text-white'
                   : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.055] dark:hover:bg-white/[0.08]'

@@ -375,7 +375,8 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
             type="button"
             onClick={onBackMobile}
             title={tr('返回会话列表', 'Back to chats')}
-            className="md:hidden p-1.5 -ml-1 rounded-full text-[#6e6e73] dark:text-tg-muted hover:bg-black/[0.06] dark:hover:bg-white/[0.08] cursor-pointer"
+            aria-label={tr('返回会话列表', 'Back to chats')}
+            className="md:hidden p-1.5 -ml-1 rounded-full text-[#6e6e73] dark:text-tg-muted hover:bg-black/[0.06] dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
