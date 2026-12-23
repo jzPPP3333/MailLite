@@ -8,6 +8,7 @@ import {
   Loader2,
   Power,
   QrCode,
+  Send,
 } from 'lucide-react';
 import {
   ApiRequestError,
@@ -109,6 +110,14 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
   const [pairingLeftSec, setPairingLeftSec] = useState(0);
   const [copiedClaimUrl, triggerCopiedClaimUrl] = useTimedValue(false);
   const [copiedUrl, triggerCopiedUrl] = useTimedValue('');
+
+  const [testingNtfy, setTestingNtfy] = useState(false);
+  const [ntfyToast, triggerNtfyToast] = useTimedValue('');
+  const [ntfyErr, setNtfyErr] = useState('');
+
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [webhookToast, triggerWebhookToast] = useTimedValue('');
+  const [webhookErr, setWebhookErr] = useState('');
 
   const nonLoopbackOrigin =
     !isLoopback &&
@@ -294,6 +303,60 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
       );
     } finally {
       setPairingLoading(false);
+    }
+  };
+
+  const handleTestNtfy = async () => {
+    setTestingNtfy(true);
+    setNtfyErr('');
+    onError('');
+    triggerNtfyToast('');
+    try {
+      await api.testNtfy({
+        ntfy_url: settings.ntfy_url,
+        ntfy_token: settings.ntfy_token,
+        public_url: settings.public_url,
+      });
+      triggerNtfyToast(
+        tr('✓ 测试通知已推送至 NTFY', '✓ Test notification sent to NTFY'),
+        3000
+      );
+    } catch (e: unknown) {
+      const msg =
+        e instanceof Error
+          ? e.message
+          : tr('NTFY 推送测试失败', 'NTFY push test failed');
+      setNtfyErr(msg);
+      onError(msg);
+    } finally {
+      setTestingNtfy(false);
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    setWebhookErr('');
+    onError('');
+    triggerWebhookToast('');
+    try {
+      await api.testWebhook({
+        webhook_url: settings.webhook_url,
+        webhook_secret: settings.webhook_secret,
+        public_url: settings.public_url,
+      });
+      triggerWebhookToast(
+        tr('✓ 测试负载已发送至 Webhook', '✓ Test payload sent to Webhook'),
+        3000
+      );
+    } catch (e: unknown) {
+      const msg =
+        e instanceof Error
+          ? e.message
+          : tr('Webhook 推送测试失败', 'Webhook push test failed');
+      setWebhookErr(msg);
+      onError(msg);
+    } finally {
+      setTestingWebhook(false);
     }
   };
 
@@ -709,9 +772,37 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
           {/* 单版本 Full：NTFY / HMAC Webhook 推送通道（不引入 IS_LITE_EDITION 门控） */}
           <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-4">
             <div className="space-y-3">
-              <div className="font-medium text-slate-800 dark:text-slate-200">
-                {tr('NTFY 推送', 'NTFY Push')}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-emerald-500" />
+                  <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                    {tr('NTFY 推送', 'NTFY Push')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={testingNtfy}
+                  onClick={handleTestNtfy}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 font-medium cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  {testingNtfy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>{tr('测试 NTFY', 'Test NTFY')}</span>
+                </button>
               </div>
+              {ntfyToast && (
+                <div className="text-emerald-600 dark:text-emerald-400 font-medium">
+                  {ntfyToast}
+                </div>
+              )}
+              {ntfyErr && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400 break-words">
+                  {ntfyErr}
+                </div>
+              )}
               <label className="flex items-center justify-between cursor-pointer">
                 <span className="text-slate-700 dark:text-slate-300">
                   {tr('启用 NTFY 推送', 'Enable NTFY push')}
@@ -732,7 +823,10 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 <input
                   type="text"
                   value={settings.ntfy_url || ''}
-                  onChange={(e) => onPatchSettings({ ntfy_url: e.target.value })}
+                  onChange={(e) => {
+                    if (ntfyErr) setNtfyErr('');
+                    onPatchSettings({ ntfy_url: e.target.value });
+                  }}
                   placeholder="https://ntfy.example.com/mail-lite"
                   className={`${inputClassName} py-1.5 font-mono`}
                 />
@@ -744,7 +838,10 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 <input
                   type="password"
                   value={settings.ntfy_token || ''}
-                  onChange={(e) => onPatchSettings({ ntfy_token: e.target.value })}
+                  onChange={(e) => {
+                    if (ntfyErr) setNtfyErr('');
+                    onPatchSettings({ ntfy_token: e.target.value });
+                  }}
                   placeholder={
                     ntfyMasked
                       ? tr(`已配置：${ntfyMasked}（留空保留）`, `Configured: ${ntfyMasked} (leave blank to keep)`)
@@ -769,9 +866,37 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
             </div>
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <div className="font-medium text-slate-800 dark:text-slate-200">
-                {tr('Webhook 推送（HMAC-SHA256）', 'Webhook Push (HMAC-SHA256)')}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Send className="w-4 h-4 text-indigo-500" />
+                  <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                    {tr('Webhook 推送（HMAC-SHA256）', 'Webhook Push (HMAC-SHA256)')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={testingWebhook}
+                  onClick={handleTestWebhook}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 dark:text-indigo-300 font-medium cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  {testingWebhook ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>{tr('测试 Webhook', 'Test Webhook')}</span>
+                </button>
               </div>
+              {webhookToast && (
+                <div className="text-emerald-600 dark:text-emerald-400 font-medium">
+                  {webhookToast}
+                </div>
+              )}
+              {webhookErr && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400 break-words">
+                  {webhookErr}
+                </div>
+              )}
               <label className="flex items-center justify-between cursor-pointer">
                 <span className="text-slate-700 dark:text-slate-300">
                   {tr('启用 Webhook 推送', 'Enable Webhook push')}
@@ -792,7 +917,10 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 <input
                   type="text"
                   value={settings.webhook_url || ''}
-                  onChange={(e) => onPatchSettings({ webhook_url: e.target.value })}
+                  onChange={(e) => {
+                    if (webhookErr) setWebhookErr('');
+                    onPatchSettings({ webhook_url: e.target.value });
+                  }}
                   placeholder="https://hooks.example.com/mail-lite"
                   className={`${inputClassName} py-1.5 font-mono`}
                 />
@@ -804,7 +932,10 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 <input
                   type="password"
                   value={settings.webhook_secret || ''}
-                  onChange={(e) => onPatchSettings({ webhook_secret: e.target.value })}
+                  onChange={(e) => {
+                    if (webhookErr) setWebhookErr('');
+                    onPatchSettings({ webhook_secret: e.target.value });
+                  }}
                   placeholder={
                     webhookMasked
                       ? tr(`已配置：${webhookMasked}（留空保留）`, `Configured: ${webhookMasked} (leave blank to keep)`)
@@ -839,9 +970,14 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 <input
                   type="checkbox"
                   checked={Boolean(settings.dnd_enabled)}
-                  onChange={(e) =>
-                    onPatchSettings({ dnd_enabled: e.target.checked })
-                  }
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    onPatchSettings({
+                      dnd_enabled: checked,
+                      dnd_start: settings.dnd_start || '22:00',
+                      dnd_end: settings.dnd_end || '08:00',
+                    });
+                  }}
                   className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
                 />
               </label>

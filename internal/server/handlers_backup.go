@@ -57,6 +57,17 @@ func (s *Server) inspectBackupGuard(r *http.Request) (backupGuardStatus, store.S
 
 	hasPIN := strings.TrimSpace(cfg.AccessPIN) != ""
 	needTOTP := isTOTPRequired(cfg)
+	isSSO := s.isForwardAuthAuthenticated(r)
+	if isSSO && !hasPIN && !needTOTP {
+		return backupGuardStatus{
+			IsLoopback:     false,
+			ExportAllowed:  true,
+			ImportAllowed:  true,
+			ReauthRequired: false,
+			NeedPIN:        false,
+			NeedTOTP:       false,
+		}, cfg, nil
+	}
 	if !hasPIN && !needTOTP {
 		return backupGuardStatus{
 			IsLoopback:     false,
@@ -72,7 +83,7 @@ func (s *Server) inspectBackupGuard(r *http.Request) (backupGuardStatus, store.S
 	return backupGuardStatus{
 		IsLoopback:     false,
 		ExportAllowed:  true,
-		ImportAllowed:  hasPIN || s.cfg.RequireAuth || s.hasValidAuthCookie(r, cfg),
+		ImportAllowed:  hasPIN || s.cfg.RequireAuth || isSSO || s.hasValidAuthCookie(r, cfg),
 		ReauthRequired: true,
 		NeedPIN:        hasPIN,
 		NeedTOTP:       needTOTP,
@@ -105,9 +116,12 @@ func (s *Server) verifyBackupExportAuth(w http.ResponseWriter, r *http.Request, 
 		})
 		return false
 	}
-	if !s.hasValidAuthCookie(r, cfg) {
+	if !s.hasValidAuthCookie(r, cfg) && !s.isForwardAuthAuthenticated(r) {
 		writeError(w, http.StatusUnauthorized, "未登录或会话已过期，请先重新登录")
 		return false
+	}
+	if !guard.ReauthRequired {
+		return true
 	}
 
 	ip := s.clientIP(r)
@@ -210,6 +224,9 @@ func (s *Server) handleExportAccountsBackup(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) requireBackupImportAuth(w http.ResponseWriter, r *http.Request) bool {
 	if s.isPureLoopbackBackupRequest(r) {
+		return true
+	}
+	if s.isForwardAuthAuthenticated(r) {
 		return true
 	}
 	if s.store == nil {

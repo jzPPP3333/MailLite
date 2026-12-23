@@ -477,10 +477,11 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 			if settings.NtfyEnabled && strings.TrimSpace(settings.NtfyURL) != "" {
 				ntfyMsgs := append([]store.MessageSummary(nil), unmuted...)
 				ntfyCfg := notify.NtfyConfig{
-					Enabled: settings.NtfyEnabled,
-					URL:     settings.NtfyURL,
-					Token:   settings.NtfyToken,
-					OnlyOTP: settings.NtfyOnlyOTP,
+					Enabled:  settings.NtfyEnabled,
+					URL:      settings.NtfyURL,
+					Token:    settings.NtfyToken,
+					OnlyOTP:  settings.NtfyOnlyOTP,
+					ProxyURL: proxyForPush,
 				}
 				w.bgWG.Add(1)
 				go func() {
@@ -495,10 +496,11 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 			if settings.WebhookEnabled && strings.TrimSpace(settings.WebhookURL) != "" {
 				hookMsgs := append([]store.MessageSummary(nil), unmuted...)
 				hookCfg := notify.WebhookConfig{
-					Enabled: settings.WebhookEnabled,
-					URL:     settings.WebhookURL,
-					Secret:  settings.WebhookSecret,
-					OnlyOTP: settings.WebhookOnlyOTP,
+					Enabled:  settings.WebhookEnabled,
+					URL:      settings.WebhookURL,
+					Secret:   settings.WebhookSecret,
+					OnlyOTP:  settings.WebhookOnlyOTP,
+					ProxyURL: proxyForPush,
 				}
 				w.bgWG.Add(1)
 				go func() {

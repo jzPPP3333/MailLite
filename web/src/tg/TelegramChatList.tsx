@@ -202,6 +202,8 @@ interface TelegramChatListProps {
   onSyncAccount: (id: number) => void | Promise<unknown>;
   onFullSyncAccount?: (id: number) => void;
   onOpenAddAccount: () => void;
+  onOpenShareLinks?: () => void;
+  onOpenShortcuts?: () => void;
   onEditAccount: (acc: Account) => void;
   onOpenSettings: () => void;
   onOpenUpdates?: () => void;
@@ -279,6 +281,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onSyncAccount,
   onFullSyncAccount,
   onOpenAddAccount,
+  onOpenShareLinks,
+  onOpenShortcuts,
   onEditAccount,
   onOpenSettings,
   onOpenUpdates,
@@ -892,7 +896,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
             target.isContentEditable ||
-            target.closest('[contenteditable="true"]'))
+            (typeof target.closest === 'function' &&
+              target.closest('[contenteditable="true"]')))
       );
       if (ev.key === 'Escape') {
         if (ctxMenu || otpCtxMenu) return;
@@ -2141,6 +2146,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onSyncAll={onSyncAll}
         onSyncAccount={onSyncAccount}
         onOpenAddAccount={onOpenAddAccount}
+        onOpenShareLinks={onOpenShareLinks}
+        onOpenShortcuts={onOpenShortcuts}
         onEditAccount={onEditAccount}
         onOpenSettings={onOpenSettings}
         onOpenUpdates={onOpenUpdates}

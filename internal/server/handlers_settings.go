@@ -170,7 +170,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	} else if next.WebhookSecret == "CLEAR" {
 		next.WebhookSecret = ""
 	}
-	if next.DNDStart != "" {
+	if next.DNDStart == "" {
+		next.DNDStart = oldCfg.DNDStart
+		if strings.TrimSpace(next.DNDStart) == "" {
+			next.DNDStart = "22:00"
+		}
+	} else {
 		norm, dndErr := notify.NormalizeHHMM(next.DNDStart)
 		if dndErr != nil {
 			writeError(w, http.StatusBadRequest, "免打扰开始时间格式无效: "+dndErr.Error())
@@ -178,7 +183,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		next.DNDStart = norm
 	}
-	if next.DNDEnd != "" {
+	if next.DNDEnd == "" {
+		next.DNDEnd = oldCfg.DNDEnd
+		if strings.TrimSpace(next.DNDEnd) == "" {
+			next.DNDEnd = "08:00"
+		}
+	} else {
 		norm, dndErr := notify.NormalizeHHMM(next.DNDEnd)
 		if dndErr != nil {
 			writeError(w, http.StatusBadRequest, "免打扰结束时间格式无效: "+dndErr.Error())

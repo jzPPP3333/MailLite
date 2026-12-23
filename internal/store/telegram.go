@@ -156,9 +156,12 @@ type ChatBubbleMessage struct {
 	HasRemoteImages   bool              `json:"has_remote_images"`
 	TranslatedSubject string            `json:"translated_subject"`
 	TranslatedBody    string            `json:"translated_body"`
-	TranslatedHTML    string            `json:"translated_html,omitempty"`
-	HasTranslatedHTML bool              `json:"has_translated_html"`
-	Attachments       []Attachment      `json:"attachments"`
+	TranslatedHTML      string            `json:"translated_html,omitempty"`
+	HasTranslatedHTML   bool              `json:"has_translated_html"`
+	ListUnsubscribe     string            `json:"list_unsubscribe,omitempty"`
+	ListUnsubscribePost string            `json:"list_unsubscribe_post,omitempty"`
+	DKIMStatus          string            `json:"dkim_status,omitempty"`
+	Attachments         []Attachment      `json:"attachments"`
 }
 
 // ThreadQuery 发件人会话聚合查询参数

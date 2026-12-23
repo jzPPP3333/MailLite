@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import {
   api, copyText, type Account, type Attachment, type BotInlineButton, type ChatBubbleMessage,
-  type MessageDetail, type MessageSummary, type OTPBotSummary, type SenderThread, type TGCustomFolder, type TGPrefAction,
+  type MessageDetail, type MessageSummary, type OTPBotSummary, type OutboxItemSummary, type SenderThread, type TGCustomFolder, type TGPrefAction,
 } from '../api/client';
 import {
   AttachmentPreviewModal,
@@ -68,6 +68,7 @@ import {
   type SnapBottomRequest,
 } from '../utils/tgScrollState';
 import { buildComposePresetFromDetail, type ComposeMode } from '../utils/mailReply';
+import type { ComposeUndoSnapshot } from './TelegramComposeModal';
 import {
   extractBubbleSelectedText,
   isEditableContextMenuTarget,
@@ -219,6 +220,10 @@ interface TelegramBubbleStreamProps {
     sent: MessageSummary,
     context?: { stillInOriginChat?: boolean }
   ) => void;
+  onOutboxQueued?: (
+    queued: OutboxItemSummary,
+    snapshot: ComposeUndoSnapshot
+  ) => void;
   onSyncAccount: (id: number) => void;
   onEditAccount: (acc: Account) => void;
   onUpdateCachedTranslation: (msgId: number, subject: string, body: string, hasHTML: boolean, translatedHTML?: string) => void;
@@ -249,7 +254,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     onOpenPalette, onToggleInspector,
     resolvedTheme, chatSearch, onChatSearchChange, onBackMobile, onLoadOlder,
     onFocusMessage, onOpenHTMLModal, onOpenComposeWithDraft, onToggleStar, onToggleRead,
-    onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage,
+    onDeleteMessage, onMarkChatAllRead, onPrefAction, onSentMessage, onOutboxQueued,
     onSyncAccount, onEditAccount, onUpdateCachedTranslation,
     onBatchAction,
     customFolders = [],
@@ -1778,7 +1783,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
             target.isContentEditable ||
-            target.closest('[contenteditable="true"]'))
+            (typeof target.closest === 'function' &&
+              target.closest('[contenteditable="true"]')))
       );
       if (e.key === 'Escape') {
         if (bubbleCtxMenu) return;
@@ -4335,6 +4341,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
             onCopyTextWithKey={handleCopyTextWithKey}
             onPrefAction={onPrefAction} onMarkChatAllRead={onMarkChatAllRead}
             onOpenComposeWithDraft={onOpenComposeWithDraft} onSentMessage={onSentMessage}
+            onQueued={onOutboxQueued}
           />
         )}
       </div>
@@ -4362,6 +4369,33 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           onToggleStar={onToggleStar}
           onToggleRead={onToggleRead}
           onSelectForBatch={onBatchAction ? handleSelectForBatch : undefined}
+          onUnsubscribe={async (target) => {
+            if (target.dkim_status !== 'pass') {
+              const msg = tr(
+                '该邮件 DKIM 未通过可信验证，已禁用一键退订',
+                'DKIM verification not trusted — one-click unsubscribe disabled'
+              );
+              if (onQuickToast) onQuickToast(msg);
+              else showBotToast(msg);
+              return;
+            }
+            try {
+              await api.unsubscribeMessage(target.id, false);
+              const okMsg = tr(
+                '已提交一键退订请求',
+                'One-click unsubscribe request sent'
+              );
+              if (onQuickToast) onQuickToast(okMsg);
+              else showBotToast(okMsg);
+            } catch (err) {
+              const errMsg =
+                err instanceof Error && err.message
+                  ? err.message
+                  : tr('退订失败，请稍后重试', 'Unsubscribe failed');
+              if (onQuickToast) onQuickToast(errMsg);
+              else showBotToast(errMsg);
+            }
+          }}
           onChangeBodyMode={changeMessageBodyMode}
           onDelete={(target) => {
             if (quotedMsg && quotedMsg.id === target.id) {

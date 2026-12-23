@@ -12,17 +12,23 @@ import {
   type PrivacyMaskPrefs,
   type PrivacyMaskScope,
   type PrivacyMaskStyle,
-} from '../utils/privacyPrefs';
+} from '../utils/privacyPrefs.ts';
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!target || typeof HTMLElement === 'undefined') return false;
-  if (!(target instanceof HTMLElement)) return false;
+export function isEditablePrivacyTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    closest?: (selector: string) => Element | null;
+  };
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   return Boolean(
-    target.tagName === 'INPUT' ||
-      target.tagName === 'TEXTAREA' ||
-      target.tagName === 'SELECT' ||
-      target.isContentEditable ||
-      target.closest('[contenteditable="true"]')
+    tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      el.isContentEditable ||
+      (typeof el.closest === 'function' &&
+        el.closest('[contenteditable="true"]'))
   );
 }
 
@@ -112,7 +118,8 @@ export function useGlobalPrivacyMaskShortcut(): void {
     applyPrivacyMaskDomAttrs(readPrivacyMaskPrefs());
 
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (isEditableTarget(ev.target)) return;
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (isEditablePrivacyTarget(ev.target)) return;
       const action = resolvePrivacyShortcutAction(ev);
       if (!action) return;
       ev.preventDefault();

@@ -90,6 +90,14 @@ const INITIAL_SETTINGS: SystemSettings = {
   dnd_end: '08:00',
 };
 
+function normalizeLoadedSettings(raw: SystemSettings): SystemSettings {
+  return {
+    ...raw,
+    dnd_start: raw.dnd_start || '22:00',
+    dnd_end: raw.dnd_end || '08:00',
+  };
+}
+
 const SettingsTabsBar: React.FC<{
   tabs: Array<{ key: SettingsTab; label: string; icon: React.ReactNode }>;
   activeTab: SettingsTab;
@@ -240,7 +248,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .getSettings()
       .then((res) => {
         if (cancelled) return;
-        setSettings(res.settings);
+        setSettings(normalizeLoadedSettings(res.settings));
         setMaskedSecrets({
           bark: res.bark_url_masked || '',
           tg: res.tg_bot_token_masked || '',
@@ -286,6 +294,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const handleReplaceSettings = useCallback((next: SystemSettings) => {
+    setSettings(normalizeLoadedSettings(next));
+  }, []);
+
   if (!mounted) return null;
 
   const handleSave = async (e: React.FormEvent) => {
@@ -294,7 +306,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setErrMsg('');
     try {
       const res = await api.saveSettings(settings);
-      setSettings(res.settings);
+      setSettings(normalizeLoadedSettings(res.settings));
       setMaskedSecrets((prev) => ({
         bark: res.bark_url_masked !== undefined ? res.bark_url_masked : prev.bark,
         tg:
@@ -566,7 +578,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 webhookMasked={maskedSecrets.webhook}
                 serviceStatus={serviceStatus}
                 onPatchSettings={handlePatchSettings}
-                onReplaceSettings={setSettings}
+                onReplaceSettings={handleReplaceSettings}
                 onLanUrlsChange={(urls) =>
                   setServerMeta((prev) => ({ ...prev, lanUrls: urls }))
                 }
@@ -662,7 +674,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 webhookMasked={maskedSecrets.webhook}
                 serviceStatus={serviceStatus}
                 onPatchSettings={handlePatchSettings}
-                onReplaceSettings={setSettings}
+                onReplaceSettings={handleReplaceSettings}
                 onLanUrlsChange={(urls) =>
                   setServerMeta((prev) => ({ ...prev, lanUrls: urls }))
                 }

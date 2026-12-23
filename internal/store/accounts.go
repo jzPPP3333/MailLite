@@ -129,9 +129,10 @@ type Account struct {
 	SMTPPort            int               `json:"smtp_port"`
 	SMTPUsername        string            `json:"smtp_username"`
 	Identities          []AccountIdentity `json:"identities,omitempty"`
-	AuthType            string            `json:"auth_type"`
-	EncryptedPassword   string            `json:"-"`
-	EncryptedOAuth      string            `json:"-"`
+	AuthType              string            `json:"auth_type"`
+	EncryptedPassword     string            `json:"-"`
+	EncryptedSMTPPassword string            `json:"-"`
+	EncryptedOAuth        string            `json:"-"`
 	OAuthMetaRaw        string            `json:"-"`
 	ProxyMode           string            `json:"proxy_mode"`
 	CustomProxy         string            `json:"custom_proxy"`
@@ -156,6 +157,7 @@ type Account struct {
 	UnreadCount         int               `json:"unread_count"`
 	TotalCount          int               `json:"total_count"`
 	HasPassword         bool              `json:"has_password"`
+	HasSMTPPassword     bool              `json:"has_smtp_password"`
 	HasOAuthToken       bool              `json:"has_oauth_token"`
 	OAuthProvider       string            `json:"oauth_provider,omitempty"`
 	OAuthClientID       string            `json:"oauth_client_id,omitempty"`
@@ -178,6 +180,7 @@ type AccountInput struct {
 	SMTPHost            string  `json:"smtp_host"`
 	SMTPPort            int     `json:"smtp_port"`
 	SMTPUsername        string  `json:"smtp_username,omitempty"`
+	SMTPPassword        string  `json:"smtp_password,omitempty"`
 	AuthType            string  `json:"auth_type"`
 	Password            string  `json:"password"`
 	OAuthTicket         string  `json:"oauth_ticket,omitempty"`
@@ -334,6 +337,16 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 			}
 		}
 	}
+	encryptedSMTPPwd := ""
+	if rawSMTPPwd := strings.TrimSpace(in.SMTPPassword); rawSMTPPwd != "" && rawSMTPPwd != "CLEAR" {
+		secret := crypto.NormalizeSecret(in.Provider, rawSMTPPwd)
+		if secret != "" {
+			encryptedSMTPPwd, err = s.vault.Encrypt(secret)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	encryptedOAuth := ""
 	oauthMetaRaw := ""
@@ -421,12 +434,12 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	res, err := s.writeDB.Exec(`
 		INSERT INTO accounts (
 			email, display_name, provider, imap_host, imap_port, smtp_host, smtp_port, smtp_username,
-			auth_type, encrypted_password, encrypted_oauth, oauth_meta,
+			auth_type, encrypted_password, encrypted_smtp_password, encrypted_oauth, oauth_meta,
 			proxy_mode, custom_proxy, initial_fetch_limit,
 			sort_order, enabled, status, created_at,
 			preferred_transport, sync_days_limit, exclude_from_unified, pause_background_poll,
 			group_name, accent_color, catchall_domain, default_signature
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		email,
 		strings.TrimSpace(in.DisplayName),
@@ -438,6 +451,7 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 		smtpUsername,
 		authType,
 		encryptedPwd,
+		encryptedSMTPPwd,
 		encryptedOAuth,
 		oauthMetaRaw,
 		proxyMode,
@@ -514,6 +528,28 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 				return nil, err
 			}
 			passwordChanged = true
+		}
+	}
+
+	encryptedSMTPPwd := existing.EncryptedSMTPPassword
+	smtpPasswordChanged := false
+	smtpPasswordProvided := false
+	if rawSMTP := strings.TrimSpace(in.SMTPPassword); rawSMTP == "CLEAR" {
+		encryptedSMTPPwd = ""
+		smtpPasswordChanged = true
+	} else if rawSMTP != "" {
+		provider := in.Provider
+		if provider == "" {
+			provider = existing.Provider
+		}
+		secret := crypto.NormalizeSecret(provider, rawSMTP)
+		if secret != "" {
+			encryptedSMTPPwd, err = s.vault.Encrypt(secret)
+			if err != nil {
+				return nil, err
+			}
+			smtpPasswordChanged = true
+			smtpPasswordProvided = true
 		}
 	}
 
@@ -614,14 +650,18 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 			return nil, errors.New("已修改 IMAP 服务器地址，为防止凭据外泄请重新完成 OAuth2 授权或填写 Refresh Token 后再保存")
 		}
 	}
-	forceClearSMTPPassword := false
-	if !passwordChanged && (imapHostChanged ||
-		((smtpHost != strings.TrimSpace(existing.SMTPHost) || smtpUsername != strings.TrimSpace(existing.SMTPUsername)) &&
-			(smtpHost != "" || smtpUsername != ""))) {
+	forceClearLegacyPassword := false
+	forceClearDedicatedSMTPPassword := false
+	smtpTargetChanged := (smtpHost != strings.TrimSpace(existing.SMTPHost) || smtpUsername != strings.TrimSpace(existing.SMTPUsername)) &&
+		(smtpHost != "" || smtpUsername != "")
+	if !passwordChanged && !smtpPasswordProvided && (imapHostChanged || smtpTargetChanged) {
 		if authType == AuthTypePassword {
-			return nil, errors.New("已修改 SMTP 服务器或登录用户名，请重新输入邮箱密码或授权码后再保存")
+			return nil, errors.New("已修改 SMTP 服务器或登录用户名，请重新输入邮箱密码或独立 SMTP 密码后再保存")
 		}
-		forceClearSMTPPassword = true
+		forceClearLegacyPassword = true
+		if strings.TrimSpace(existing.EncryptedSMTPPassword) != "" {
+			forceClearDedicatedSMTPPassword = true
+		}
 	}
 	provider := strings.ToLower(strings.TrimSpace(in.Provider))
 	if provider == "" {
@@ -783,8 +823,14 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 		if passwordChanged {
 			setClauses = append(setClauses, "encrypted_password = ?")
 			args = append(args, encryptedPwd)
-		} else if forceClearSMTPPassword {
+		} else if forceClearLegacyPassword {
 			setClauses = append(setClauses, "encrypted_password = ''")
+		}
+		if smtpPasswordChanged {
+			setClauses = append(setClauses, "encrypted_smtp_password = ?")
+			args = append(args, encryptedSMTPPwd)
+		} else if forceClearDedicatedSMTPPassword {
+			setClauses = append(setClauses, "encrypted_smtp_password = ''")
 		}
 		if oauthChanged {
 			setClauses = append(setClauses, "encrypted_oauth = ?", "oauth_meta = ?")
@@ -840,7 +886,7 @@ func (s *Store) GetAccount(id int64) (*Account, error) {
 	query := fmt.Sprintf(`
 		SELECT
 			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.smtp_username,
-			a.auth_type, a.encrypted_password, a.encrypted_oauth, a.oauth_meta,
+			a.auth_type, a.encrypted_password, COALESCE(a.encrypted_smtp_password, ''), a.encrypted_oauth, a.oauth_meta,
 			a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
 			a.last_sync_at, a.created_at,
@@ -872,7 +918,7 @@ func (s *Store) ListAccounts() ([]Account, error) {
 	query := fmt.Sprintf(`
 		SELECT
 			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.smtp_username,
-			a.auth_type, a.encrypted_password, a.encrypted_oauth, a.oauth_meta,
+			a.auth_type, a.encrypted_password, COALESCE(a.encrypted_smtp_password, ''), a.encrypted_oauth, a.oauth_meta,
 			a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
 			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
 			a.last_sync_at, a.created_at,
@@ -992,6 +1038,17 @@ func (s *Store) DecryptAccountPassword(acc *Account) (string, error) {
 	return s.vault.Decrypt(acc.EncryptedPassword)
 }
 
+// DecryptAccountSMTPPassword 解密独立外部 SMTP 密码；未单独配置时平滑回退复用主收信密码
+func (s *Store) DecryptAccountSMTPPassword(acc *Account) (string, error) {
+	if acc == nil {
+		return "", errors.New("账号为空")
+	}
+	if strings.TrimSpace(acc.EncryptedSMTPPassword) != "" {
+		return s.vault.Decrypt(acc.EncryptedSMTPPassword)
+	}
+	return s.DecryptAccountPassword(acc)
+}
+
 // DecryptAccountOAuth 仅供后台认证与刷新模块在内存中解密 OAuth2 凭证，禁止对外输出
 func (s *Store) DecryptAccountOAuth(acc *Account) (*OAuthCredentials, error) {
 	if acc == nil || strings.TrimSpace(acc.EncryptedOAuth) == "" {
@@ -1105,7 +1162,7 @@ func scanAccount(r rowScanner) (*Account, error) {
 
 	err := r.Scan(
 		&a.ID, &a.Email, &a.DisplayName, &a.Provider, &a.IMAPHost, &a.IMAPPort, &a.SMTPHost, &a.SMTPPort, &a.SMTPUsername,
-		&a.AuthType, &a.EncryptedPassword, &a.EncryptedOAuth, &a.OAuthMetaRaw,
+		&a.AuthType, &a.EncryptedPassword, &a.EncryptedSMTPPassword, &a.EncryptedOAuth, &a.OAuthMetaRaw,
 		&a.ProxyMode, &a.CustomProxy, &a.InitialFetchLimit, &fullSyncDone,
 		&a.SortOrder, &enabled, &uidValidity, &lastUID, &a.Status, &a.LastError,
 		&lastSync, &a.CreatedAt,
@@ -1134,6 +1191,7 @@ func scanAccount(r rowScanner) (*Account, error) {
 	a.UIDValidity = uint32(uidValidity)
 	a.LastSyncedUID = uint32(lastUID)
 	a.HasPassword = a.EncryptedPassword != ""
+	a.HasSMTPPassword = a.EncryptedSMTPPassword != ""
 	a.HasOAuthToken = a.EncryptedOAuth != ""
 	if strings.TrimSpace(a.OAuthMetaRaw) != "" {
 		var meta OAuthAccountMeta

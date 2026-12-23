@@ -16,6 +16,8 @@ import (
 func (s *Server) registerFullEditionRoutes() {
 	s.mux.HandleFunc("POST /api/notify/test-bark", s.handleTestBark)
 	s.mux.HandleFunc("POST /api/notify/test-tg", s.handleTestTelegramBot)
+	s.mux.HandleFunc("POST /api/notify/test-ntfy", s.handleTestNtfy)
+	s.mux.HandleFunc("POST /api/notify/test-webhook", s.handleTestWebhook)
 	s.mux.HandleFunc("POST /api/messages/{id}/translate", s.handleTranslateMessage)
 	s.mux.HandleFunc("POST /api/tg/send", s.handleTGSendMail)
 	s.mux.HandleFunc("POST /api/messages/send", s.handleTGSendMail)
@@ -70,6 +72,114 @@ func (s *Server) handleTestBark(w http.ResponseWriter, r *http.Request) {
 		AutoCopy:    req.BarkAutoCopy,
 		PublicURL:   pubURL,
 		ProxyURL:    mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleTestNtfy(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "测试 NTFY 推送") {
+		return
+	}
+	var req struct {
+		NtfyURL   string `json:"ntfy_url"`
+		NtfyToken string `json:"ntfy_token"`
+	}
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, true, "请求参数格式错误") {
+		return
+	}
+	saved, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
+		return
+	}
+	target := strings.TrimSpace(req.NtfyURL)
+	if target == "" {
+		target = strings.TrimSpace(saved.NtfyURL)
+	}
+	if target == "" {
+		writeError(w, http.StatusBadRequest, "请先输入 NTFY Topic URL")
+		return
+	}
+	token := strings.TrimSpace(req.NtfyToken)
+	if token == "" {
+		token = saved.NtfyToken
+	} else if token == "CLEAR" {
+		token = ""
+	}
+	err = notify.SendNtfyNotifications(r.Context(), []store.MessageSummary{
+		{
+			AccountEmail: "demo@example.com",
+			FromName:     "MailLite",
+			FromAddress:  "notify@mailbox.local",
+			Subject:      "NTFY 实时推送通道测试成功",
+			Snippet:      "当前 NTFY Topic URL 与访问令牌配置正常，新邮件到达时将实时推送。",
+			OTPCode:      "886420",
+		},
+	}, notify.NtfyConfig{
+		Enabled:  true,
+		URL:      target,
+		Token:    token,
+		OnlyOTP:  false,
+		ProxyURL: mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "测试 Webhook 推送") {
+		return
+	}
+	var req struct {
+		WebhookURL    string `json:"webhook_url"`
+		WebhookSecret string `json:"webhook_secret"`
+	}
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, true, "请求参数格式错误") {
+		return
+	}
+	saved, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取系统配置失败")
+		return
+	}
+	target := strings.TrimSpace(req.WebhookURL)
+	if target == "" {
+		target = strings.TrimSpace(saved.WebhookURL)
+	}
+	if target == "" {
+		writeError(w, http.StatusBadRequest, "请先输入 Webhook Endpoint URL")
+		return
+	}
+	secret := strings.TrimSpace(req.WebhookSecret)
+	if secret == "" {
+		secret = saved.WebhookSecret
+	} else if secret == "CLEAR" {
+		secret = ""
+	}
+	err = notify.SendWebhookNotifications(r.Context(), []store.MessageSummary{
+		{
+			ID:           1,
+			AccountEmail: "demo@example.com",
+			FromName:     "MailLite",
+			FromAddress:  "notify@mailbox.local",
+			Subject:      "Webhook HMAC-SHA256 推送测试成功",
+			Snippet:      "X-MailLite-Signature-256 签名与载荷推送验证通过。",
+			OTPCode:      "886420",
+			VerifyURL:    "https://example.com/verify?token=demo",
+		},
+	}, notify.WebhookConfig{
+		Enabled:  true,
+		URL:      target,
+		Secret:   secret,
+		OnlyOTP:  false,
+		ProxyURL: mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())

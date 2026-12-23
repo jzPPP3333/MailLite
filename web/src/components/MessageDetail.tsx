@@ -84,36 +84,7 @@ import { EmptyStageMood } from './EmptyStageMood';
 import { formatOtpDisplayCode } from '../utils/classicScope';
 import type { ClassicDetailViewMode } from '../utils/classicContactView';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
-
-function resolveOneClickUnsubscribeEndpoint(
-  listUnsubscribe?: string,
-  listUnsubscribePost?: string
-): string | null {
-  if (!listUnsubscribe || !listUnsubscribePost) return null;
-  const hasOneClick = listUnsubscribePost.split(';').some((seg) => {
-    const eq = seg.indexOf('=');
-    if (eq < 0) return false;
-    const key = seg.slice(0, eq).trim().toLowerCase();
-    const value = seg.slice(eq + 1).trim().toLowerCase();
-    return key === 'list-unsubscribe' && value === 'one-click';
-  });
-  if (!hasOneClick) return null;
-  const matches = listUnsubscribe.matchAll(/<([^<>]+)>/g);
-  for (const match of matches) {
-    const raw = (match[1] || '').trim();
-    if (!/^https:\/\//i.test(raw)) continue;
-    try {
-      const parsed = new URL(raw);
-      if (parsed.protocol !== 'https:' || !parsed.hostname) return null;
-      if (parsed.username || parsed.password) return null;
-      if (parsed.port && parsed.port !== '443') return null;
-      return raw;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
+import { resolveOneClickUnsubscribeEndpoint } from '../utils/mailUnsubscribe';
 
 export interface MailTranslationPatch {
   translated_subject: string;

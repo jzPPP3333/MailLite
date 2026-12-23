@@ -157,7 +157,7 @@ interface SidebarProps {
   onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onEditAccount: (acc: Account) => void;
-  onOpenShareLinks?: (acc: Account) => void;
+  onOpenShareLinks?: (acc?: Account) => void;
   onSyncAll?: () => Promise<void> | void;
   syncingAll?: boolean;
   syncingAccountId?: number | null;
@@ -514,9 +514,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (accountFilterActiveRef.current) return;
       if (!onReorderRef.current || accountsRef.current.length <= 1) return;
       const targetEl = e.target as HTMLElement | null;
-      if (targetEl?.closest('button')) return;
+      if (typeof targetEl?.closest === 'function' && targetEl.closest('button')) {
+        return;
+      }
 
-      const onHandle = Boolean(targetEl?.closest('[data-drag-handle]'));
+      const onHandle = Boolean(
+        typeof targetEl?.closest === 'function' &&
+          targetEl.closest('[data-drag-handle]')
+      );
       // 严格限定仅按住左侧专属拖拽握把时才启动排序，避免日常点击切换邮箱时手腕微移 5px 误触拖拽吞掉点击
       if (!onHandle) return;
       if (e.pointerType === 'mouse') {
@@ -525,8 +530,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         e.preventDefault();
       }
 
-      const container = (e.currentTarget as HTMLElement).closest(
-        '[data-accounts-list]'
+      const currentTargetEl = e.currentTarget as HTMLElement | null;
+      const container = (
+        typeof currentTargetEl?.closest === 'function'
+          ? currentTargetEl.closest('[data-accounts-list]')
+          : null
       ) as HTMLDivElement | null;
       if (!container) return;
 
@@ -2470,6 +2478,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
       </div>
+
+      {onOpenShareLinks && accounts.length > 0 && (
+        <div className="px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0">
+          <button
+            type="button"
+            data-classic-sidebar-share-links="1"
+            onClick={() => {
+              onCloseMobile();
+              onOpenShareLinks(activeScopedAccount ?? undefined);
+            }}
+            title={tr(
+              '为白名单收件人创建免登录只读临时分享链接',
+              'Create read-only temporary guest links for allowed recipients'
+            )}
+            className="w-full px-2.5 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-[12px] font-medium text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.04] dark:text-[#A6A49E] dark:hover:text-[#F2F1ED] dark:hover:bg-white/[0.055] transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Link2 className="w-3.5 h-3.5 shrink-0 text-[#73716A] dark:text-[#8E8C86]" />
+              <span className="truncate">
+                {tr('免密只读临时分享', 'Read-only Share Links')}
+              </span>
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
+          </button>
+        </div>
+      )}
         </div>
 
         {allowDesktopMorph && (
@@ -2625,6 +2659,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Moon className="w-4 h-4" />
                 )}
               </button>
+
+              {onOpenShareLinks && accounts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenShareLinks(activeScopedAccount ?? undefined)}
+                  title={tr('免密只读临时分享', 'Read-only Share Links')}
+                  aria-label={tr('免密只读临时分享', 'Read-only Share Links')}
+                  className="w-9 h-9 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-tg-muted dark:hover:text-white dark:hover:bg-white/[0.09] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <Link2 className="w-4 h-4" />
+                </button>
+              )}
 
               <button
                 type="button"
