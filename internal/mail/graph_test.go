@@ -968,6 +968,138 @@ func TestGraphSendMailPathAAndB(t *testing.T) {
 	}
 }
 
+func TestGraphSendUsesGraphTokenWithoutRequestingIMAPToken(t *testing.T) {
+	if config.IsLite {
+		t.Skip("Lite 版物理禁用 SMTP/Graph 发信")
+	}
+	st, mgr, _ := setupMailOAuthTestEnv(t)
+	acc := newGraphTestAccount(t, st)
+	acc = setGraphPreferredTransport(t, st, acc, "graph")
+	cred, err := st.DecryptAccountOAuth(acc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟显式 Graph 授权得到的账号：只有 Graph 受众令牌，没有 Outlook IMAP 令牌
+	cred.AccessToken = ""
+	cred.Scope = strings.Join(DefaultMicrosoftGraphScopes(true), " ")
+	cred.ExpiresAt = time.Time{}
+	cred.GraphAccessToken = "graph-only-token"
+	cred.GraphScope = strings.Join(DefaultMicrosoftGraphScopes(true), " ")
+	cred.GraphExpiresAt = time.Now().Add(2 * time.Hour).UTC()
+	if err := st.SaveAccountOAuth(acc.ID, cred); err != nil {
+		t.Fatal(err)
+	}
+
+	var imapRefreshCalls atomic.Int32
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		imapRefreshCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":             "invalid_request",
+			"error_description": "Graph-only account must not request Outlook IMAP token",
+		})
+	}))
+	defer tokenSrv.Close()
+	origOAuthBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = tokenSrv.URL
+	defer func() { outlookOAuthBaseURL = origOAuthBase }()
+
+	var sendHits atomic.Int32
+	graphSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1.0/me/sendMail" || r.Method != http.MethodPost {
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		if strings.TrimSpace(r.Header.Get("Authorization")) != "Bearer graph-only-token" {
+			http.Error(w, "bad bearer", http.StatusUnauthorized)
+			return
+		}
+		sendHits.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer graphSrv.Close()
+	origGraphBase := graphAPIBaseURL
+	graphAPIBaseURL = graphSrv.URL
+	defer func() { graphAPIBaseURL = origGraphBase }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	summary, err := mgr.SendMail(ctx, SendMailInput{
+		AccountID: acc.ID,
+		To:        "friend@example.com",
+		Subject:   "Graph-only token send",
+		TextBody:  "hello via Graph without IMAP token",
+	})
+	if err != nil {
+		t.Fatalf("仅有 Graph 令牌的账号经 Graph 发信失败: %v", err)
+	}
+	if summary == nil || summary.Direction != "outbound" {
+		t.Fatalf("发信摘要异常: %+v", summary)
+	}
+	if sendHits.Load() != 1 {
+		t.Fatalf("Graph sendMail 应被调用 1 次，实际 %d", sendHits.Load())
+	}
+	if imapRefreshCalls.Load() != 0 {
+		t.Fatalf("Graph 发信不应请求 Outlook IMAP OAuth 令牌，实际刷新次数=%d", imapRefreshCalls.Load())
+	}
+}
+
+func TestTestConnectionGraphOnlyDoesNotRequireIMAPToken(t *testing.T) {
+	st, mgr, _ := setupMailOAuthTestEnv(t)
+	acc := newGraphTestAccount(t, st)
+	acc = setGraphPreferredTransport(t, st, acc, "graph")
+	cred, err := st.DecryptAccountOAuth(acc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred.AccessToken = ""
+	cred.Scope = strings.Join(DefaultMicrosoftGraphScopes(true), " ")
+	cred.ExpiresAt = time.Time{}
+	cred.GraphAccessToken = "graph-only-token"
+	cred.GraphScope = strings.Join(DefaultMicrosoftGraphScopes(true), " ")
+	cred.GraphExpiresAt = time.Now().Add(2 * time.Hour).UTC()
+	if err := st.SaveAccountOAuth(acc.ID, cred); err != nil {
+		t.Fatal(err)
+	}
+
+	var imapRefreshCalls atomic.Int32
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		imapRefreshCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_request"})
+	}))
+	defer tokenSrv.Close()
+	origOAuthBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = tokenSrv.URL
+	defer func() { outlookOAuthBaseURL = origOAuthBase }()
+
+	graphSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1.0/me/mailFolders/inbox" {
+			http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		if strings.TrimSpace(r.Header.Get("Authorization")) != "Bearer graph-only-token" {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		writeGraphJSON(w, http.StatusOK, map[string]any{"totalItemCount": 9, "unreadItemCount": 1})
+	}))
+	defer graphSrv.Close()
+	origGraphBase := graphAPIBaseURL
+	graphAPIBaseURL = graphSrv.URL
+	defer func() { graphAPIBaseURL = origGraphBase }()
+
+	res := mgr.TestConnection(context.Background(), TestConnectionInput{AccountID: acc.ID})
+	if !res.Success || res.TransportUsed != "graph_api" || res.MessageCount != 9 {
+		t.Fatalf("Graph-only 账号探活应直接走 graph_api 成功: %+v", res)
+	}
+	if imapRefreshCalls.Load() != 0 {
+		t.Fatalf("Graph-only 账号探活不应触发 Outlook IMAP 刷新，实际 %d", imapRefreshCalls.Load())
+	}
+}
+
 func srvURLForRequest(r *http.Request) string {
 	scheme := "http"
 	return scheme + "://" + r.Host
@@ -1144,16 +1276,16 @@ func TestGraphSecurityAndHeaderOrderHardening(t *testing.T) {
 	st, mgr, _ := setupMailOAuthTestEnv(t)
 	catchall := "brand.io"
 	acc, err := st.CreateAccount(store.AccountInput{
-		Email:          "admin@brand.io",
-		Provider:       "outlook",
-		IMAPHost:       "outlook.office365.com",
-		IMAPPort:       993,
-		AuthType:       store.AuthTypeOAuth2,
-		OAuthProvider:  "microsoft",
-		OAuthClientID:  "cid-1",
-		OAuthTenant:    "common",
+		Email:             "admin@brand.io",
+		Provider:          "outlook",
+		IMAPHost:          "outlook.office365.com",
+		IMAPPort:          993,
+		AuthType:          store.AuthTypeOAuth2,
+		OAuthProvider:     "microsoft",
+		OAuthClientID:     "cid-1",
+		OAuthTenant:       "common",
 		OAuthRefreshToken: "M.C501_BAY.0.U.-testRefresh1234567890",
-		CatchallDomain: &catchall,
+		CatchallDomain:    &catchall,
 	})
 	if err != nil {
 		t.Fatalf("创建测试账号失败: %v", err)

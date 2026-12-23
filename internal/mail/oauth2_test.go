@@ -1455,6 +1455,118 @@ func TestFinalizeFlowAutoRefreshesGraphAudienceTokenAndBroadcastsSSE(t *testing.
 	}
 }
 
+func TestOutlookGraphTransportOAuthFlowRequestsAndCachesGraphScopes(t *testing.T) {
+	st, mgr, _ := setupMailOAuthTestEnv(t)
+	graphToken := buildFakeJWTWithClaims(map[string]any{
+		"aud": "https://graph.microsoft.com",
+		"scp": "Mail.ReadWrite Mail.Send",
+	})
+	const graphRefreshToken = "M.C5xx_graph_flow_rt"
+	const graphEmail = "graph.oauth@outlook.com"
+
+	var refreshCalls atomic.Int32
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.FormValue("grant_type") {
+		case "authorization_code":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token_type":    "Bearer",
+				"scope":         strings.Join(DefaultMicrosoftGraphScopes(true), " ") + " openid email profile offline_access",
+				"expires_in":    3600,
+				"access_token":  graphToken,
+				"refresh_token": graphRefreshToken,
+				"id_token":      buildFakeJWTWithEmail(graphEmail),
+			})
+		case "refresh_token":
+			refreshCalls.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error":             "invalid_request",
+				"error_description": "unexpected refresh during Graph authorization flow",
+			})
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer mockSrv.Close()
+	origBase := outlookOAuthBaseURL
+	outlookOAuthBaseURL = mockSrv.URL
+	defer func() { outlookOAuthBaseURL = origBase }()
+
+	ctx := context.Background()
+	snap, err := mgr.StartOutlookOAuthFlow(ctx, StartOutlookAuthInput{
+		Mode:               "pkce",
+		ClientID:           "9e5f94bc-e8a4-4e73-b8be-63364c29d753",
+		ProxyMode:          "direct",
+		PreferredTransport: "graph",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authU, err := url.Parse(snap.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authScope := authU.Query().Get("scope")
+	if !strings.Contains(authScope, "graph.microsoft.com/Mail.ReadWrite") || !strings.Contains(authScope, "graph.microsoft.com/Mail.Send") {
+		t.Fatalf("Graph 传输授权必须申请 Graph 邮件读写与发信作用域，got scope=%q", authScope)
+	}
+	if strings.Contains(authScope, "outlook.office.com/IMAP") || strings.Contains(authScope, "outlook.office.com/SMTP") {
+		t.Fatalf("Graph 传输授权绝不能混入相互斥的 IMAP/SMTP 作用域，got scope=%q", authScope)
+	}
+	if !strings.Contains(snap.Scope, "graph.microsoft.com") {
+		t.Fatalf("授权流快照应返回 Graph 作用域，got %q", snap.Scope)
+	}
+
+	state := authU.Query().Get("state")
+	resp, err := http.Get(snap.RedirectURI + "/?code=graph-auth-code&state=" + url.QueryEscape(state))
+	if err != nil {
+		t.Fatalf("Graph OAuth 回调请求失败: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Graph OAuth 回调 HTTP=%d", resp.StatusCode)
+	}
+	after, err := mgr.GetOutlookOAuthFlow(snap.FlowID)
+	if err != nil || after.Status != "authorized" || after.OAuthTicket == "" {
+		t.Fatalf("Graph 授权流未完成: %+v err=%v", after, err)
+	}
+	if refreshCalls.Load() != 0 {
+		t.Fatalf("Graph 首次换票已直接拿到 Graph 令牌，不应再按 IMAP 作用域补换，refresh_calls=%d", refreshCalls.Load())
+	}
+	cred, resolvedEmail, err := mgr.PeekOAuthTicket(after.OAuthTicket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolvedEmail != graphEmail {
+		t.Fatalf("resolvedEmail=%q want %q", resolvedEmail, graphEmail)
+	}
+	if cred.GraphAccessToken != graphToken || !strings.Contains(cred.GraphScope, "graph.microsoft.com") || cred.GraphExpiresAt.IsZero() {
+		t.Fatalf("Graph 票据缺少 Graph 受众令牌缓存: %+v", cred)
+	}
+	if cred.AccessToken != graphToken || !strings.Contains(cred.Scope, "graph.microsoft.com") {
+		t.Fatalf("Graph 票据标准字段应同步 Graph 令牌与作用域，got access=%q scope=%q", cred.AccessToken, cred.Scope)
+	}
+
+	// 保存账号前的票据解析（prepareAccountOAuthInput 路径）不应再次触发 Outlook IMAP 刷新
+	pref := "graph"
+	in := store.AccountInput{OAuthTicket: after.OAuthTicket, PreferredTransport: &pref}
+	if _, err := mgr.ResolveOAuthCredentialsFromInput(ctx, &in, false); err != nil {
+		t.Fatalf("ResolveOAuthCredentialsFromInput(Graph ticket) 失败: %v", err)
+	}
+	if refreshCalls.Load() != 0 {
+		t.Fatalf("解析 Graph 登录票据不应触发任何刷新，refresh_calls=%d", refreshCalls.Load())
+	}
+	if in.OAuthAccessToken != graphToken || !strings.Contains(in.OAuthScope, "graph.microsoft.com") || strings.TrimSpace(in.OAuthExpiresAt) == "" {
+		t.Fatalf("解析 Graph 票据后账号输入应携带 Graph 令牌/作用域/有效期，got token=%q scope=%q exp=%q", in.OAuthAccessToken, in.OAuthScope, in.OAuthExpiresAt)
+	}
+	if strings.Contains(strings.ToLower(in.OAuthScope), "offline_access") && !strings.Contains(in.OAuthScope, "graph.microsoft.com") {
+		t.Fatalf("unexpected Graph input scope=%q", in.OAuthScope)
+	}
+	_ = st
+}
+
 func TestTestConnectionEmailMismatchDiagnostic(t *testing.T) {
 	_, mgr, _ := setupMailOAuthTestEnv(t)
 

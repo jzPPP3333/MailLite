@@ -210,6 +210,7 @@ export interface StartOutlookOAuthInput {
   proxy_mode?: string;
   custom_proxy?: string;
   include_smtp?: boolean;
+  preferred_transport?: 'auto' | 'imap' | 'graph';
 }
 
 export type BackupConflictMode = 'skip' | 'overwrite';

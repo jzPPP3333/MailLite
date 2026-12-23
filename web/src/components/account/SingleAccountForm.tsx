@@ -1499,6 +1499,7 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
           email={email}
           proxyMode={proxyMode}
           customProxy={customProxy}
+          preferredTransport={preferredTransport}
           globalClientId={globalOutlookClientId}
           globalTenant={globalOutlookTenant}
           inputSource={oauthInputSource}
