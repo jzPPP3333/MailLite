@@ -116,3 +116,48 @@ func TestSaveMessagesBatchGraphExistingBackfillsAttachments(t *testing.T) {
 		t.Fatalf("重复同步应刷新附件元数据并保留本地缓存路径: %+v", final.Attachments[0])
 	}
 }
+
+func TestRequestAccountFullSyncClearsGraphCursorTokens(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(filepath.Join(dir, "graph_full_sync_cursor.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	disabled := false
+	acc, err := st.CreateAccount(AccountInput{
+		Email:     "graph.fullsync@example.com",
+		Provider:  "custom",
+		IMAPHost:  "imap.example.com",
+		IMAPPort:  993,
+		Password:  "secret-pass",
+		ProxyMode: "direct",
+		Enabled:   &disabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateFolderCursor(acc.ID, "INBOX", 777, 88); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveGraphFolderCursor(acc.ID, "INBOX", "delta-token-old", "https://graph.next/old", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RequestAccountFullSync(acc.ID); err != nil {
+		t.Fatalf("RequestAccountFullSync 失败: %v", err)
+	}
+	cur, ok := st.GetFolderCursorState(acc.ID, "INBOX")
+	if !ok {
+		t.Fatalf("全量同步后游标记录不应丢失")
+	}
+	if cur.DeltaToken != "" || cur.NextLink != "" || cur.FullSyncDone {
+		t.Fatalf("全量同步必须清空 Graph deltaToken/nextLink 并重置完成标记: %+v", cur)
+	}
+	if cur.UIDValidity != 777 || cur.LastSyncedUID != 88 {
+		t.Fatalf("全量同步不应破坏 IMAP UID 游标: %+v", cur)
+	}
+}
