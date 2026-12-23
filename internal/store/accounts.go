@@ -119,55 +119,55 @@ func validateAndNormalizeAccountProxy(rawMode, defaultMode, rawCustomProxy strin
 
 // Account 表示单个邮箱账号元数据及运行期统计（密码与 OAuth2 令牌全程脱敏）
 type Account struct {
-	ID                  int64             `json:"id"`
-	Email               string            `json:"email"`
-	DisplayName         string            `json:"display_name"`
-	Provider            string            `json:"provider"`
-	IMAPHost            string            `json:"imap_host"`
-	IMAPPort            int               `json:"imap_port"`
-	SMTPHost            string            `json:"smtp_host"`
-	SMTPPort            int               `json:"smtp_port"`
-	SMTPUsername        string            `json:"smtp_username"`
-	Identities          []AccountIdentity `json:"identities,omitempty"`
+	ID                    int64             `json:"id"`
+	Email                 string            `json:"email"`
+	DisplayName           string            `json:"display_name"`
+	Provider              string            `json:"provider"`
+	IMAPHost              string            `json:"imap_host"`
+	IMAPPort              int               `json:"imap_port"`
+	SMTPHost              string            `json:"smtp_host"`
+	SMTPPort              int               `json:"smtp_port"`
+	SMTPUsername          string            `json:"smtp_username"`
+	Identities            []AccountIdentity `json:"identities,omitempty"`
 	AuthType              string            `json:"auth_type"`
 	EncryptedPassword     string            `json:"-"`
 	EncryptedSMTPPassword string            `json:"-"`
 	EncryptedOAuth        string            `json:"-"`
-	OAuthMetaRaw        string            `json:"-"`
-	ProxyMode           string            `json:"proxy_mode"`
-	CustomProxy         string            `json:"custom_proxy"`
-	InitialFetchLimit   int               `json:"initial_fetch_limit"`
-	PreferredTransport  string            `json:"preferred_transport"`
-	SyncDaysLimit       int               `json:"sync_days_limit"`
-	ExcludeFromUnified  bool              `json:"exclude_from_unified"`
-	PauseBackgroundPoll bool              `json:"pause_background_poll"`
-	GroupName           string            `json:"group_name"`
-	AccentColor         string            `json:"accent_color"`
-	CatchallDomain      string            `json:"catchall_domain"`
-	DefaultSignature    string            `json:"default_signature"`
-	FullSyncDone        bool              `json:"full_sync_done"`
-	SortOrder           int               `json:"sort_order"`
-	Enabled             bool              `json:"enabled"`
-	UIDValidity         uint32            `json:"uid_validity"`
-	LastSyncedUID       uint32            `json:"last_synced_uid"`
-	Status              string            `json:"status"`
-	LastError           string            `json:"last_error"`
-	LastSyncAt          *time.Time        `json:"last_sync_at"`
-	CreatedAt           time.Time         `json:"created_at"`
-	UnreadCount         int               `json:"unread_count"`
-	TotalCount          int               `json:"total_count"`
-	HasPassword         bool              `json:"has_password"`
-	HasSMTPPassword     bool              `json:"has_smtp_password"`
-	HasOAuthToken       bool              `json:"has_oauth_token"`
-	OAuthProvider       string            `json:"oauth_provider,omitempty"`
-	OAuthClientID       string            `json:"oauth_client_id,omitempty"`
-	OAuthTenant         string            `json:"oauth_tenant,omitempty"`
-	OAuthScope          string            `json:"oauth_scope,omitempty"`
-	OAuthExpiresAt      *time.Time        `json:"oauth_expires_at,omitempty"`
-	SyncingFull         bool              `json:"syncing_full,omitempty"`
-	SyncQueued          bool              `json:"sync_queued,omitempty"`
-	SyncSynced          int               `json:"sync_synced,omitempty"`
-	SyncTotal           int               `json:"sync_total,omitempty"`
+	OAuthMetaRaw          string            `json:"-"`
+	ProxyMode             string            `json:"proxy_mode"`
+	CustomProxy           string            `json:"custom_proxy"`
+	InitialFetchLimit     int               `json:"initial_fetch_limit"`
+	PreferredTransport    string            `json:"preferred_transport"`
+	SyncDaysLimit         int               `json:"sync_days_limit"`
+	ExcludeFromUnified    bool              `json:"exclude_from_unified"`
+	PauseBackgroundPoll   bool              `json:"pause_background_poll"`
+	GroupName             string            `json:"group_name"`
+	AccentColor           string            `json:"accent_color"`
+	CatchallDomain        string            `json:"catchall_domain"`
+	DefaultSignature      string            `json:"default_signature"`
+	FullSyncDone          bool              `json:"full_sync_done"`
+	SortOrder             int               `json:"sort_order"`
+	Enabled               bool              `json:"enabled"`
+	UIDValidity           uint32            `json:"uid_validity"`
+	LastSyncedUID         uint32            `json:"last_synced_uid"`
+	Status                string            `json:"status"`
+	LastError             string            `json:"last_error"`
+	LastSyncAt            *time.Time        `json:"last_sync_at"`
+	CreatedAt             time.Time         `json:"created_at"`
+	UnreadCount           int               `json:"unread_count"`
+	TotalCount            int               `json:"total_count"`
+	HasPassword           bool              `json:"has_password"`
+	HasSMTPPassword       bool              `json:"has_smtp_password"`
+	HasOAuthToken         bool              `json:"has_oauth_token"`
+	OAuthProvider         string            `json:"oauth_provider,omitempty"`
+	OAuthClientID         string            `json:"oauth_client_id,omitempty"`
+	OAuthTenant           string            `json:"oauth_tenant,omitempty"`
+	OAuthScope            string            `json:"oauth_scope,omitempty"`
+	OAuthExpiresAt        *time.Time        `json:"oauth_expires_at,omitempty"`
+	SyncingFull           bool              `json:"syncing_full,omitempty"`
+	SyncQueued            bool              `json:"sync_queued,omitempty"`
+	SyncSynced            int               `json:"sync_synced,omitempty"`
+	SyncTotal             int               `json:"sync_total,omitempty"`
 }
 
 // AccountInput 创建或更新账号参数
@@ -1132,7 +1132,8 @@ func (s *Store) RequestAccountFullSync(id int64) (*Account, error) {
 		WHERE id = ?
 	`, FullSyncFetchLimit, id)
 	if err == nil {
-		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+		// 全量回填必须同时清空 Graph deltaToken / nextLink，否则 Graph 会继续沿旧游标增量拉取而跳过历史邮件
+		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0, delta_token = '', next_link = '' WHERE account_id = ?`, id)
 	}
 	s.writeMu.Unlock()
 	if err != nil {
