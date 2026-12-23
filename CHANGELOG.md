@@ -8,6 +8,30 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.18] - 2026-12-23
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **经典三栏常驻一键已读与手机网页顶栏收纳**：桌面端与手机窄屏三栏列表顶栏常驻当前范围一键已读按钮（支持全部、单邮箱、分类文件夹、未读、验证码、星标与搜索结果），手机窄屏顶栏将多选、`/tg` 切换、反馈、主题与语言收进 `⋯` 更多菜单，并将搜索框与邮件/联系人切换合并同行。
+- **工作台首帧布局与滑块批量测量优化**：将工作台与会话列表挂载时的尺寸读取延后至 `ResizeObserver` 布局回调，合并同一帧内多个分段滑块的几何测量，并为多节点重页面启用合成器过渡降级与 `/tg` 普通会话行视口外跳过渲染。
+- **移除 `/tg` 菜单重复项并精简文档标题**：移除 `/tg` 左上角菜单中重复的切换经典三栏入口，精简中英文 README 的各级标题与版本说明。
+
+#### 问题修复
+- **对齐 macOS 桌面端视图切换过渡并消除列表滚动闪烁**：放开 macOS 桌面端 `ViewTransition` 门控以对齐 `/` 与 `/tg` 双向切换动效，并修复邮件与联系人列表上下滚动时的边缘缩放及悬停闪烁。
+
+### What's New (English)
+
+#### Added & Changed
+- **Persistent Mark-All-Read & Compact Mobile Header**: Kept scoped mark-all-read visible in desktop and mobile classic headers, tucked secondary mobile actions into a `⋯` menu, and combined mobile search with the mail/contact switch.
+- **Initial Layout Deferral & Batched Sliding-Pill Reads**: Deferred initial DOM size reads to `ResizeObserver`, batched sliding-pill geometry reads, and skipped offscreen standard `/tg` chat rows.
+- **Cleaner `/tg` Menu & Streamlined README Headings**: Removed the duplicate classic-view switch item from the `/tg` menu and shortened headings and edition notes across the bilingual READMEs.
+
+#### Fixed
+- **macOS Desktop View Transitions & Scroll Edge Stability**: Enabled `ViewTransition` directional switches between `/` and `/tg` on the macOS desktop app, and eliminated edge scaling and hover flicker when scrolling message and contact lists.
+
+---
+
 ## [v1.3.17] - 2026-12-20
 
 ### 更新说明（简体中文）
