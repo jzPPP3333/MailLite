@@ -222,30 +222,32 @@ type MessageDetail struct {
 
 // MessageInsert 新邮件入库参数
 type MessageInsert struct {
-	AccountID           int64
-	Mailbox             string
-	UID                 uint32
-	MessageID           string
-	Subject             string
-	FromName            string
-	FromAddress         string
-	ToAddress           string
-	CcAddress           string
-	ReplyTo             string
-	InReplyTo           string
-	References          string
-	ReceivedAt          time.Time
-	Snippet             string
-	TextBody            string
-	HTMLBody            string
-	OTPCode             string
-	VerifyURL           string
-	OTPTTLSec           int
-	OTPPlatform         string
-	Direction           string
-	IsRead              bool
-	IsStarred           bool
-	HasAttachments      bool
+	AccountID      int64
+	Mailbox        string
+	UID            uint32
+	MessageID      string
+	Subject        string
+	FromName       string
+	FromAddress    string
+	ToAddress      string
+	CcAddress      string
+	ReplyTo        string
+	InReplyTo      string
+	References     string
+	ReceivedAt     time.Time
+	Snippet        string
+	TextBody       string
+	HTMLBody       string
+	OTPCode        string
+	VerifyURL      string
+	OTPTTLSec      int
+	OTPPlatform    string
+	Direction      string
+	IsRead         bool
+	IsStarred      bool
+	HasAttachments bool
+	// HasAttachmentsKnown 表示远端本次明确给出了 hasAttachments 字段；局部 delta 未携带该字段时不得覆盖既有 has_attachments
+	HasAttachmentsKnown bool
 	RawSize             int64
 	Attachments         []Attachment
 	Transport           string
@@ -569,8 +571,22 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 			if aErr := reconcileGraphAttachmentsTx(tx, existingID, in.Attachments, authoritative); aErr != nil {
 				return 0, false, aErr
 			}
-			if _, hErr := tx.Exec(`UPDATE messages SET has_attachments = ? WHERE id = ?`, boolToInt(in.HasAttachments), existingID); hErr != nil {
-				return 0, false, fmt.Errorf("更新 Graph 邮件附件标记失败: %w", hErr)
+			// Graph ImmutableId 跨文件夹移动（INBOX <-> Junk）后 remote_id 不变：恢复软删状态并同步归属文件夹/已读/星标
+			if _, uErr := tx.Exec(`
+				UPDATE messages
+				SET is_deleted = 0,
+					mailbox = ?,
+					is_read = ?,
+					is_starred = ?
+				WHERE id = ?
+			`, mbox, boolToInt(in.IsRead || direction == "outbound"), boolToInt(in.IsStarred), existingID); uErr != nil {
+				return 0, false, fmt.Errorf("恢复 Graph 邮件归属与状态失败: %w", uErr)
+			}
+			// 仅在远端明确返回 hasAttachments 字段时更新标记，避免局部 delta 缺字段时把 has_attachments 误清为 0
+			if in.HasAttachmentsKnown || in.HasAttachments {
+				if _, hErr := tx.Exec(`UPDATE messages SET has_attachments = ? WHERE id = ?`, boolToInt(in.HasAttachments), existingID); hErr != nil {
+					return 0, false, fmt.Errorf("更新 Graph 邮件附件标记失败: %w", hErr)
+				}
 			}
 			return existingID, false, nil
 		}
@@ -1358,6 +1374,19 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 	}
 
 	kw := strings.TrimSpace(q.Search)
+	// 先解析搜索语句：分词后没有任何有效过滤项（如仅输入空算子）时不得视为"已搜索"而跳过收件箱与屏蔽发件人隔离
+	var searchConds []string
+	var searchArgs []any
+	hasSearch := false
+	if kw != "" {
+		conds, sArgs, parsedQuery, searchErr := buildSearchConditions(kw)
+		if searchErr != nil {
+			return "", nil, parsedQuery, searchErr
+		}
+		parsed = parsedQuery
+		searchConds, searchArgs = conds, sArgs
+		hasSearch = len(conds) > 0
+	}
 	filterNorm := strings.ToLower(strings.TrimSpace(q.Filter))
 	if senderKeyNorm != "" {
 		// 指定联系人钻取视图默认包含与该联系人的全部收发往来，仅按轻量子筛过滤
@@ -1401,18 +1430,13 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 		case "feedback":
 			where = append(where, sqlOfficialFeedbackCondition("m", "a"))
 		default:
-			if kw == "" {
+			if !hasSearch {
 				where = append(where, sqlInboxCondition("m"))
 			}
 		}
 	}
 
-	if kw != "" {
-		searchConds, searchArgs, parsedQuery, searchErr := buildSearchConditions(kw)
-		if searchErr != nil {
-			return "", nil, parsedQuery, searchErr
-		}
-		parsed = parsedQuery
+	if hasSearch {
 		where = append(where, searchConds...)
 		args = append(args, searchArgs...)
 	}
@@ -1789,17 +1813,27 @@ func (s *Store) SoftDeleteMessages(ids []int64) ([]MessageFlagTarget, error) {
 	return s.updateMessageBoolColumn(ids, "is_deleted", true)
 }
 
-// SoftDeleteMessageByRemoteID 利用部分唯一索引 idx_messages_remote_id 按 (account_id, remote_id) 单点定位并软删除邮件
-func (s *Store) SoftDeleteMessageByRemoteID(accountID int64, remoteID string) (bool, error) {
+// SoftDeleteMessageByRemoteID 利用部分唯一索引 idx_messages_remote_id 按 (account_id, remote_id) 单点定位并软删除邮件；
+// mailbox 非空时限定归属文件夹，避免 Graph 跨箱移动后旧文件夹的 @removed 误删已落入新文件夹的同 remote_id 邮件。
+func (s *Store) SoftDeleteMessageByRemoteID(accountID int64, mailbox, remoteID string) (bool, error) {
 	rid := strings.TrimSpace(remoteID)
+	mb := strings.TrimSpace(mailbox)
 	if accountID <= 0 || rid == "" {
 		return false, nil
 	}
 	var msgID int64
-	err := s.readDB.QueryRow(
-		`SELECT id FROM messages WHERE account_id = ? AND remote_id = ? AND is_deleted = 0 LIMIT 1`,
-		accountID, rid,
-	).Scan(&msgID)
+	var err error
+	if mb == "" {
+		err = s.readDB.QueryRow(
+			`SELECT id FROM messages WHERE account_id = ? AND remote_id = ? AND is_deleted = 0 LIMIT 1`,
+			accountID, rid,
+		).Scan(&msgID)
+	} else {
+		err = s.readDB.QueryRow(
+			`SELECT id FROM messages WHERE account_id = ? AND remote_id = ? AND is_deleted = 0 AND LOWER(TRIM(COALESCE(mailbox, 'INBOX'))) = LOWER(?) LIMIT 1`,
+			accountID, rid, mb,
+		).Scan(&msgID)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

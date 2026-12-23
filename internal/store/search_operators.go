@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/google/shlex"
 )
 
 // ErrInvalidSearchQuery 标识用户搜索算子中的无效参数（如语法错误或超长的正则表达式）。
@@ -39,7 +37,47 @@ type searchClause struct {
 
 type searchTermBuilder func(term string) (string, []any)
 
-// ParseSearchQuery 按 shell 引号规则解析搜索串，未闭合引号时优雅降级为空白分词。
+// splitSearchTokens 按引号感知规则切分搜索词：双引号/单引号包裹的短语保留内部空格，
+// 但不把反斜杠当转义符、也不把 # 当注释起始（这两点是 google/shlex 的默认行为，
+// 会静默吞掉 re:\d{6} 里的反斜杠并让 #1234 整句分词为空）。
+func splitSearchTokens(raw string) ([]string, error) {
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	var quote rune
+	flush := func() {
+		if inToken {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+			inToken = false
+		}
+	}
+	for _, r := range raw {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote = r
+			inToken = true
+		case r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '\u3000':
+			flush()
+		default:
+			cur.WriteRune(r)
+			inToken = true
+		}
+	}
+	if quote != 0 {
+		return nil, errors.New("unclosed quote")
+	}
+	flush()
+	return tokens, nil
+}
+
+// ParseSearchQuery 按引号感知规则解析搜索串，未闭合引号时优雅降级为空白分词。
 func ParseSearchQuery(raw string) (ParsedSearchQuery, error) {
 	parsed, _, err := parseSearchQuery(raw, nil)
 	return parsed, err
@@ -61,7 +99,7 @@ func parseSearchQuery(raw string, termBuilder searchTermBuilder) (ParsedSearchQu
 		return parsed, nil, fmt.Errorf("%w: 搜索语句长度超出 %d 字节上限", ErrInvalidSearchQuery, maxSearchQueryRawBytes)
 	}
 
-	tokens, err := shlex.Split(trimmed)
+	tokens, err := splitSearchTokens(trimmed)
 	if err != nil {
 		// 用户仍在输入未闭合引号时，不让搜索接口直接报错，回退至普通空白分词。
 		tokens = strings.Fields(trimmed)

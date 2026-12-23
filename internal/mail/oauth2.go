@@ -112,7 +112,21 @@ func OutlookOAuthScopesForTransport(includeSMTP bool, preferredTransport string)
 }
 
 func isMicrosoftGraphScoped(scope string) bool {
-	return strings.Contains(strings.ToLower(strings.TrimSpace(scope)), "graph.microsoft.com")
+	lower := strings.ToLower(strings.TrimSpace(scope))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "graph.microsoft.com") {
+		return true
+	}
+	// Entra ID v2.0 的 scope 字段可能只返回 Graph 权限短名称（如 "Mail.ReadWrite openid"），需与完整 URI 同等识别
+	for _, tok := range strings.Fields(lower) {
+		switch tok {
+		case "mail.read", "mail.readwrite", "mail.send", "mail.readbasic", "mail.readwrite.shared", "mail.send.shared":
+			return true
+		}
+	}
+	return false
 }
 
 // ensureGraphTokenFromAccessToken 兼容仅保存标准访问令牌字段的 Graph 授权票据。
@@ -266,6 +280,8 @@ func newOAuthHTTPClient(proxyMode, customProxy, globalProxy string, timeout time
 				Proxy:                 nil,
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 15 * time.Second,
+				DisableKeepAlives:     true,
+				IdleConnTimeout:       10 * time.Second,
 			},
 		}, "", nil
 	}
@@ -837,21 +853,42 @@ func refreshMicrosoftGraphCredentialsWithClient(
 	}
 
 	includeSend := !config.IsLite
-	scopes := DefaultMicrosoftGraphScopes(includeSend)
-	scopeStr := strings.Join(scopes, " ")
-	conf := &oauth2.Config{
-		ClientID:     cid,
-		ClientSecret: strings.TrimSpace(cred.ClientSecret),
-		Endpoint:     buildOutlookEndpoint(normTenant),
-		Scopes:       scopes,
+	existingScope := strings.TrimSpace(cred.GraphScope)
+	if existingScope == "" {
+		existingScope = strings.TrimSpace(cred.Scope)
 	}
-	ctx2 := oauth2ContextWithHTTPClient(ctx, httpCli, scopeStr)
-	baseSource := conf.TokenSource(ctx2, &oauth2.Token{
-		RefreshToken: strings.TrimSpace(cred.RefreshToken),
-	})
-	tk, rErr := oauth2.ReuseTokenSourceWithExpiry(nil, baseSource, oauthTokenRefreshLeadTime).Token()
-	if rErr != nil {
-		return nil, wrapOAuth2Error(rErr)
+	// 刷新时优先沿用账号既有授权范围；仅收信授权（无 Mail.Send）或未带 scope 时按候选降级重试，避免 AADSTS65001 直接断联
+	candidates := buildMicrosoftGraphRefreshScopeCandidates(existingScope)
+	var tk *oauth2.Token
+	var lastErr error
+	usedScope := ""
+	for idx, scopeCand := range candidates {
+		conf := &oauth2.Config{
+			ClientID:     cid,
+			ClientSecret: strings.TrimSpace(cred.ClientSecret),
+			Endpoint:     buildOutlookEndpoint(normTenant),
+			Scopes:       strings.Fields(scopeCand),
+		}
+		ctx2 := oauth2ContextWithHTTPClient(ctx, httpCli, scopeCand)
+		refreshed, rErr := conf.TokenSource(ctx2, &oauth2.Token{
+			RefreshToken: strings.TrimSpace(cred.RefreshToken),
+		}).Token()
+		if rErr == nil {
+			tk = refreshed
+			usedScope = scopeCand
+			break
+		}
+		lastErr = wrapOAuth2Error(rErr)
+		if idx+1 < len(candidates) && isOutlookScopeFallbackableError(lastErr) {
+			continue
+		}
+		return nil, lastErr
+	}
+	if tk == nil {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, errors.New("Microsoft Graph OAuth2 刷新未返回有效结果")
 	}
 	if tk == nil || strings.TrimSpace(tk.AccessToken) == "" {
 		return nil, errors.New("Microsoft Graph OAuth2 刷新未返回有效 access_token")
@@ -865,8 +902,10 @@ func refreshMicrosoftGraphCredentialsWithClient(
 	next.GraphAccessToken = strings.TrimSpace(tk.AccessToken)
 	if sc := oauth2TokenExtraString(tk, "scope"); sc != "" {
 		next.GraphScope = sc
+	} else if usedScope != "" {
+		next.GraphScope = usedScope
 	} else {
-		next.GraphScope = scopeStr
+		next.GraphScope = strings.Join(DefaultMicrosoftGraphScopes(includeSend), " ")
 	}
 	next.GraphExpiresAt = oauth2TokenExpiresAt(tk)
 	if nextRT := strings.TrimSpace(tk.RefreshToken); nextRT != "" {
@@ -877,6 +916,28 @@ func refreshMicrosoftGraphCredentialsWithClient(
 	}
 	next.UpdatedAt = now
 	return &next, nil
+}
+
+// buildMicrosoftGraphRefreshScopeCandidates 生成 Graph 令牌刷新作用域候选：既有授权范围 → 含 Mail.Send → 仅 Mail.ReadWrite → 不传 scope。
+func buildMicrosoftGraphRefreshScopeCandidates(existingScope string) []string {
+	var candidates []string
+	seen := make(map[string]bool)
+	add := func(s string) {
+		norm := strings.Join(strings.Fields(s), " ")
+		if !seen[norm] {
+			seen[norm] = true
+			candidates = append(candidates, norm)
+		}
+	}
+	if trimmed := strings.Join(strings.Fields(strings.TrimSpace(existingScope)), " "); trimmed != "" && isMicrosoftGraphScoped(trimmed) {
+		add(trimmed)
+	}
+	if !config.IsLite {
+		add(strings.Join(DefaultMicrosoftGraphScopes(true), " "))
+	}
+	add(strings.Join(DefaultMicrosoftGraphScopes(false), " "))
+	add("")
+	return candidates
 }
 
 func buildRefreshScopeCandidates(existingScope string) []string {

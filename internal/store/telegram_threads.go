@@ -344,10 +344,10 @@ func normalizeSenderPeerFields(t *SenderThread, peerName, peerAddr, latestFromNa
 	return peerAddr
 }
 
-func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch string) error {
+func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch string) (bool, error) {
 	kw := strings.TrimSpace(rawSearch)
 	if kw == "" {
-		return nil
+		return false, nil
 	}
 	aliasSub := fmt.Sprintf("(%s) IN (SELECT sender_key FROM sender_prefs WHERE custom_name != '' AND LOWER(custom_name) LIKE ?)", SenderKeyExpr)
 	termBuilder := func(term string) (string, []any) {
@@ -363,11 +363,14 @@ func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch s
 	}
 	conds, condArgs, err := buildSearchConditionsWithTermBuilder(kw, termBuilder)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if len(conds) == 0 {
+		return false, nil
 	}
 	*where = append(*where, conds...)
 	*args = append(*args, condArgs...)
-	return nil
+	return true, nil
 }
 
 func sortUniqueAccountIDs(ids []int64) []int64 {
@@ -496,7 +499,14 @@ func (s *Store) scanSenderThreads(
 	filterNorm := strings.ToLower(strings.TrimSpace(q.Filter))
 	isSpamFilter := filterNorm == "spam"
 	filterSQL := ""
-	hasSearch := strings.TrimSpace(q.Search) != ""
+	hasSearch := false
+	if !collectSidebar {
+		applied, sErr := appendSenderThreadSearchCondition(&where, &args, q.Search)
+		if sErr != nil {
+			return nil, sErr
+		}
+		hasSearch = applied
+	}
 	if isSpamFilter && !collectSidebar {
 		// 垃圾箱视图只聚合垃圾箱内邮件，计数与消息流口径保持一致
 		where = append(where, sqlSpamCondition("m"))
@@ -504,9 +514,6 @@ func (s *Store) scanSenderThreads(
 		where = append(where, sqlTGDefaultVisibleCondition("m"))
 	}
 	if !collectSidebar {
-		if err := appendSenderThreadSearchCondition(&where, &args, q.Search); err != nil {
-			return nil, err
-		}
 		var filterConds []string
 		switch filterNorm {
 		case "unread":
@@ -852,12 +859,16 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 	isSpam := filterNorm == "spam"
 	where := []string{"m.is_deleted = 0"}
 	var args []any
+	searchApplied, err := appendSearchCondition(&where, &args, search)
+	if err != nil {
+		return nil, err
+	}
 	if isSpam {
 		where = append(where, sqlSpamCondition("m"))
-	} else if strings.TrimSpace(search) == "" {
+	} else if !searchApplied {
 		where = append(where, sqlTGDefaultVisibleCondition("m"))
 	}
-	if err := appendSearchCondition(&where, &args, search); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	whereSQL := strings.Join(where, " AND ")

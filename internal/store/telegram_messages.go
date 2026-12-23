@@ -9,18 +9,23 @@ import (
 	"unicode/utf8"
 )
 
-func appendSearchCondition(where *[]string, args *[]any, rawSearch string) error {
+// appendSearchCondition 追加搜索条件并返回是否真正命中了有效过滤项；
+// 分词后为空（如仅输入空算子）时调用方仍需维持默认可见范围隔离。
+func appendSearchCondition(where *[]string, args *[]any, rawSearch string) (bool, error) {
 	kw := strings.TrimSpace(rawSearch)
 	if kw == "" {
-		return nil
+		return false, nil
 	}
 	conds, condArgs, _, err := buildSearchConditions(kw)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if len(conds) == 0 {
+		return false, nil
 	}
 	*where = append(*where, conds...)
 	*args = append(*args, condArgs...)
-	return nil
+	return true, nil
 }
 
 // ListChatMessages 查询单个会话/频道内的聊天气泡消息流及联系人透视数据（含收发双向、历史 OTP 与往来非内联附件）
@@ -66,13 +71,13 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	case "spam":
 		where = append(where, sqlSpamCondition("m"))
 	}
-	if err := appendSearchCondition(&where, &args, q.Search); err != nil {
+	hasSearch, err := appendSearchCondition(&where, &args, q.Search)
+	if err != nil {
 		return nil, 0, err
 	}
 
 	baseWhereSQL := strings.Join(where, " AND ")
 	whereSQL := baseWhereSQL
-	hasSearch := strings.TrimSpace(q.Search) != ""
 	if !hasSearch && filterNorm != "spam" {
 		whereSQL = baseWhereSQL + " AND " + sqlTGDefaultVisibleCondition("m")
 	}

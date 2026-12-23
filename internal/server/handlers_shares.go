@@ -262,6 +262,14 @@ func (s *Server) handleShareFeed(w http.ResponseWriter, r *http.Request) {
 					if !isNewMessageEvent(raw) {
 						continue
 					}
+					// 长轮询阻塞期间分享链接可能已被吊销或过期：收到唤醒后必须重新校验令牌有效，禁止继续吐出新邮件
+					if _, vErr := s.store.LookupActiveShareByToken(token); vErr != nil {
+						unsubscribe()
+						timer.Stop()
+						s.sharePollSem.Release(1)
+						writeError(w, http.StatusUnauthorized, "分享链接已失效或已过期")
+						return
+					}
 					refreshed, qErr := s.store.ListMessagesForShare(share, afterID, limit)
 					if qErr != nil {
 						unsubscribe()

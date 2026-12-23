@@ -65,7 +65,9 @@ func ExtractTrustedDKIMStatus(authResultsHeaders []string, rawMessage []byte, al
 			case *authres.DKIMResult:
 				switch typed.Value {
 				case authres.ResultPass:
-					if dkimIdentifierAligned(typed.Identifier, allowedETLD1) {
+					// 部分邮局（Exchange/Outlook/Yahoo/OpenDKIM）只回传 header.d= 而不带 header.i=，
+					// 需同时识别两者；两者都存在时要求全部对齐，避免用对齐的 i= 掩盖不对齐的 d=
+					if dkimAuthresDomainsAligned(typed.Domain, typed.Identifier, allowedETLD1) {
 						sawAlignedPass = true
 					} else {
 						sawFail = true
@@ -111,6 +113,10 @@ func VerifyRawMessageDKIM(rawMessage []byte, alignmentCandidates ...string) stri
 		}
 		if v.Err != nil {
 			sawFail = true
+			continue
+		}
+		// h= 未覆盖 List-Unsubscribe 的签名不能为退订头背书：否则中继可在原签名邮件上注入退订头绕过门控
+		if !dkimHeaderKeysCoverUnsubscribe(v.HeaderKeys) {
 			continue
 		}
 		if dkimIdentifierAligned(v.Domain, allowedETLD1) {
@@ -189,6 +195,35 @@ func collectAlignmentETLD1Set(candidates ...string) map[string]struct{} {
 		}
 	}
 	return set
+}
+
+// dkimAuthresDomainsAligned 校验 Authentication-Results 中 dkim=pass 的 header.d 与 header.i 是否均与可信发件主域对齐。
+func dkimAuthresDomainsAligned(domain, identifier string, allowedETLD1 map[string]struct{}) bool {
+	if len(allowedETLD1) == 0 {
+		return true
+	}
+	d := strings.TrimSpace(domain)
+	i := strings.TrimSpace(identifier)
+	if d == "" && i == "" {
+		return false
+	}
+	if d != "" && !dkimIdentifierAligned(d, allowedETLD1) {
+		return false
+	}
+	if i != "" && !dkimIdentifierAligned(i, allowedETLD1) {
+		return false
+	}
+	return true
+}
+
+// dkimHeaderKeysCoverUnsubscribe 校验 DKIM 签名的 h= 列表是否覆盖 List-Unsubscribe。
+func dkimHeaderKeysCoverUnsubscribe(keys []string) bool {
+	for _, k := range keys {
+		if strings.EqualFold(strings.TrimSpace(k), "list-unsubscribe") {
+			return true
+		}
+	}
+	return false
 }
 
 func dkimIdentifierAligned(identifier string, allowedETLD1 map[string]struct{}) bool {
@@ -404,6 +439,7 @@ func ExecuteOneClickUnsubscribe(ctx context.Context, targetURL string, proxyURL 
 		Transport: rt,
 		Timeout:   12 * time.Second,
 	}
+	defer client.CloseIdleConnections()
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) > 3 {
 			return errors.New("一键退订重定向次数超过上限 (3)")

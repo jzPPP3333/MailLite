@@ -169,7 +169,7 @@ func (s *Server) handleClaimPairing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRevokeSessions(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth && !s.isForwardAuthAuthenticated(r) {
 		writeError(w, http.StatusForbidden, "仅允许在管理端吊销外部设备会话")
 		return
 	}

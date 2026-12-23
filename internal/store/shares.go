@@ -660,7 +660,9 @@ func ExtractPlainTextFromHTML(raw string) string {
 	return strings.TrimSpace(strings.Join(cleaned, "\n"))
 }
 
-// ListMessagesForShare 按分享三重水位与收件人严格子集约束查询只读邮件视图
+// ListMessagesForShare 按分享三重水位与收件人严格子集约束查询只读邮件视图。
+// 收件人严格子集校验依赖 Go 层地址解析，因此按 id 游标分批向前扫描，直到凑满 limit 封合格邮件或扫描完水位内全部记录，
+// 避免 SQL 先 LIMIT 截断后被同账号其他别名邮件占满名额导致目标别名的新邮件永久饿死。
 func (s *Store) ListMessagesForShare(share *AccountShare, afterID int64, limit int) ([]SharedMessageView, error) {
 	if share == nil {
 		return []SharedMessageView{}, nil
@@ -682,95 +684,124 @@ func (s *Store) ListMessagesForShare(share *AccountShare, afterID int64, limit i
 		return []SharedMessageView{}, nil
 	}
 
-	rows, err := s.readDB.Query(`
-		SELECT
-			m.id, m.subject, m.from_name, m.from_address, m.to_address, m.cc_address,
-			COALESCE(m.delivered_to, ''), m.received_at, m.created_at,
-			COALESCE(m.otp_code, ''), COALESCE(m.verify_url, ''),
-			COALESCE(m.snippet, ''), COALESCE(m.text_body, ''), COALESCE(m.html_body, '')
-		FROM messages m
-		WHERE m.account_id = ?
-		  AND m.is_deleted = 0
-		  AND COALESCE(m.direction, 'inbound') != 'outbound'
-		  AND UPPER(TRIM(COALESCE(m.mailbox, 'INBOX'))) IN ('', 'INBOX')
-		  AND m.id > ?
-		  AND substr(REPLACE(m.created_at, 'T', ' '), 1, 19) >= ?
-		  AND substr(REPLACE(m.received_at, 'T', ' '), 1, 19) >= ?
-		ORDER BY m.id ASC
-		LIMIT ?
-	`,
-		share.AccountID,
-		watermark,
-		formatShareSQLPrefixTime(createdCutoff),
-		formatShareSQLPrefixTime(receivedCutoff),
-		limit,
+	const (
+		shareScanBatchRows = 200
+		shareMaxScanRows   = 20000
 	)
-	if err != nil {
-		return nil, fmt.Errorf("查询分享邮件失败: %w", err)
-	}
-	defer rows.Close()
-
-	out := make([]SharedMessageView, 0)
-	for rows.Next() {
-		var (
-			id                                                       int64
-			subject, fromName, fromAddr, toAddr, ccAddr, deliveredTo string
-			receivedRaw, createdRaw                                  any
-			otpCode, verifyURL, snippet, textBody, htmlBody          string
+	out := make([]SharedMessageView, 0, limit)
+	scanned := 0
+	cursor := watermark
+	for len(out) < limit && scanned < shareMaxScanRows {
+		batchLimit := shareScanBatchRows
+		if rem := shareMaxScanRows - scanned; rem < batchLimit {
+			batchLimit = rem
+		}
+		rows, err := s.readDB.Query(`
+			SELECT
+				m.id, m.subject, m.from_name, m.from_address, m.to_address, m.cc_address,
+				COALESCE(m.delivered_to, ''), m.received_at, m.created_at,
+				COALESCE(m.otp_code, ''), COALESCE(m.verify_url, ''),
+				COALESCE(m.snippet, ''), COALESCE(m.text_body, ''), COALESCE(m.html_body, '')
+			FROM messages m
+			WHERE m.account_id = ?
+			  AND m.is_deleted = 0
+			  AND COALESCE(m.direction, 'inbound') != 'outbound'
+			  AND UPPER(TRIM(COALESCE(m.mailbox, 'INBOX'))) IN ('', 'INBOX')
+			  AND m.id > ?
+			  AND substr(REPLACE(m.created_at, 'T', ' '), 1, 19) >= ?
+			  AND substr(REPLACE(m.received_at, 'T', ' '), 1, 19) >= ?
+			ORDER BY m.id ASC
+			LIMIT ?
+		`,
+			share.AccountID,
+			cursor,
+			formatShareSQLPrefixTime(createdCutoff),
+			formatShareSQLPrefixTime(receivedCutoff),
+			batchLimit,
 		)
-		if scanErr := rows.Scan(
-			&id, &subject, &fromName, &fromAddr, &toAddr, &ccAddr,
-			&deliveredTo, &receivedRaw, &createdRaw,
-			&otpCode, &verifyURL, &snippet, &textBody, &htmlBody,
-		); scanErr != nil {
-			return nil, scanErr
+		if err != nil {
+			return nil, fmt.Errorf("查询分享邮件失败: %w", err)
 		}
-		// 水位 2：入库时间 Go 层精确解析双重校验
-		msgCreatedAt, okCreated := parseShareTimeValue(createdRaw)
-		if !okCreated || msgCreatedAt.Before(createdCutoff) {
-			continue
-		}
-		// 水位 3：原始邮件接收时间 Go 层精确解析双重校验（彻底拦截后台历史回填穿透）
-		msgReceivedAt, okReceived := parseShareTimeValue(receivedRaw)
-		if !okReceived || msgReceivedAt.Before(receivedCutoff) {
-			continue
-		}
-		// 全量收件人严格子集校验（封堵抄送/合发跨别名泄密与空收件人回退）
-		if !MatchesShareRecipientSubset(deliveredTo, toAddr, ccAddr, allowedSet) {
-			continue
-		}
+		batchRows := 0
+		var lastID int64
+		for rows.Next() {
+			var (
+				id                                                       int64
+				subject, fromName, fromAddr, toAddr, ccAddr, deliveredTo string
+				receivedRaw, createdRaw                                  any
+				otpCode, verifyURL, snippet, textBody, htmlBody          string
+			)
+			if scanErr := rows.Scan(
+				&id, &subject, &fromName, &fromAddr, &toAddr, &ccAddr,
+				&deliveredTo, &receivedRaw, &createdRaw,
+				&otpCode, &verifyURL, &snippet, &textBody, &htmlBody,
+			); scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			batchRows++
+			lastID = id
+			// OTPOnly 分享只允许露出真正包含验证码或验证链接的邮件，普通邮件的发件人与主题也必须拦截
+			if share.OTPOnly && strings.TrimSpace(otpCode) == "" && strings.TrimSpace(verifyURL) == "" {
+				continue
+			}
+			// 水位 2：入库时间 Go 层精确解析双重校验
+			msgCreatedAt, okCreated := parseShareTimeValue(createdRaw)
+			if !okCreated || msgCreatedAt.Before(createdCutoff) {
+				continue
+			}
+			// 水位 3：原始邮件接收时间 Go 层精确解析双重校验（彻底拦截后台历史回填穿透）
+			msgReceivedAt, okReceived := parseShareTimeValue(receivedRaw)
+			if !okReceived || msgReceivedAt.Before(receivedCutoff) {
+				continue
+			}
+			// 全量收件人严格子集校验（封堵抄送/合发跨别名泄密与空收件人回退）
+			if !MatchesShareRecipientSubset(deliveredTo, toAddr, ccAddr, allowedSet) {
+				continue
+			}
 
-		view := SharedMessageView{
-			ID:          id,
-			Subject:     subject,
-			FromName:    fromName,
-			FromAddress: fromAddr,
-			ToAddress:   toAddr,
-			DeliveredTo: deliveredTo,
-			ReceivedAt:  msgReceivedAt,
-			OTPCode:     otpCode,
-			VerifyURL:   sanitizeShareVerifyURL(verifyURL),
-		}
-		if !share.OTPOnly {
-			plain := textBody
-			if strings.TrimSpace(plain) == "" && strings.TrimSpace(htmlBody) != "" {
-				plain = ExtractPlainTextFromHTML(htmlBody)
+			view := SharedMessageView{
+				ID:          id,
+				Subject:     subject,
+				FromName:    fromName,
+				FromAddress: fromAddr,
+				ToAddress:   toAddr,
+				DeliveredTo: deliveredTo,
+				ReceivedAt:  msgReceivedAt,
+				OTPCode:     otpCode,
+				VerifyURL:   sanitizeShareVerifyURL(verifyURL),
 			}
-			view.TextBody = plain
-			view.Snippet = snippet
-			if strings.TrimSpace(view.Snippet) == "" && strings.TrimSpace(plain) != "" {
-				short := strings.Join(strings.Fields(plain), " ")
-				runes := []rune(short)
-				if len(runes) > 160 {
-					short = string(runes[:160]) + "…"
+			if !share.OTPOnly {
+				plain := textBody
+				if strings.TrimSpace(plain) == "" && strings.TrimSpace(htmlBody) != "" {
+					plain = ExtractPlainTextFromHTML(htmlBody)
 				}
-				view.Snippet = short
+				view.TextBody = plain
+				view.Snippet = snippet
+				if strings.TrimSpace(view.Snippet) == "" && strings.TrimSpace(plain) != "" {
+					short := strings.Join(strings.Fields(plain), " ")
+					runes := []rune(short)
+					if len(runes) > 160 {
+						short = string(runes[:160]) + "…"
+					}
+					view.Snippet = short
+				}
+			}
+			out = append(out, view)
+			if len(out) >= limit {
+				break
 			}
 		}
-		out = append(out, view)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+		scanned += batchRows
+		if batchRows < batchLimit || lastID <= cursor {
+			break
+		}
+		cursor = lastID
 	}
 	return out, nil
 }

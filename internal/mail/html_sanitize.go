@@ -153,11 +153,19 @@ func sanitizeEmailHTMLFragment(rawHTML string, messageID int64, mode RemoteImage
 					c = next
 					continue
 				case "form":
-					// 移除表单壳标签但保留内部排版内容
+					// 移除表单壳标签但保留内部排版内容：先摘除再挪到 <form> 原位置，避免对已附着节点调用 InsertBefore 直接 panic，
+					// 且游标回到被提升的首个子节点继续净化，防止 <form> 内的 <script> 与外链追踪图绕过净化
+					firstMoved := c.FirstChild
 					for c.FirstChild != nil {
-						n.InsertBefore(c.FirstChild, c)
+						child := c.FirstChild
+						c.RemoveChild(child)
+						n.InsertBefore(child, c)
 					}
 					n.RemoveChild(c)
+					if firstMoved != nil {
+						c = firstMoved
+						continue
+					}
 					c = next
 					continue
 				case "style":
@@ -339,6 +347,11 @@ func sanitizeElementAttrs(n *nethtml.Node, tag string, messageID int64, mode Rem
 					n.Attr[idx].Val = cleaned
 				}
 			}
+		}
+		// 仅含 srcset 无 src、或 srcset 排在 src 之前时，1x1 追踪像素同样要清掉 srcset，避免浏览器直接请求追踪 URL
+		if tag == "img" && mode == RemoteImageSmart && isLikelyTrackingPixelNode(n) && attrIndex(n, "srcset") >= 0 {
+			clearSrcsetAttr(n)
+			stats.TrackersBlocked++
 		}
 	}
 	if tag == "video" {

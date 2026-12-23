@@ -367,11 +367,13 @@ func (s *Server) Handler() http.Handler {
 					return
 				}
 				pin := strings.TrimSpace(cfg.AccessPIN)
-				if pin == "" {
+				hasCookie := s.hasValidAuthCookie(r, cfg)
+				// 纯 SSO 无 PIN 模式下允许通过手机配对票据认领后签发的有效会话 Cookie 正常访问，不再一律 503
+				if pin == "" && !hasCookie {
 					writeError(w, http.StatusServiceUnavailable, "云端模式尚未初始化访问口令，拒绝访问")
 					return
 				}
-				if !s.hasValidAuthCookie(r, cfg) {
+				if !hasCookie {
 					if strings.HasPrefix(r.URL.Path, "/api/") {
 						writeError(w, http.StatusUnauthorized, "未登录或口令已失效")
 						return

@@ -298,6 +298,7 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "构造上游图片请求失败")

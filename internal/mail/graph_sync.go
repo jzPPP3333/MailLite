@@ -484,6 +484,11 @@ func graphResponseError(status int, body []byte) string {
 	return fmt.Sprintf("HTTP %d: %s", status, snippet)
 }
 
+// isGraphRetryableStatus 判断可重试的限流/临时服务端错误（429 / 5xx）
+func isGraphRetryableStatus(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500
+}
+
 // ---- Graph Delta DTO ----
 
 type graphRecipientAddress struct {
@@ -525,7 +530,7 @@ type graphDeltaMessage struct {
 	ReceivedDateTime       string                `json:"receivedDateTime"`
 	IsRead                 bool                  `json:"isRead"`
 	Flag                   *graphFollowupFlag    `json:"flag"`
-	HasAttachments         bool                  `json:"hasAttachments"`
+	HasAttachments         *bool                 `json:"hasAttachments"`
 	BodyPreview            string                `json:"bodyPreview"`
 	Body                   *graphItemBody        `json:"body"`
 	InternetMessageHeaders []graphInternetHeader `json:"internetMessageHeaders"`
@@ -582,11 +587,29 @@ func sanitizeGraphContentType(raw string) string {
 	return mediaType
 }
 
+// isGraphDeltaResyncRequired 仅用于非 2xx（410/4xx）错误响应：解析 OData error.code/error.message 判断是否需要重置 delta 游标。
+// 严禁对 2xx 正常响应做正文子串匹配，否则主题/正文含相关词的普通邮件会触发无限重拉死循环。
 func isGraphDeltaResyncRequired(body []byte) bool {
-	lower := strings.ToLower(string(body))
-	return strings.Contains(lower, "syncstatenotfound") ||
-		strings.Contains(lower, "resyncrequired") ||
-		strings.Contains(lower, "sync state") && strings.Contains(lower, "not found")
+	var payload struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &payload); err == nil {
+		if payload.Error == nil {
+			// 合法 JSON 但不是 OData error 结构（例如普通 delta 页面），一律不判定为重同步
+			return false
+		}
+		code := strings.ToLower(strings.TrimSpace(payload.Error.Code))
+		if strings.Contains(code, "syncstatenotfound") || strings.Contains(code, "resyncrequired") || strings.Contains(code, "syncstateinvalid") {
+			return true
+		}
+		msg := strings.ToLower(strings.TrimSpace(payload.Error.Message))
+		return strings.Contains(msg, "sync state") && (strings.Contains(msg, "not found") || strings.Contains(msg, "expired") || strings.Contains(msg, "invalid"))
+	}
+	lower := strings.ToLower(strings.Join(strings.Fields(string(body)), " "))
+	return strings.Contains(lower, "syncstatenotfound") || strings.Contains(lower, "resyncrequired")
 }
 
 func graphExtractDeltaToken(deltaLink string) string {
@@ -594,10 +617,14 @@ func graphExtractDeltaToken(deltaLink string) string {
 	if err != nil || u == nil {
 		return ""
 	}
-	q := u.Query()
-	for _, key := range []string{"$deltatoken", "deltatoken"} {
-		if v := strings.TrimSpace(q.Get(key)); v != "" {
-			return v
+	for key, values := range u.Query() {
+		if !strings.EqualFold(strings.TrimSpace(key), "$deltatoken") && !strings.EqualFold(strings.TrimSpace(key), "deltatoken") {
+			continue
+		}
+		for _, v := range values {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
 		}
 	}
 	return ""
@@ -718,8 +745,7 @@ func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account,
 			if err != nil {
 				return err
 			}
-			if resp.StatusCode == http.StatusGone || (resp.StatusCode >= 200 && resp.StatusCode < 300 && isGraphDeltaResyncRequired(body)) ||
-				(resp.StatusCode >= 400 && isGraphDeltaResyncRequired(body)) {
+			if resp.StatusCode == http.StatusGone || (resp.StatusCode >= 400 && isGraphDeltaResyncRequired(body)) {
 				if resynced {
 					return fmt.Errorf("Graph delta 同步状态重置后仍被拒绝 (%s): %s", spec.Mailbox, graphResponseError(resp.StatusCode, body))
 				}
@@ -800,7 +826,7 @@ func (w *AccountWorker) applyGraphDeltaPage(
 			continue
 		}
 		if item.Removed != nil {
-			if err := w.softDeleteLocalMessageByRemoteID(acc.ID, item.ID); err != nil {
+			if err := w.softDeleteLocalMessageByRemoteID(acc.ID, spec.Mailbox, item.ID); err != nil {
 				return err
 			}
 			continue
@@ -814,7 +840,7 @@ func (w *AccountWorker) applyGraphDeltaPage(
 	var needAttachmentMsgs []string
 	seen := make(map[string]bool, len(live))
 	for _, item := range live {
-		if item.HasAttachments && !seen[item.ID] {
+		if item.HasAttachments != nil && *item.HasAttachments && !seen[item.ID] {
 			seen[item.ID] = true
 			needAttachmentMsgs = append(needAttachmentMsgs, item.ID)
 		}
@@ -921,7 +947,7 @@ func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFo
 			break
 		}
 	}
-	dkimStatus := ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil, fromAddress, listUnsub)
+	dkimStatus := ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil, fromAddress)
 
 	otpCode, verifyURL := "", ""
 	if direction == "inbound" {
@@ -948,7 +974,8 @@ func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFo
 		ReceivedAt:          receivedAt,
 		IsRead:              isRead,
 		IsStarred:           isStarred,
-		HasAttachments:      msg.HasAttachments,
+		HasAttachments:      msg.HasAttachments != nil && *msg.HasAttachments,
+		HasAttachmentsKnown: msg.HasAttachments != nil,
 		Snippet:             snippet,
 		TextBody:            textBody,
 		HTMLBody:            htmlBody,
@@ -1016,6 +1043,10 @@ func (w *AccountWorker) fetchGraphAttachmentsBatch(ctx context.Context, gc *grap
 			if len(bodyText) > 300 {
 				bodyText = bodyText[:300]
 			}
+			if isGraphRetryableStatus(r.Status) {
+				// $batch 外层 HTTP 200 时 retryablehttp 不会重试子请求；必须向上报错中止本页提交，避免 delta 游标推进后附件列表永久缺失
+				return nil, fmt.Errorf("Graph $batch 附件元数据子请求暂时失败 message=%s status=%d", msgIDs[idx], r.Status)
+			}
 			log.Printf("[graph] 附件元数据批量请求失败 message=%s status=%d body=%s", msgIDs[idx], r.Status, bodyText)
 			continue
 		}
@@ -1040,13 +1071,15 @@ func (w *AccountWorker) fetchGraphAttachmentsBatch(ctx context.Context, gc *grap
 			detailURL := gc.apiURL("/me/messages/" + url.PathEscape(msgIDs[idx]) + "/attachments/" + url.PathEscape(meta.ID))
 			resp, detailBody, dErr := gc.doJSON(ctx, http.MethodGet, detailURL, nil, nil)
 			if dErr != nil {
-				log.Printf("[graph] 内联附件详情补取失败 message=%s attachment=%s err=%v", msgIDs[idx], meta.ID, dErr)
-				continue
+				return nil, fmt.Errorf("Graph 内联附件详情补取失败 message=%s attachment=%s: %w", msgIDs[idx], meta.ID, dErr)
 			}
 			if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
 				status := 0
 				if resp != nil {
 					status = resp.StatusCode
+				}
+				if isGraphRetryableStatus(status) {
+					return nil, fmt.Errorf("Graph 内联附件详情子请求暂时失败 message=%s attachment=%s status=%d", msgIDs[idx], meta.ID, status)
 				}
 				log.Printf("[graph] 内联附件详情补取失败 message=%s attachment=%s status=%d", msgIDs[idx], meta.ID, status)
 				continue
@@ -1167,11 +1200,11 @@ func (w *AccountWorker) downloadGraphInlineAttachment(ctx context.Context, gc *g
 	return localPath, err
 }
 
-func (w *AccountWorker) softDeleteLocalMessageByRemoteID(accountID int64, remoteID string) error {
+func (w *AccountWorker) softDeleteLocalMessageByRemoteID(accountID int64, mailbox, remoteID string) error {
 	if accountID <= 0 || strings.TrimSpace(remoteID) == "" {
 		return nil
 	}
-	_, err := w.store.SoftDeleteMessageByRemoteID(accountID, remoteID)
+	_, err := w.store.SoftDeleteMessageByRemoteID(accountID, mailbox, remoteID)
 	return err
 }
 
