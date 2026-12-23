@@ -1419,7 +1419,9 @@ export interface MailDOMPurifyConfigLike {
 
 export function buildMailDOMPurifyConfig(): MailDOMPurifyConfigLike {
   return {
-    WHOLE_DOCUMENT: false,
+    // 必须整文档净化：WHOLE_DOCUMENT:false 时 dompurify 只序列化 body.innerHTML，
+    // 商业邮件位于 <head><style> 的主样式表与 <html>/<body> 根属性会被整段丢弃
+    WHOLE_DOCUMENT: true,
     ADD_TAGS: ['style', 'font', 'center', 'picture', 'source', 'details', 'summary', 'mark', 'abbr', 'time'],
     ADD_ATTR: [
       'style', 'class', 'id', 'align', 'valign', 'width', 'height', 'bgcolor', 'color', 'face', 'size',

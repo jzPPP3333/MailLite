@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { stripTrackingParamsPreservingOrder } from '../src/utils/trackingStrip.ts';
 import { resolveInitialMailRemoteMode } from '../src/mailPrefs.ts';
-import { resolveRemoteImageSource } from '../src/tg/mailCssSanitizer.ts';
+import { buildMailDOMPurifyConfig, resolveRemoteImageSource } from '../src/tg/mailCssSanitizer.ts';
 
 // 1. 保序剥离追踪键且不重排业务参数与原始编码
 {
@@ -95,6 +95,14 @@ import { resolveRemoteImageSource } from '../src/tg/mailCssSanitizer.ts';
     presignedProxyRes.src,
     `/api/messages/88/proxy-image?url=${encodeURIComponent(presignedProxyUrl)}`
   );
+}
+
+// 5. 富文本 DOMPurify 必须整文档净化，保留商业邮件 <head><style> 主样式表与根属性
+{
+  const cfg = buildMailDOMPurifyConfig();
+  assert.equal(cfg.WHOLE_DOCUMENT, true);
+  assert.ok(cfg.ADD_TAGS?.includes('style'));
+  assert.ok(cfg.ADD_ATTR?.includes('bgcolor'));
 }
 
 console.log('trackingStripAndMediaPolicy tests passed');

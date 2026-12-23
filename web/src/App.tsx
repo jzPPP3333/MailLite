@@ -399,6 +399,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const batchPrefUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sentToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outboxToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outboxToastIdRef = useRef<number | null>(null);
 
   const clearOutboxToastTimer = useCallback(() => {
     if (outboxToastTimerRef.current) {
@@ -424,9 +425,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       durationMs = 6000
     ) => {
       clearOutboxToastTimer();
+      outboxToastIdRef.current = id;
       setOutboxToast({ id, message, snapshot });
       outboxToastTimerRef.current = setTimeout(() => {
         outboxToastTimerRef.current = null;
+        if (outboxToastIdRef.current === id) outboxToastIdRef.current = null;
         setOutboxToast((prev) => (prev && prev.id === id ? null : prev));
       }, durationMs);
     },
@@ -435,6 +438,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const dismissOutboxToastById = useCallback(
     (id: number) => {
+      // 只清理与当前展示一致的撤销胶囊：连续发信时上一封邮件的 SSE 到达不得误清下一封邮件的消失定时器
+      if (outboxToastIdRef.current !== id) return;
+      outboxToastIdRef.current = null;
       clearOutboxToastTimer();
       setOutboxToast((prev) => (prev && prev.id === id ? null : prev));
     },

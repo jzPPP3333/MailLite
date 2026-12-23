@@ -23,6 +23,7 @@ import { resolveStableRichCollapseState } from '../utils/tgScrollState';
 import {
   adaptCssDeclarationsForDark,
   buildMailDOMPurifyConfig,
+  isLikelyTrackingPixelAttrs,
   parseSimpleCssColor,
   remapColorForDark,
   resolveRemoteImageSource,
@@ -1176,6 +1177,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           }
           if (decision.clearedSrcset) {
             srcsetCleared = true;
+            // srcset 可能排在 src 之前已被写入，命中追踪像素后要立即摘除，不能只置标记
+            cleanEl.removeAttribute('srcset');
           }
           if (decision.src) {
             cleanEl.setAttribute('src', decision.src);
@@ -1187,7 +1190,29 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           (targetTag === 'img' || targetTag === 'source') &&
           name === 'srcset'
         ) {
-          if (srcsetCleared) continue;
+          if (srcsetCleared) {
+            cleanEl.removeAttribute('srcset');
+            continue;
+          }
+          // 仅含 srcset 无 src、或 srcset 排在 src 之前的 1x1 追踪像素：smart 模式下同样必须拦截 srcset
+          if (
+            targetTag === 'img' &&
+            effectiveRemoteImageMode === 'smart' &&
+            isLikelyTrackingPixelAttrs({
+              width: el.getAttribute('width'),
+              height: el.getAttribute('height'),
+              style: el.getAttribute('style'),
+            })
+          ) {
+            srcsetCleared = true;
+            cleanEl.removeAttribute('srcset');
+            const rawSrc = (el.getAttribute('src') || '').trim();
+            if (!rawSrc && /^(?:https?:)?\/\//i.test(val.trim())) {
+              remoteMediaStats.externalTotal++;
+              remoteMediaStats.trackersBlocked++;
+            }
+            continue;
+          }
           const allowSrcset =
             effectiveRemoteImageMode === 'smart' ||
             effectiveRemoteImageMode === 'always';
