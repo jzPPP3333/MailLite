@@ -328,7 +328,7 @@ type preparedOutgoingMail struct {
 }
 
 // prepareOutgoingMail 完成收件人/身份解析、线程头推导与附件准备；outbox 投递时直接注入已解密的流式附件
-func (m *Manager) prepareOutgoingMail(ctx context.Context, in SendMailInput, providedAtts []smtpAttachment, useProvidedAtts bool) (*preparedOutgoingMail, error) {
+func (m *Manager) prepareOutgoingMail(ctx context.Context, in SendMailInput, providedAtts []smtpAttachment, useProvidedAtts bool, frozenIdentity *ResolvedOutboundIdentity) (*preparedOutgoingMail, error) {
 	if in.AccountID <= 0 {
 		return nil, errors.New("请选择发件邮箱账号")
 	}
@@ -349,9 +349,12 @@ func (m *Manager) prepareOutgoingMail(ctx context.Context, in SendMailInput, pro
 	if err != nil {
 		return nil, err
 	}
-	resolvedIdentity, err := ResolveOutboundIdentity(acc, in)
-	if err != nil {
-		return nil, err
+	resolvedIdentity := frozenIdentity
+	if resolvedIdentity == nil {
+		resolvedIdentity, err = ResolveOutboundIdentity(acc, in)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if in.ExcludeSelf {
@@ -564,7 +567,7 @@ func (m *Manager) prepareOutgoingMail(ctx context.Context, in SendMailInput, pro
 
 // SendMail 复用账号已存授权码与代理分流规则通过 SMTP 发送邮件，并将已发邮件落库同步到气泡流
 func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.MessageSummary, error) {
-	p, err := m.prepareOutgoingMail(ctx, in, nil, false)
+	p, err := m.prepareOutgoingMail(ctx, in, nil, false, nil)
 	if err != nil {
 		return nil, err
 	}

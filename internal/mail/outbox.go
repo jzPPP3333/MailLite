@@ -283,11 +283,10 @@ func (m *Manager) EnqueueOutbox(ctx context.Context, in EnqueueOutboxInput) (*st
 		return nil, fmt.Errorf("创建待发附件暂存目录失败: %w", err)
 	}
 
-	// 入队时固化解析后的发件身份（含默认身份/主邮箱），避免定时待发摘要 from_email 为空，
-	// 也保证投递时使用的发件人与入队时展示和校验的完全一致。
+	// 入队时固化解析后的发件人快照（含默认身份/主邮箱），不持久化可变的 IdentityID；
+	// 避免身份后续被修改或删除时造成发件人漂移或定时投递失败。
 	envelope := store.OutboxEnvelope{
 		AccountID:        in.AccountID,
-		IdentityID:       resolvedIdentity.IdentityID,
 		FromEmail:        resolvedIdentity.Email,
 		FromName:         resolvedIdentity.DisplayName,
 		ReplyTo:          resolvedIdentity.ReplyTo,
@@ -463,7 +462,6 @@ func (m *Manager) deliverOutboxItem(ctx context.Context, item *store.OutboxItem)
 	env := item.Envelope
 	in := SendMailInput{
 		AccountID:        item.AccountID,
-		IdentityID:       env.IdentityID,
 		FromEmail:        env.FromEmail,
 		FromName:         env.FromName,
 		ReplyTo:          env.ReplyTo,
@@ -504,7 +502,24 @@ func (m *Manager) deliverOutboxItem(ctx context.Context, item *store.OutboxItem)
 		return cause
 	}
 
-	p, err := m.prepareOutgoingMail(ctx, in, prepared, true)
+	// 定时待发投递时使用入队固化的发件人快照，不再按可变 IdentityID 重新解析；
+	// 旧版仅记录 IdentityID 的存量待发项保持兼容回退。
+	var frozenIdentity *ResolvedOutboundIdentity
+	if strings.TrimSpace(env.FromEmail) != "" {
+		var fErr error
+		frozenIdentity, fErr = ResolveFrozenOutboundIdentity(env.FromEmail, env.FromName, env.ReplyTo)
+		if fErr != nil {
+			return fail(fErr)
+		}
+		in.IdentityID = 0
+		in.FromEmail = frozenIdentity.Email
+		in.FromName = frozenIdentity.DisplayName
+		in.ReplyTo = frozenIdentity.ReplyTo
+	} else {
+		in.IdentityID = env.IdentityID
+	}
+
+	p, err := m.prepareOutgoingMail(ctx, in, prepared, true, frozenIdentity)
 	if err != nil {
 		return fail(err)
 	}

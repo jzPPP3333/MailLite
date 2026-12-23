@@ -100,6 +100,7 @@ import {
   isOfficialFeedbackEmail,
   pickFeedbackSenderAccountId,
 } from './utils/officialFeedback';
+import { findMatchingSavedSearch } from './utils/savedSearchMatch';
 import { resolveSidebarDisplayCounts } from './utils/classicScope';
 import { resolveClassicLayoutShortcutDigit } from './utils/classicLayoutPrefs';
 import {
@@ -1724,20 +1725,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [showQuickToast, tr]
   );
 
-  const matchedSavedSearch = useMemo(() => {
-    const q = searchInput.trim().toLowerCase();
-    if (!q) return null;
-    return (
-      savedSearches.find(
-        (s) =>
-          s.query.trim().toLowerCase() === q &&
-          (s.account_id || 0) === selectedAccountId &&
-          (s.filter || 'all') === selectedFilter
-      ) ||
-      savedSearches.find((s) => s.query.trim().toLowerCase() === q) ||
-      null
-    );
-  }, [searchInput, savedSearches, selectedAccountId, selectedFilter]);
+  const matchedSavedSearch = useMemo(
+    () =>
+      findMatchingSavedSearch(
+        savedSearches,
+        searchInput,
+        selectedAccountId,
+        selectedFilter
+      ),
+    [searchInput, savedSearches, selectedAccountId, selectedFilter]
+  );
 
   const handleToggleQuickSaveSearch = useCallback(async () => {
     const query = searchInput.trim();

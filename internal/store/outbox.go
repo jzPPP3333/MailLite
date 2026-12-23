@@ -16,7 +16,8 @@ var ErrOutboxNotFound = errors.New("待发邮件不存在")
 
 // OutboxEnvelope 是加密存入 outbox_queue.encrypted_envelope 的待发邮件明文信封
 type OutboxEnvelope struct {
-	AccountID        int64  `json:"account_id"`
+	AccountID int64 `json:"account_id"`
+	// IdentityID 仅用于兼容旧版待发记录；新入队记录统一固化 FromEmail/FromName/ReplyTo 快照。
 	IdentityID       int64  `json:"identity_id,omitempty"`
 	FromEmail        string `json:"from_email,omitempty"`
 	FromName         string `json:"from_name,omitempty"`

@@ -720,3 +720,84 @@ func TestOutboxHTTP409WhenAlreadySent(t *testing.T) {
 		t.Fatalf("409 响应应如实携带当前 status=sent: %s", string(body4))
 	}
 }
+
+func TestOutboxScheduledSenderSnapshotSurvivesIdentityEditAndDelete(t *testing.T) {
+	env := newOutboxTestEnv(t)
+	it1, err := env.st.CreateAccountIdentity(env.accID, store.AccountIdentityInput{
+		Email:       "alias-one@company.test",
+		DisplayName: "Alias One",
+		ReplyTo:     "reply-one@company.test",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccountIdentity #1 failed: %v", err)
+	}
+	it2, err := env.st.CreateAccountIdentity(env.accID, store.AccountIdentityInput{
+		Email:       "alias-two@company.test",
+		DisplayName: "Alias Two",
+		ReplyTo:     "reply-two@company.test",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccountIdentity #2 failed: %v", err)
+	}
+	deliverAt := time.Now().Add(450 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+	enqueue := func(fromEmail, fromName, replyTo, subject string) *store.OutboxItemSummary {
+		t.Helper()
+		sum, qErr := env.mgr.EnqueueOutbox(context.Background(), mail.EnqueueOutboxInput{
+			SendMailInput: mail.SendMailInput{
+				AccountID: env.accID,
+				FromEmail: fromEmail,
+				FromName:  fromName,
+				ReplyTo:   replyTo,
+				To:        "receiver@example.com",
+				Subject:   subject,
+				TextBody:  "scheduled snapshot body",
+			},
+			DeliverAt: deliverAt,
+		})
+		if qErr != nil {
+			t.Fatalf("EnqueueOutbox(%s) failed: %v", subject, qErr)
+		}
+		return sum
+	}
+	sum1 := enqueue("alias-one@company.test", "Alias One", "reply-one@company.test", "edited identity delivery")
+	sum2 := enqueue("alias-two@company.test", "Alias Two", "reply-two@company.test", "deleted identity delivery")
+
+	// 入队后立即修改第一个身份（邮箱/显示名/Reply-To 全改），并彻底删除第二个身份
+	if _, err := env.st.UpdateAccountIdentity(env.accID, it1.ID, store.AccountIdentityInput{
+		Email:       "drifted@company.test",
+		DisplayName: "Drifted Name",
+		ReplyTo:     "drifted-reply@company.test",
+		IsDefault:   true,
+	}); err != nil {
+		t.Fatalf("UpdateAccountIdentity failed: %v", err)
+	}
+	if err := env.st.DeleteAccountIdentity(env.accID, it2.ID); err != nil {
+		t.Fatalf("DeleteAccountIdentity failed: %v", err)
+	}
+
+	waitOutboxStatus(t, env.st, sum1.ID, "sent", 8*time.Second)
+	waitOutboxStatus(t, env.st, sum2.ID, "sent", 8*time.Second)
+	waitSMTPCount(t, env.smtp, 2, 5*time.Second)
+
+	var raw1, raw2 string
+	for i := 0; i < 2; i++ {
+		raw := string(env.smtp.message(i))
+		switch {
+		case strings.Contains(raw, "alias-one@company.test"):
+			raw1 = raw
+		case strings.Contains(raw, "alias-two@company.test"):
+			raw2 = raw
+		default:
+			t.Fatalf("SMTP 邮件既未使用入队时固化的原始别名，可能发生发件人漂移: %s", raw)
+		}
+		if strings.Contains(strings.ToLower(raw), "drifted@company.test") || strings.Contains(strings.ToLower(raw), "drifted-reply@company.test") {
+			t.Fatalf("已修改身份的漂移地址不应出现在定时投递邮件中: %s", raw)
+		}
+	}
+	if raw1 == "" || !strings.Contains(raw1, "reply-one@company.test") {
+		t.Fatalf("身份被修改后定时邮件应仍使用入队时固化的别名与 Reply-To: %s", raw1)
+	}
+	if raw2 == "" || !strings.Contains(raw2, "reply-two@company.test") {
+		t.Fatalf("身份被删除后定时邮件应仍能使用入队时固化的别名与 Reply-To 成功投递: %s", raw2)
+	}
+}

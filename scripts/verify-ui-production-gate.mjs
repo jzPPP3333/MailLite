@@ -17,6 +17,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 
 const DEFAULT_CHROME_BIN =
   process.env.CHROME_BIN ||
@@ -43,14 +44,26 @@ function assert(cond, msg) {
 
 async function verifyProductionCssIntegrity() {
   const assetsDir = join(process.cwd(), 'internal', 'server', 'dist', 'assets');
-  const entries = await readdir(assetsDir).catch(() => []);
-  const cssFiles = entries.filter((f) => f.endsWith('.css'));
-  if (cssFiles.length === 0) return { cssChecked: false };
+  let entries;
+  try {
+    entries = await readdir(assetsDir);
+  } catch (err) {
+    throw new Error(
+      `[UI-PERF-GATE FAIL] 未找到生产构建产物目录 ${assetsDir}（${err?.message || err}），无法执行 CSS 完整性检查；请先执行 npm --prefix web run build 并同步 dist 后再运行门禁`
+    );
+  }
+  // 生产构建（vite closeBundle）会把静态 CSS 预压缩为 .css.gz 并删除原始 .css；两种形态都必须纳入完整性检查
+  const cssFiles = entries.filter((f) => f.endsWith('.css') || f.endsWith('.css.gz'));
+  assert(
+    cssFiles.length > 0,
+    `生产构建产物 ${assetsDir} 中没有任何 CSS 文件（.css/.css.gz），CSS 完整性检查被跳过，不能视为完整通过`
+  );
 
   let totalBackdropBlocks = 0;
   const brokenBlocks = [];
   for (const file of cssFiles) {
-    const css = await readFile(join(assetsDir, file), 'utf8');
+    const raw = await readFile(join(assetsDir, file));
+    const css = file.endsWith('.gz') ? gunzipSync(raw).toString('utf8') : raw.toString('utf8');
     const blocks = css.match(/[^{}]+\{[^}]*backdrop-filter[^}]*\}/g) || [];
     totalBackdropBlocks += blocks.length;
     for (const blk of blocks) {
@@ -65,12 +78,17 @@ async function verifyProductionCssIntegrity() {
     brokenBlocks.length === 0,
     `生产压缩 CSS 有 ${brokenBlocks.length} 处标准 backdrop-filter 被压缩器吞掉（请把 -webkit-backdrop-filter 写在 backdrop-filter 之前）: ${brokenBlocks[0]}`
   );
+  assert(
+    totalBackdropBlocks > 0,
+    `生产压缩 CSS（${cssFiles.length} 个文件）中未找到任何 backdrop-filter 规则，CSS 完整性检查未实际覆盖毛玻璃样式，不能视为通过`
+  );
   return { cssChecked: true, totalBackdropBlocks };
 }
 
 async function runGate() {
   const { targetUrl, shotDir } = parseArgs(process.argv.slice(2));
   const cssIntegrity = await verifyProductionCssIntegrity();
+  assert(cssIntegrity.cssChecked === true, 'CSS 完整性检查未执行（cssChecked=false），不能视为完整通过');
   if (shotDir) {
     await mkdir(shotDir, { recursive: true });
   }

@@ -76,6 +76,19 @@ export const ShareLinksModal: React.FC<ShareLinksModalProps> = ({
     }
     return accounts[0]?.id || 0;
   });
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
+
   const [selected, setSelected] = useState<string[]>(() => {
     const preferred =
       initialAccountId && accounts.some((acc) => acc.id === initialAccountId)

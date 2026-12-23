@@ -563,13 +563,14 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 		var existingID int64
 		err := tx.QueryRow(`SELECT id FROM messages WHERE account_id = ? AND remote_id = ?`, in.AccountID, remoteID).Scan(&existingID)
 		if err == nil {
-			if aErr := upsertGraphAttachmentsTx(tx, existingID, in.Attachments); aErr != nil {
+			// 本轮拉到了完整远端附件列表时，以远端为准对账并清理孤儿附件；
+			// 列表为空时不做破坏性清理（批量去重项或元数据拉取失败都可能是空列表），等待下次同步补齐。
+			authoritative := len(in.Attachments) > 0
+			if aErr := reconcileGraphAttachmentsTx(tx, existingID, in.Attachments, authoritative); aErr != nil {
 				return 0, false, aErr
 			}
-			if in.HasAttachments {
-				if _, hErr := tx.Exec(`UPDATE messages SET has_attachments = 1 WHERE id = ? AND COALESCE(has_attachments, 0) = 0`, existingID); hErr != nil {
-					return 0, false, fmt.Errorf("更新 Graph 邮件附件标记失败: %w", hErr)
-				}
+			if _, hErr := tx.Exec(`UPDATE messages SET has_attachments = ? WHERE id = ?`, boolToInt(in.HasAttachments), existingID); hErr != nil {
+				return 0, false, fmt.Errorf("更新 Graph 邮件附件标记失败: %w", hErr)
 			}
 			return existingID, false, nil
 		}
@@ -591,22 +592,17 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 					UPDATE messages
 					SET transport = 'graph',
 						remote_id = ?,
-						delivered_to = CASE WHEN TRIM(delivered_to) = '' AND ? != '' THEN ? ELSE delivered_to END
+						delivered_to = CASE WHEN TRIM(delivered_to) = '' AND ? != '' THEN ? ELSE delivered_to END,
+						has_attachments = ?
 					WHERE id = ?
-				`, remoteID, deliveredTo, deliveredTo, legacyID); uErr != nil {
+				`, remoteID, deliveredTo, deliveredTo, boolToInt(in.HasAttachments), legacyID); uErr != nil {
 					return 0, false, fmt.Errorf("原地升级存量 IMAP 邮件为 Graph 记录失败: %w", uErr)
 				}
-				for _, att := range in.Attachments {
-					rid := strings.TrimSpace(att.RemoteAttID)
-					if rid == "" {
-						continue
-					}
-					if _, aErr := tx.Exec(`
-						UPDATE attachments SET remote_att_id = ?
-						WHERE message_id = ? AND remote_att_id = '' AND filename = ? AND size = ?
-					`, rid, legacyID, att.Filename, att.Size); aErr != nil {
-						return 0, false, fmt.Errorf("补绑存量附件远端 ID 失败: %w", aErr)
-					}
+				// 以 Graph 远端附件列表为准做一次完整对账：绑定远端 ID、补齐新增附件、清理已不存在的孤儿附件，
+				// 避免旧版按 filename+size 弱匹配造成的重复、漏绑与孤儿记录。附件元数据拉取失败（HasAttachments=true 但列表为空）时保留存量。
+				authoritative := len(in.Attachments) > 0 || !in.HasAttachments
+				if aErr := reconcileGraphAttachmentsTx(tx, legacyID, in.Attachments, authoritative); aErr != nil {
+					return 0, false, fmt.Errorf("原地升级存量 IMAP 邮件附件失败: %w", aErr)
 				}
 				return legacyID, false, nil
 			}
@@ -726,7 +722,17 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 				); uErr != nil {
 					return 0, false, fmt.Errorf("升级绑定已发送邮件远端 UID 失败: %w", uErr)
 				}
-				if matchHasAtt == 0 && len(in.Attachments) > 0 {
+				if transport == "graph" && remoteID != "" {
+					// 本地 SMTP 发件记录或存量 IMAP 已发送记录升级为 Graph 时，统一按远端附件列表对账，
+					// 既补绑本地已有附件的 remote_att_id，也补齐远端新增附件并清理孤儿记录。
+					authoritative := len(in.Attachments) > 0 || !in.HasAttachments
+					if aErr := reconcileGraphAttachmentsTx(tx, matchID, in.Attachments, authoritative); aErr != nil {
+						return 0, false, fmt.Errorf("补齐已发送邮件附件元数据失败: %w", aErr)
+					}
+					if _, hErr := tx.Exec(`UPDATE messages SET has_attachments = ? WHERE id = ?`, boolToInt(in.HasAttachments), matchID); hErr != nil {
+						return 0, false, fmt.Errorf("更新已发送邮件附件标记失败: %w", hErr)
+					}
+				} else if matchHasAtt == 0 && len(in.Attachments) > 0 {
 					for _, att := range in.Attachments {
 						if _, aErr := tx.Exec(`
 							INSERT INTO attachments (
@@ -854,32 +860,93 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 
 // upsertGraphAttachmentsTx 按 remote_att_id 幂等补齐/刷新 Graph 邮件附件元数据。
 // 用于已有 Graph 邮件再次出现在 delta 同步中时补回附件（包括修复旧版本因集合 $select 失败导致的附件缺失），
-// 同时保留用户已下载缓存到本地的 local_path。
+// 同时保留用户已下载缓存到本地的 local_path，并尽量复用尚未绑定远端 ID 的存量 IMAP 附件行避免重复插入。
 func upsertGraphAttachmentsTx(tx *sql.Tx, messageID int64, attachments []Attachment) error {
-	if messageID <= 0 || len(attachments) == 0 {
+	return reconcileGraphAttachmentsTx(tx, messageID, attachments, false)
+}
+
+type existingAttachmentRow struct {
+	id          int64
+	partID      string
+	encoding    string
+	filename    string
+	contentType string
+	contentID   string
+	isInline    bool
+	size        int64
+	localPath   string
+	remoteAttID string
+}
+
+func normalizeAttachmentFilenameKey(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func normalizeAttachmentContentID(s string) string {
+	return strings.ToLower(strings.Trim(strings.TrimSpace(s), "<> "))
+}
+
+// scoreLegacyAttachmentMatch 为尚未绑定 remote_att_id 的存量 IMAP 附件与 Graph 远端附件估算匹配分：
+// Content-ID 一致优先，其次文件名+大小，再到文件名相近与类型+大小兜底。
+func scoreLegacyAttachmentMatch(ex existingAttachmentRow, in Attachment) int {
+	score := 0
+	inCID := normalizeAttachmentContentID(in.ContentID)
+	exCID := normalizeAttachmentContentID(ex.contentID)
+	if inCID != "" && inCID == exCID {
+		score += 100
+	}
+	inName := normalizeAttachmentFilenameKey(in.Filename)
+	exName := normalizeAttachmentFilenameKey(ex.filename)
+	nameEqual := inName != "" && inName == exName
+	sizeEqual := in.Size > 0 && ex.size > 0 && in.Size == ex.size
+	switch {
+	case nameEqual && sizeEqual:
+		score += 80
+	case nameEqual && (in.Size <= 0 || ex.size <= 0):
+		score += 50
+	case nameEqual:
+		score += 30
+	}
+	if sizeEqual && strings.EqualFold(strings.TrimSpace(in.ContentType), strings.TrimSpace(ex.contentType)) && strings.TrimSpace(in.ContentType) != "" {
+		score += 15
+	}
+	return score
+}
+
+// reconcileGraphAttachmentsTx 以 Graph 远端附件列表为准对账本地附件：
+//  1. 先按 remote_att_id 精确匹配已绑定附件；
+//  2. 再对存量未绑定行（remote_att_id=”）按内容特征启发式匹配并补绑远端 ID，避免同附件重复插入；
+//  3. 未能匹配的远端附件插入新行；
+//  4. deleteUnmatched=true 时删除远端已不存在的本地孤儿附件。
+func reconcileGraphAttachmentsTx(tx *sql.Tx, messageID int64, attachments []Attachment, deleteUnmatched bool) error {
+	if messageID <= 0 {
 		return nil
 	}
-	type existingAtt struct {
-		id        int64
-		localPath string
-		remoteAtt string
+	if len(attachments) == 0 && !deleteUnmatched {
+		return nil
 	}
-	rows, err := tx.Query(`SELECT id, COALESCE(local_path, ''), COALESCE(remote_att_id, '') FROM attachments WHERE message_id = ?`, messageID)
+	rows, err := tx.Query(`
+		SELECT id, COALESCE(part_id, ''), COALESCE(encoding, ''), COALESCE(filename, ''), COALESCE(content_type, ''),
+		       COALESCE(content_id, ''), COALESCE(is_inline, 0), COALESCE(size, 0), COALESCE(local_path, ''), COALESCE(remote_att_id, '')
+		FROM attachments
+		WHERE message_id = ?
+		ORDER BY id ASC
+	`, messageID)
 	if err != nil {
 		return fmt.Errorf("读取已有 Graph 附件失败: %w", err)
 	}
-	byRemote := make(map[string]existingAtt)
+	existing := make([]existingAttachmentRow, 0, 4)
 	for rows.Next() {
-		var row existingAtt
-		if sErr := rows.Scan(&row.id, &row.localPath, &row.remoteAtt); sErr != nil {
+		var row existingAttachmentRow
+		var inline int
+		if sErr := rows.Scan(&row.id, &row.partID, &row.encoding, &row.filename, &row.contentType,
+			&row.contentID, &inline, &row.size, &row.localPath, &row.remoteAttID); sErr != nil {
 			_ = rows.Close()
 			return fmt.Errorf("扫描已有 Graph 附件失败: %w", sErr)
 		}
-		if rid := strings.TrimSpace(row.remoteAtt); rid != "" {
-			if _, exists := byRemote[rid]; !exists {
-				byRemote[rid] = row
-			}
-		}
+		row.isInline = inline != 0
+		row.remoteAttID = strings.TrimSpace(row.remoteAttID)
+		existing = append(existing, row)
 	}
 	if rErr := rows.Err(); rErr != nil {
 		_ = rows.Close()
@@ -887,25 +954,65 @@ func upsertGraphAttachmentsTx(tx *sql.Tx, messageID int64, attachments []Attachm
 	}
 	_ = rows.Close()
 
+	used := make([]bool, len(existing))
+	byRemote := make(map[string]int, len(existing))
+	for idx := range existing {
+		if rid := existing[idx].remoteAttID; rid != "" {
+			if _, exists := byRemote[rid]; !exists {
+				byRemote[rid] = idx
+			}
+		}
+	}
+	seenIncoming := make(map[string]bool, len(attachments))
 	for _, att := range attachments {
 		rid := strings.TrimSpace(att.RemoteAttID)
-		if rid == "" {
+		if rid == "" || seenIncoming[rid] {
 			continue
 		}
+		seenIncoming[rid] = true
 		cleanContentID := strings.Trim(att.ContentID, "<> ")
-		localPath := strings.TrimSpace(att.LocalPath)
-		if existing, ok := byRemote[rid]; ok {
-			nextLocal := existing.localPath
-			if nextLocal == "" && localPath != "" {
-				nextLocal = localPath
+		incomingLocalPath := strings.TrimSpace(att.LocalPath)
+
+		matchIdx := -1
+		if idx, ok := byRemote[rid]; ok && !used[idx] {
+			matchIdx = idx
+		}
+		if matchIdx < 0 {
+			bestScore := 0
+			for idx := range existing {
+				if used[idx] || existing[idx].remoteAttID != "" {
+					continue
+				}
+				score := scoreLegacyAttachmentMatch(existing[idx], att)
+				if score > bestScore {
+					bestScore = score
+					matchIdx = idx
+				}
+			}
+		}
+
+		if matchIdx >= 0 {
+			row := existing[matchIdx]
+			used[matchIdx] = true
+			nextLocal := row.localPath
+			if nextLocal == "" && incomingLocalPath != "" {
+				nextLocal = incomingLocalPath
+			}
+			nextPartID := att.PartID
+			if strings.TrimSpace(nextPartID) == "" {
+				nextPartID = row.partID
+			}
+			nextEncoding := att.Encoding
+			if strings.TrimSpace(nextEncoding) == "" && strings.TrimSpace(row.encoding) != "" {
+				nextEncoding = row.encoding
 			}
 			if _, uErr := tx.Exec(`
 				UPDATE attachments
 				SET part_id = ?, encoding = ?, filename = ?, content_type = ?,
 					content_id = ?, is_inline = ?, size = ?, local_path = ?, remote_att_id = ?
 				WHERE id = ?
-			`, att.PartID, att.Encoding, att.Filename, att.ContentType,
-				cleanContentID, boolToInt(att.IsInline), att.Size, nextLocal, rid, existing.id); uErr != nil {
+			`, nextPartID, nextEncoding, att.Filename, att.ContentType,
+				cleanContentID, boolToInt(att.IsInline), att.Size, nextLocal, rid, row.id); uErr != nil {
 				return fmt.Errorf("刷新 Graph 附件元数据失败: %w", uErr)
 			}
 			continue
@@ -916,8 +1023,19 @@ func upsertGraphAttachmentsTx(tx *sql.Tx, messageID int64, attachments []Attachm
 				content_id, is_inline, size, local_path, remote_att_id
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, messageID, att.PartID, att.Encoding, att.Filename, att.ContentType,
-			cleanContentID, boolToInt(att.IsInline), att.Size, localPath, rid); iErr != nil {
+			cleanContentID, boolToInt(att.IsInline), att.Size, incomingLocalPath, rid); iErr != nil {
 			return fmt.Errorf("补齐 Graph 附件元数据失败: %w", iErr)
+		}
+	}
+
+	if deleteUnmatched {
+		for idx := range existing {
+			if used[idx] {
+				continue
+			}
+			if _, dErr := tx.Exec(`DELETE FROM attachments WHERE id = ?`, existing[idx].id); dErr != nil {
+				return fmt.Errorf("清理孤儿附件失败: %w", dErr)
+			}
 		}
 	}
 	return nil

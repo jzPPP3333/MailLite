@@ -526,6 +526,15 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 		}
 
 		if !isConflict {
+			normalizedIdentities, idErr := normalizeBackupIdentities(entry.Identities)
+			if idErr != nil {
+				res.FailedCount++
+				res.Failed = append(res.Failed, BackupImportFailure{
+					Email: emailNorm,
+					Error: idErr.Error(),
+				})
+				continue
+			}
 			created, cErr := s.CreateAccount(in)
 			if cErr != nil {
 				res.FailedCount++
@@ -535,8 +544,17 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 				})
 				continue
 			}
-			if len(entry.Identities) > 0 {
-				s.restoreBackupIdentities(created.ID, entry.Identities, false)
+			if len(normalizedIdentities) > 0 {
+				if rErr := s.replaceBackupIdentities(created.ID, normalizedIdentities); rErr != nil {
+					// 身份恢复失败时回滚刚创建的账号，避免留下无身份的半导入账号，并把错误完整上报给用户
+					_, _ = s.DeleteAccount(created.ID)
+					res.FailedCount++
+					res.Failed = append(res.Failed, BackupImportFailure{
+						Email: emailNorm,
+						Error: rErr.Error(),
+					})
+					continue
+				}
 			}
 			existingByEmail[emailNorm] = *created
 			res.CreatedCount++
@@ -571,34 +589,95 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 	return res, nil
 }
 
-func (s *Store) restoreBackupIdentities(accountID int64, list []BackupIdentityEntry, replace bool) {
-	if replace {
-		s.writeMu.Lock()
-		_, _ = s.writeDB.Exec(`DELETE FROM account_identities WHERE account_id = ?`, accountID)
-		s.writeMu.Unlock()
-	}
+type normalizedBackupIdentity struct {
+	Email       string
+	DisplayName string
+	ReplyTo     string
+	Signature   string
+	IsDefault   bool
+	SortOrder   int
+}
+
+// normalizeBackupIdentities 在写入数据库之前完整校验备份包中的发件身份并去重，
+// 避免覆盖导入执行到一半才发现非法或重复身份而把原账号的身份清空。
+func normalizeBackupIdentities(list []BackupIdentityEntry) ([]normalizedBackupIdentity, error) {
+	out := make([]normalizedBackupIdentity, 0, len(list))
+	seen := make(map[string]bool, len(list))
 	for idx, bi := range list {
+		email, err := normalizeIdentityEmail(bi.Email)
+		if err != nil {
+			return nil, fmt.Errorf("备份包中第 %d 个发件身份无效: %w", idx+1, err)
+		}
+		if seen[email] {
+			return nil, fmt.Errorf("备份包中发件身份 %s 重复", email)
+		}
+		seen[email] = true
+		replyTo, err := normalizeIdentityReplyTo(bi.ReplyTo)
+		if err != nil {
+			return nil, fmt.Errorf("备份包中发件身份 %s 的 Reply-To 无效: %w", email, err)
+		}
 		sortOrder := bi.SortOrder
 		if sortOrder <= 0 {
 			sortOrder = idx + 1
 		}
-		_, _ = s.CreateAccountIdentity(accountID, AccountIdentityInput{
-			Email:       bi.Email,
-			DisplayName: bi.DisplayName,
-			ReplyTo:     bi.ReplyTo,
+		out = append(out, normalizedBackupIdentity{
+			Email:       email,
+			DisplayName: strings.TrimSpace(bi.DisplayName),
+			ReplyTo:     replyTo,
 			Signature:   bi.Signature,
 			IsDefault:   bi.IsDefault,
-			SortOrder:   &sortOrder,
+			SortOrder:   sortOrder,
 		})
 	}
+	return out, nil
+}
+
+// replaceBackupIdentities 在单个事务内整体替换指定账号的发件身份；任何一步失败都会回滚并保留原有身份。
+func (s *Store) replaceBackupIdentities(accountID int64, list []normalizedBackupIdentity) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启发件身份恢复事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM account_identities WHERE account_id = ?`, accountID); err != nil {
+		return fmt.Errorf("清理旧发件身份失败: %w", err)
+	}
+	now := time.Now().UTC()
+	for _, bi := range list {
+		if bi.IsDefault {
+			if _, err := tx.Exec(`UPDATE account_identities SET is_default = 0 WHERE account_id = ?`, accountID); err != nil {
+				return fmt.Errorf("重置默认发件身份失败: %w", err)
+			}
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO account_identities(account_id, email, display_name, reply_to, signature, is_default, sort_order, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		`, accountID, bi.Email, bi.DisplayName, bi.ReplyTo, bi.Signature, boolToInt(bi.IsDefault), bi.SortOrder, now); err != nil {
+			return fmt.Errorf("恢复发件身份 %s 失败: %w", bi.Email, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交发件身份恢复失败: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) overwriteAccountFromBackup(existingID int64, in AccountInput, entry BackupAccountEntry) (*Account, error) {
+	normalizedIdentities, err := normalizeBackupIdentities(entry.Identities)
+	if err != nil {
+		return nil, err
+	}
 	updated, err := s.UpdateAccount(existingID, in)
 	if err != nil {
 		return nil, err
 	}
-	s.restoreBackupIdentities(existingID, entry.Identities, true)
+	if err := s.replaceBackupIdentities(existingID, normalizedIdentities); err != nil {
+		return nil, err
+	}
 	// 当覆盖导入切换了认证类型且新备份未携带另一模式的冗余凭据时，清理旧模式残留密文，保持账号状态纯净
 	clearOldOAuth := updated.AuthType == AuthTypePassword && (entry.OAuth == nil || strings.TrimSpace(entry.OAuth.RefreshToken) == "")
 	clearOldPwd := updated.AuthType == AuthTypeOAuth2 && strings.TrimSpace(entry.Password) == ""
@@ -645,6 +724,19 @@ func (s *Store) importTGFoldersFromBackup(folders []BackupTGFolderEntry, conflic
 		}
 	}
 
+	type folderRestorePlan struct {
+		name       string
+		nameKey    string
+		icon       string
+		color      string
+		sortOrder  int
+		accountIDs []int64
+		senderKeys []string
+		patterns   []string
+		existed    bool
+		existingID int64
+	}
+	plans := make([]folderRestorePlan, 0, len(folders))
 	seenFolderNames := make(map[string]bool, len(folders))
 	for _, bf := range folders {
 		name, icon, color, nErr := normalizeFolderMeta(TGCustomFolderInput{
@@ -670,86 +762,114 @@ func (s *Store) importTGFoldersFromBackup(folders []BackupTGFolderEntry, conflic
 				mappedAccountIDs = append(mappedAccountIDs, aid)
 			}
 		}
-
+		senderKeys := make([]string, 0, len(bf.SenderKeys))
+		seenSender := make(map[string]bool, len(bf.SenderKeys))
+		for _, rawSK := range bf.SenderKeys {
+			sk := strings.ToLower(strings.TrimSpace(rawSK))
+			if sk != "" && !seenSender[sk] {
+				seenSender[sk] = true
+				senderKeys = append(senderKeys, sk)
+			}
+		}
+		patterns := make([]string, 0, len(bf.Patterns))
+		seenPattern := make(map[string]bool, len(bf.Patterns))
+		for _, rawPat := range bf.Patterns {
+			pat := NormalizeFolderPattern(rawPat)
+			if pat != "" && !seenPattern[pat] {
+				seenPattern[pat] = true
+				patterns = append(patterns, pat)
+			}
+		}
 		existingFolder, exists := existingByName[nameKey]
-		if dryRun {
-			if exists {
+		plans = append(plans, folderRestorePlan{
+			name:       name,
+			nameKey:    nameKey,
+			icon:       icon,
+			color:      color,
+			sortOrder:  bf.SortOrder,
+			accountIDs: mappedAccountIDs,
+			senderKeys: senderKeys,
+			patterns:   patterns,
+			existed:    exists,
+			existingID: existingFolder.ID,
+		})
+	}
+
+	if dryRun {
+		for _, plan := range plans {
+			if plan.existed {
 				mergedCount++
 			} else {
 				createdCount++
 			}
-			continue
 		}
-
-		if !exists {
-			created, cErr := s.CreateTGCustomFolder(TGCustomFolderInput{
-				Name:       name,
-				Icon:       icon,
-				Color:      color,
-				AccountIDs: mappedAccountIDs,
-				SenderKeys: bf.SenderKeys,
-				Patterns:   bf.Patterns,
-			})
-			if cErr != nil {
-				return createdCount, mergedCount, fmt.Errorf("创建 /tg 分组 %q 失败: %w", name, cErr)
-			}
-			if created != nil {
-				existingByName[nameKey] = *created
-			}
-			createdCount++
-			continue
-		}
-
-		// 同名分组已存在：无损并集合并邮箱、联系人与域名规则；在 overwrite 模式下同步更新图标与配色
-		now := time.Now().UTC()
-		mergeErr := func() error {
-			s.writeMu.Lock()
-			defer s.writeMu.Unlock()
-
-			tx, txErr := s.writeDB.Begin()
-			if txErr != nil {
-				return txErr
-			}
-			defer func() { _ = tx.Rollback() }()
-
-			if conflictMode == BackupConflictOverwrite {
-				if _, uErr := tx.Exec(`UPDATE tg_folders SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?`, name, icon, color, now, existingFolder.ID); uErr != nil {
-					return uErr
-				}
-			} else {
-				if _, uErr := tx.Exec(`UPDATE tg_folders SET updated_at = ? WHERE id = ?`, now, existingFolder.ID); uErr != nil {
-					return uErr
-				}
-			}
-
-			for _, aid := range mappedAccountIDs {
-				if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_accounts(folder_id, account_id, created_at) VALUES(?, ?, ?)`, existingFolder.ID, aid, now); iErr != nil {
-					return iErr
-				}
-			}
-			for _, rawSK := range bf.SenderKeys {
-				sk := strings.ToLower(strings.TrimSpace(rawSK))
-				if sk != "" {
-					if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_senders(folder_id, sender_key, created_at) VALUES(?, ?, ?)`, existingFolder.ID, sk, now); iErr != nil {
-						return iErr
-					}
-				}
-			}
-			for _, rawPat := range bf.Patterns {
-				pat := NormalizeFolderPattern(rawPat)
-				if pat != "" {
-					if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_patterns(folder_id, pattern, created_at) VALUES(?, ?, ?)`, existingFolder.ID, pat, now); iErr != nil {
-						return iErr
-					}
-				}
-			}
-			return tx.Commit()
-		}()
-		if mergeErr != nil {
-			return createdCount, mergedCount, fmt.Errorf("合并 /tg 分组 %q 失败: %w", name, mergeErr)
-		}
-		mergedCount++
+		return createdCount, mergedCount, nil
 	}
 
-	return createdCount, mergedCount, nil
+	// 所有分组的创建/合并必须在同一个事务里完成：任意一个分组失败即整体回滚，绝不留下半恢复状态。
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return 0, 0, fmt.Errorf("开启 /tg 分组恢复事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var maxOrder int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM tg_folders`).Scan(&maxOrder); err != nil {
+		return 0, 0, fmt.Errorf("读取 /tg 分组排序失败: %w", err)
+	}
+	now := time.Now().UTC()
+	restoredCreated := 0
+	restoredMerged := 0
+	for i := range plans {
+		plan := &plans[i]
+		folderID := plan.existingID
+		if plan.existed {
+			if conflictMode == BackupConflictOverwrite {
+				if _, uErr := tx.Exec(`UPDATE tg_folders SET name = ?, icon = ?, color = ?, updated_at = ? WHERE id = ?`, plan.name, plan.icon, plan.color, now, folderID); uErr != nil {
+					return 0, 0, fmt.Errorf("合并 /tg 分组 %q 失败: %w", plan.name, uErr)
+				}
+			} else {
+				if _, uErr := tx.Exec(`UPDATE tg_folders SET updated_at = ? WHERE id = ?`, now, folderID); uErr != nil {
+					return 0, 0, fmt.Errorf("合并 /tg 分组 %q 失败: %w", plan.name, uErr)
+				}
+			}
+			restoredMerged++
+		} else {
+			maxOrder++
+			res, iErr := tx.Exec(`
+				INSERT INTO tg_folders(name, icon, color, sort_order, created_at, updated_at)
+				VALUES(?, ?, ?, ?, ?, ?)
+			`, plan.name, plan.icon, plan.color, maxOrder, now, now)
+			if iErr != nil {
+				return 0, 0, fmt.Errorf("创建 /tg 分组 %q 失败: %w", plan.name, iErr)
+			}
+			folderID, iErr = res.LastInsertId()
+			if iErr != nil {
+				return 0, 0, fmt.Errorf("读取 /tg 分组 %q ID 失败: %w", plan.name, iErr)
+			}
+			restoredCreated++
+		}
+		for _, aid := range plan.accountIDs {
+			if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_accounts(folder_id, account_id, created_at) VALUES(?, ?, ?)`, folderID, aid, now); iErr != nil {
+				return 0, 0, fmt.Errorf("恢复 /tg 分组 %q 账号映射失败: %w", plan.name, iErr)
+			}
+		}
+		for _, sk := range plan.senderKeys {
+			if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_senders(folder_id, sender_key, created_at) VALUES(?, ?, ?)`, folderID, sk, now); iErr != nil {
+				return 0, 0, fmt.Errorf("恢复 /tg 分组 %q 联系人规则失败: %w", plan.name, iErr)
+			}
+		}
+		for _, pat := range plan.patterns {
+			if _, iErr := tx.Exec(`INSERT OR IGNORE INTO tg_folder_patterns(folder_id, pattern, created_at) VALUES(?, ?, ?)`, folderID, pat, now); iErr != nil {
+				return 0, 0, fmt.Errorf("恢复 /tg 分组 %q 域名规则失败: %w", plan.name, iErr)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("提交 /tg 分组恢复失败: %w", err)
+	}
+	return restoredCreated, restoredMerged, nil
 }
