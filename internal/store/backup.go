@@ -230,9 +230,12 @@ func (s *Store) exportEncryptedBackupWithIter(passphrase, appVersion string, fil
 
 		plainSMTPPwd := ""
 		if strings.TrimSpace(acc.EncryptedSMTPPassword) != "" {
-			if spwd, dErr := s.DecryptAccountSMTPPassword(acc); dErr == nil {
-				plainSMTPPwd = spwd
+			spwd, dErr := s.DecryptAccountSMTPPassword(acc)
+			if dErr != nil {
+				// 独立 SMTP 密码解密失败必须显式报错，否则备份会静默缺失该凭据导致恢复后无法用外部 SMTP 发信
+				return nil, summary, fmt.Errorf("解密邮箱 %s 的独立 SMTP 密码失败: %w", acc.Email, dErr)
 			}
+			plainSMTPPwd = spwd
 		}
 
 		var oauthPayload *BackupOAuthPayload
@@ -670,6 +673,13 @@ func (s *Store) overwriteAccountFromBackup(existingID int64, in AccountInput, en
 	normalizedIdentities, err := normalizeBackupIdentities(entry.Identities)
 	if err != nil {
 		return nil, err
+	}
+	// 备份中未携带独立 SMTP 密码时，UpdateAccount 会把空串视为“保留旧密文”；
+	// 覆盖导入必须显式 CLEAR 清掉残留的 encrypted_smtp_password，保证账号状态与备份一致
+	if strings.TrimSpace(in.SMTPPassword) == "" {
+		if existing, gErr := s.GetAccount(existingID); gErr == nil && existing != nil && strings.TrimSpace(existing.EncryptedSMTPPassword) != "" {
+			in.SMTPPassword = "CLEAR"
+		}
 	}
 	updated, err := s.UpdateAccount(existingID, in)
 	if err != nil {

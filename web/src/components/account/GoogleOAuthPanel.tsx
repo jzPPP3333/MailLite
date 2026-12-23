@@ -109,6 +109,8 @@ export const GoogleOAuthPanel: React.FC<GoogleOAuthPanelProps> = ({
 
   const pollTimerRef = useRef<number | null>(null);
   const activeFlowIdRef = useRef<string | null>(null);
+  // 请求代际：每次发起授权/取消/切换账号/切换输入方式/unmount 都递增，用于丢弃在途响应并注销已启动的后端 flow
+  const startGenerationRef = useRef(0);
   const onAuthorizedRef = useRef(onAuthorized);
   const mountedRef = useRef(true);
   onAuthorizedRef.current = onAuthorized;
@@ -190,6 +192,7 @@ export const GoogleOAuthPanel: React.FC<GoogleOAuthPanelProps> = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      startGenerationRef.current += 1;
       stopPolling();
       const flowId = activeFlowIdRef.current;
       activeFlowIdRef.current = null;
@@ -199,10 +202,16 @@ export const GoogleOAuthPanel: React.FC<GoogleOAuthPanelProps> = ({
     };
   }, [stopPolling]);
 
-  // 切换编辑账号时重置本地授权流状态
+  // 切换编辑账号时重置本地授权流状态，并注销旧账号已启动的授权 flow（释放本地回调端口）
   useEffect(() => {
+    startGenerationRef.current += 1;
     stopPolling();
+    const flowId = activeFlowIdRef.current;
     activeFlowIdRef.current = null;
+    if (flowId) {
+      void api.cancelGoogleOAuthFlow(flowId).catch(() => null);
+    }
+    setStarting(false);
     setFlow(null);
     setFlowError('');
     setManualCallbackInput('');
@@ -276,13 +285,16 @@ export const GoogleOAuthPanel: React.FC<GoogleOAuthPanelProps> = ({
       );
       return;
     }
+    const generation = ++startGenerationRef.current;
     setStarting(true);
     setFlowError('');
     setFlow(null);
     setDefaultSavedMsg('');
     try {
       if (saveDefaultConfig && cid) {
-        await saveDefaults();
+        const saved = await saveDefaults();
+        if (!saved) return;
+        if (!mountedRef.current || startGenerationRef.current !== generation) return;
       }
       const snap = await api.startGoogleOAuth({
         account_id: editingAccount?.id,
@@ -292,7 +304,13 @@ export const GoogleOAuthPanel: React.FC<GoogleOAuthPanelProps> = ({
         proxy_mode: proxyMode,
         custom_proxy: proxyMode === 'custom' ? customProxy.trim() : undefined,
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || startGenerationRef.current !== generation) {
+        // 弹窗关闭、切换账号或切到手动 Token 页时请求才返回：立即注销后端 flow，避免本地回调端口泄漏
+        if (snap && snap.flow_id) {
+          void api.cancelGoogleOAuthFlow(snap.flow_id).catch(() => null);
+        }
+        return;
+      }
       setFlow(snap);
       activeFlowIdRef.current = snap.flow_id;
       startPolling(snap.flow_id);
@@ -304,21 +322,23 @@ export const GoogleOAuthPanel: React.FC<GoogleOAuthPanelProps> = ({
         void openExternalUrl(snap.auth_url);
       }
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || startGenerationRef.current !== generation) return;
       setFlowError(
         err instanceof Error
           ? err.message
           : tr('发起 Google 授权失败', 'Failed to start Google authorization')
       );
     } finally {
-      if (mountedRef.current) setStarting(false);
+      if (mountedRef.current && startGenerationRef.current === generation) setStarting(false);
     }
   };
 
   const handleCancelFlow = async () => {
+    startGenerationRef.current += 1;
     const flowId = flow?.flow_id || activeFlowIdRef.current;
     stopPolling();
     activeFlowIdRef.current = null;
+    if (mountedRef.current) setStarting(false);
     if (flowId) {
       try {
         await api.cancelGoogleOAuthFlow(flowId);
@@ -623,8 +643,14 @@ export const GoogleOAuthPanel: React.FC<GoogleOAuthPanelProps> = ({
               onInputSourceChange(tab.key);
               setFlowError('');
               if (tab.key !== 'browser') {
+                startGenerationRef.current += 1;
                 stopPolling();
+                const pendingFlowId = flow?.flow_id || activeFlowIdRef.current;
                 activeFlowIdRef.current = null;
+                setStarting(false);
+                if (pendingFlowId) {
+                  void api.cancelGoogleOAuthFlow(pendingFlowId).catch(() => null);
+                }
               }
             }}
             className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${

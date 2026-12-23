@@ -225,7 +225,10 @@ func refreshGoogleCredentialsWithClient(
 	scopes := googleScopesForCredential(cred.Scope)
 	scopeStr := strings.Join(scopes, " ")
 	conf := newGoogleOAuth2Config(cid, secret, "", scopes)
-	ctx2 := oauth2ContextWithHTTPClient(ctx, httpCli, scopeStr)
+	// Google refresh_token 端点只接受原授权范围内已授予的 scope；cred.Scope 为空（如外部导入仅含 Gmail 权限的令牌）时
+	// 严禁补齐 openid email profile 等未授权 scope，否则会直接返回 400 invalid_scope
+	refreshScope := strings.Join(strings.Fields(strings.TrimSpace(cred.Scope)), " ")
+	ctx2 := oauth2ContextWithHTTPClient(ctx, httpCli, refreshScope)
 	tk, rErr := conf.TokenSource(ctx2, &oauth2.Token{
 		RefreshToken: strings.TrimSpace(cred.RefreshToken),
 	}).Token()

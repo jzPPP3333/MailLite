@@ -180,6 +180,25 @@ func InferSMTPTarget(provider, email, imapHost string) (host string, port int, i
 	}
 }
 
+// accountHasExternalSMTPConfig 判断账号是否显式配置了独立第三方 SMTP 主机或独立 SMTP 密码；
+// 微软官方 SMTP 端点（smtp.office365.com 等）不算外部 SMTP，仍允许走 Graph 443 发信。
+func accountHasExternalSMTPConfig(acc *store.Account) bool {
+	if acc == nil {
+		return false
+	}
+	return !isMicrosoftOfficialSMTPHost(acc.SMTPHost) || strings.TrimSpace(acc.EncryptedSMTPPassword) != ""
+}
+
+// isMicrosoftOfficialSMTPHost 判断 SMTPHost 是否为空或微软官方 Outlook/Microsoft 365 SMTP 端点。
+func isMicrosoftOfficialSMTPHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "", "smtp.office365.com", "smtp-mail.outlook.com", "smtp.outlook.com", "smtp.partner.outlook.cn":
+		return true
+	default:
+		return false
+	}
+}
+
 // ResolveAccountSMTPTarget 优先应用账号自定义 SMTPHost/SMTPPort 覆盖，未配置时零门槛回退 InferSMTPTarget 自动推导
 func ResolveAccountSMTPTarget(acc *store.Account) (host string, port int, implicitTLS bool) {
 	if acc == nil {
@@ -595,7 +614,9 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 	hasDedicatedSMTPPwd := strings.TrimSpace(acc.EncryptedSMTPPassword) != ""
 	isOAuth := acc.AuthType == store.AuthTypeOAuth2
 	isMSGraph := isOAuth && isMicrosoftOAuthAccount(acc)
-	preferGraph := isMSGraph && strings.EqualFold(strings.TrimSpace(acc.PreferredTransport), "graph")
+	// 用户显式配置了独立第三方 SMTP 主机或独立 SMTP 密码时保持外部 SMTP 解耦语义，不被 Graph 通道绕过或静默回落
+	hasExternalSMTPConfig := accountHasExternalSMTPConfig(acc)
+	preferGraph := isMSGraph && !hasExternalSMTPConfig && strings.EqualFold(strings.TrimSpace(acc.PreferredTransport), "graph")
 	useOAuthSMTP := isOAuth && !hasDedicatedSMTPPwd
 	authUsername := strings.TrimSpace(acc.Email)
 	if smtpUsername != "" {
@@ -636,6 +657,7 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 		fromEmail:   resolvedIdentity.Email,
 		to:          toList,
 		cc:          ccList,
+		bcc:         bccList,
 		replyTo:     replyToAddrs,
 		subject:     subject,
 		textBody:    bodyText,
@@ -682,8 +704,12 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 				openReaderAt: pa.openReaderAt,
 			})
 		}
-		if len(rawMIMEForGraph) == 0 && mimeOpts.estimatedEncodedSize() <= graphSendMIMEMaxBytes {
-			if rendered, rErr := renderOutgoingMIME(mimeOpts); rErr == nil {
+		// Graph MIME 模式完全依赖报文头决定投递目标，只在进行 Graph 提交的临时副本中写入 Bcc，
+		// 既保证密送收件人实际投递，又不让 SMTP / 已发送回写 / IMAP 原信路径泄漏 Bcc 头
+		graphMimeOpts := mimeOpts
+		graphMimeOpts.includeBcc = true
+		if len(rawMIMEForGraph) == 0 && graphMimeOpts.estimatedEncodedSize() <= graphSendMIMEMaxBytes {
+			if rendered, rErr := renderOutgoingMIME(graphMimeOpts); rErr == nil {
 				rawMIMEForGraph = rendered
 			}
 		}
@@ -744,7 +770,7 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 		}
 	}
 	if smtpErr != nil {
-		if isMSGraph && ctx.Err() == nil {
+		if isMSGraph && !hasExternalSMTPConfig && ctx.Err() == nil {
 			// Microsoft OAuth2 账号 SMTP 端口被代理封锁或 SMTP AUTH 被禁用时，自动切换 443 Graph 发信
 			if gErr := sendViaGraph(); gErr != nil {
 				return nil, fmt.Errorf("%v；Microsoft Graph 443 发信回退也失败: %w", smtpErr, gErr)
@@ -1122,10 +1148,13 @@ func sanitizeAttachmentContentType(raw string) string {
 }
 
 type outgoingMIMEOptions struct {
-	fromName    string
-	fromEmail   string
-	to          []*netmail.Address
-	cc          []*netmail.Address
+	fromName  string
+	fromEmail string
+	to        []*netmail.Address
+	cc        []*netmail.Address
+	bcc       []*netmail.Address
+	// includeBcc 仅在 Microsoft Graph MIME 提交副本中为 true；SMTP/已发送回写默认严禁输出 Bcc 头
+	includeBcc  bool
 	replyTo     []*netmail.Address
 	subject     string
 	textBody    string
@@ -1195,7 +1224,8 @@ func cleanAddressList(input []*netmail.Address) []*netmail.Address {
 	return out
 }
 
-// writeOutgoingMIME 通过 go-message/mail 流式写出 RFC 5322/MIME 出站邮件（严禁接收或输出 Bcc 头，防止密送名单泄漏）
+// writeOutgoingMIME 通过 go-message/mail 流式写出 RFC 5322/MIME 出站邮件（默认严禁输出 Bcc 头，防止密送名单泄漏；
+// 仅当 opts.includeBcc 为 true 的 Microsoft Graph MIME 提交副本才写入 Bcc）
 func writeOutgoingMIME(w io.Writer, opts outgoingMIMEOptions) error {
 	var h gomail.Header
 	fromEmail := cleanMIMEHeaderValue(opts.fromEmail)
@@ -1211,6 +1241,11 @@ func writeOutgoingMIME(w io.Writer, opts outgoingMIMEOptions) error {
 	h.SetAddressList("To", toAddrs)
 	if ccAddrs := cleanAddressList(opts.cc); len(ccAddrs) > 0 {
 		h.SetAddressList("Cc", ccAddrs)
+	}
+	if opts.includeBcc {
+		if bccAddrs := cleanAddressList(opts.bcc); len(bccAddrs) > 0 {
+			h.SetAddressList("Bcc", bccAddrs)
+		}
 	}
 	if replyToAddrs := cleanAddressList(opts.replyTo); len(replyToAddrs) > 0 {
 		h.SetAddressList("Reply-To", replyToAddrs)

@@ -371,7 +371,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUnlockAuth(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth && !s.isForwardAuthAuthenticated(r) {
 		writeError(w, http.StatusForbidden, "仅允许在管理端解除登录冷却锁定")
 		return
 	}
@@ -497,7 +497,7 @@ func (s *Server) handleGenerateAPIToken(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth && !s.isForwardAuthAuthenticated(r) {
 		writeError(w, http.StatusForbidden, "仅允许在管理端配置两步验证")
 		return
 	}
@@ -523,7 +523,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth && !s.isForwardAuthAuthenticated(r) {
 		writeError(w, http.StatusForbidden, "仅允许在管理端开启两步验证")
 		return
 	}
@@ -558,7 +558,7 @@ func (s *Server) handleTOTPEnable(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRequest(r) && !s.cfg.RequireAuth {
+	if !isLoopbackRequest(r) && !s.cfg.RequireAuth && !s.isForwardAuthAuthenticated(r) {
 		writeError(w, http.StatusForbidden, "仅允许在管理端关闭两步验证")
 		return
 	}

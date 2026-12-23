@@ -57,7 +57,8 @@ func (s *Server) requireRemoteAdminAuth(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusInternalServerError, "读取安全配置失败")
 		return false
 	}
-	if strings.TrimSpace(cfg.AccessPIN) == "" {
+	// 与主路由鉴权口径保持一致：仅开启 2FA（无 PIN）时也应校验已登录 Cookie，而不是误判为局域网免密直接 403
+	if strings.TrimSpace(cfg.AccessPIN) == "" && !isTOTPRequired(cfg) {
 		writeError(w, http.StatusForbidden, fmt.Sprintf("局域网免密访问模式下禁止%s，请先在本机「设置」中设置访问口令 (PIN)", actionDesc))
 		return false
 	}

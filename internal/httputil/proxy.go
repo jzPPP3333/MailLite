@@ -199,6 +199,9 @@ func NewProxyTransport(proxyRaw string, directDialer DialContextFunc) (*http.Tra
 	tr := &http.Transport{
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   4,
 	}
 
 	if u == nil {
@@ -241,6 +244,12 @@ func NewProxyClient(proxyRaw string, timeout time.Duration, directDialer DialCon
 	tr, err := NewProxyTransport(proxyRaw, directDialer)
 	if err != nil {
 		return nil, err
+	}
+	// 该构造器服务于短生命周期请求：关闭 Keep-Alive 并兜底空闲超时，
+	// 避免一次性 Transport 把空闲连接与读协程长期滞留在进程内（Go 中 IdleConnTimeout==0 表示永不过期）
+	tr.DisableKeepAlives = true
+	if tr.IdleConnTimeout <= 0 {
+		tr.IdleConnTimeout = 10 * time.Second
 	}
 	return &http.Client{
 		Transport: tr,
@@ -360,6 +369,13 @@ type pinnedHTTPProxyRoundTripper struct {
 	resolvePinned func(host string) (netip.AddrPort, error)
 }
 
+// CloseIdleConnections 让 http.Client.CloseIdleConnections 能穿透到内层 Transport 清理空闲连接
+func (p *pinnedHTTPProxyRoundTripper) CloseIdleConnections() {
+	if p != nil && p.base != nil {
+		p.base.CloseIdleConnections()
+	}
+}
+
 func (p *pinnedHTTPProxyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "http") {
 		return p.base.RoundTrip(req)
@@ -474,6 +490,8 @@ func NewPinnedPublicTransport(
 			Proxy:                 nil, // 显式禁用环境变量代理，防止 direct 绕过本地 Control 守护
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 15 * time.Second,
+			DisableKeepAlives:     true,
+			IdleConnTimeout:       10 * time.Second,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				ap, rErr := resolvePinned(extractHost(addr))
 				if rErr != nil || !ap.IsValid() {
@@ -488,6 +506,8 @@ func NewPinnedPublicTransport(
 		Proxy:                 nil,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
+		DisableKeepAlives:     true,
+		IdleConnTimeout:       10 * time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			ap, rErr := resolvePinned(extractHost(addr))
 			if rErr != nil || !ap.IsValid() {

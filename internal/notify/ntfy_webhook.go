@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -266,8 +267,9 @@ func buildSafeNotifyHTTPClient() *http.Client {
 		Proxy:                 nil,
 		DialContext:           safeDial,
 		ForceAttemptHTTP2:     true,
+		DisableKeepAlives:     true,
 		TLSHandshakeTimeout:   10 * time.Second,
-		IdleConnTimeout:       30 * time.Second,
+		IdleConnTimeout:       10 * time.Second,
 		MaxIdleConns:          8,
 		MaxIdleConnsPerHost:   4,
 		ExpectContinueTimeout: 2 * time.Second,
@@ -303,7 +305,8 @@ func buildSafeNotifyHTTPClientWithProxy(proxyURL string) (*http.Client, error) {
 			if splitErr != nil {
 				return nil, splitErr
 			}
-			if _, vErr := validateNotifyTargetURL(ctx, "https://"+host); vErr != nil {
+			// net.SplitHostPort 拆出的是裸 IPv6 字面量，必须经 net.JoinHostPort 补方括号才能构造合法 URL
+			if _, vErr := validateNotifyTargetURL(ctx, "https://"+net.JoinHostPort(host, "443")); vErr != nil {
 				return nil, vErr
 			}
 			return socksDial(ctx, network, addr)
@@ -313,6 +316,34 @@ func buildSafeNotifyHTTPClientWithProxy(proxyURL string) (*http.Client, error) {
 		return http.ErrUseLastResponse
 	}
 	return cli, nil
+}
+
+// sanitizeNotifyHeaderValue 去除 CR/LF/TAB 等控制字符并折叠空白，防止邮件发件人/主题注入非法 HTTP 头
+func sanitizeNotifyHeaderValue(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// encodeNotifyHeaderValue 对含非 ASCII 字符的头值做 RFC 2047 UTF-8 Q 编码，纯 ASCII 原样返回
+func encodeNotifyHeaderValue(raw string) string {
+	hasNonASCII := false
+	for i := 0; i < len(raw); i++ {
+		if raw[i] >= 0x80 {
+			hasNonASCII = true
+			break
+		}
+	}
+	if !hasNonASCII {
+		return raw
+	}
+	return mime.QEncoding.Encode("utf-8", raw)
 }
 
 func filterNotifyMessages(msgs []store.MessageSummary, onlyOTP bool) []store.MessageSummary {
@@ -390,6 +421,8 @@ func SendNtfyNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 			title = tag + " " + title
 		}
 		title = truncateRunes(title, 90)
+		// HTTP 头禁止控制字符，非 ASCII 标题按 RFC 2047 编码后再放入 Title 头，避免发件人/主题含换行或中文被拒收
+		title = encodeNotifyHeaderValue(sanitizeNotifyHeaderValue(title))
 
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), strings.NewReader(notifyMessageBody(m)))
 		if reqErr != nil {
