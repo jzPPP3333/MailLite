@@ -403,8 +403,18 @@ function assert(cond: unknown, msg: string): void {
     '/tg 四方栏（App 与功能菜单）内不应再包含切换三栏选项'
   );
   assert(
+    !appMenuBody.includes('onMarkAllChatsRead') &&
+      !appMenuBody.includes('一键全部已读') &&
+      !appMenuBody.includes('Mark all as read'),
+    '/tg 四方栏（App 与功能菜单）内不应再包含一键全部已读选项'
+  );
+  assert(
     topBarSrc.includes('data-tg-classic-entry="1"'),
     '/tg 二级控制条右侧独立切换三栏胶囊入口应继续保留'
+  );
+  assert(
+    topBarSrc.includes('data-tg-mark-all-read="1"'),
+    '/tg 二级控制条右侧停靠区应提供一键已读入口'
   );
 }
 
