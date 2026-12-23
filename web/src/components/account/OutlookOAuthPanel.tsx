@@ -55,6 +55,7 @@ export interface OutlookOAuthPanelProps {
   email: string;
   proxyMode: string;
   customProxy: string;
+  preferredTransport: 'auto' | 'imap' | 'graph';
   globalClientId: string;
   globalTenant: string;
   inputSource: 'browser' | 'token';
@@ -118,6 +119,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
   email,
   proxyMode,
   customProxy,
+  preferredTransport,
   globalClientId,
   globalTenant,
   inputSource,
@@ -552,6 +554,7 @@ export const OutlookOAuthPanel: React.FC<OutlookOAuthPanelProps> = ({
         proxy_mode: proxyMode,
         custom_proxy: customProxy.trim() || undefined,
         include_smtp: !IS_LITE_EDITION,
+        preferred_transport: preferredTransport,
       });
       if (
         !shouldCommitStartedOAuthFlow({

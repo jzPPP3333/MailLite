@@ -885,6 +885,14 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		return m.probeMicrosoftGraphInboxWithToken(ctx, virtualAcc, cred.GraphAccessToken, routeDesc, authType, time.Now())
 	}
 
+	start := time.Now()
+	if authType == store.AuthTypeOAuth2 && isMSContext && preferredTransport == "graph" {
+		// 显式 Graph 传输账号只验证 Graph 受众令牌，避免提前触发无关的 Outlook IMAP 刷新失败
+		if res, ok := graphProbe(); ok {
+			res.LatencyMs = time.Since(start).Milliseconds()
+			return res
+		}
+	}
 	if authType == store.AuthTypeOAuth2 {
 		var tErr error
 		oauthToken, tErr = resolveOAuthToken(false)
@@ -935,13 +943,6 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 		}
 	}
 
-	start := time.Now()
-	if authType == store.AuthTypeOAuth2 && isMSContext && preferredTransport == "graph" {
-		if res, ok := graphProbe(); ok {
-			res.LatencyMs = time.Since(start).Milliseconds()
-			return res
-		}
-	}
 	dialAndAuth := func(token string) (*imapclient.Client, net.Conn, error) {
 		c, raw, dErr := DialIMAPTLS(ctx, host, port, proxyUsed, nil)
 		if dErr != nil {

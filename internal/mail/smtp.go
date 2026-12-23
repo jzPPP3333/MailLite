@@ -591,6 +591,8 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 	smtpUsername := strings.TrimSpace(acc.SMTPUsername)
 	hasDedicatedSMTPPwd := strings.TrimSpace(acc.EncryptedSMTPPassword) != ""
 	isOAuth := acc.AuthType == store.AuthTypeOAuth2
+	isMSGraph := isOAuth && isMicrosoftOAuthAccount(acc)
+	preferGraph := isMSGraph && strings.EqualFold(strings.TrimSpace(acc.PreferredTransport), "graph")
 	useOAuthSMTP := isOAuth && !hasDedicatedSMTPPwd
 	authUsername := strings.TrimSpace(acc.Email)
 	if smtpUsername != "" {
@@ -605,7 +607,9 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 	}
 	var pwd, oauthToken string
 	var err error
-	if useOAuthSMTP {
+	if preferGraph {
+		// 显式 Graph 传输只使用 Graph 受众令牌，绝不在发信前额外请求 Outlook IMAP 令牌或解密 SMTP 凭据
+	} else if useOAuthSMTP {
 		oauthToken, _, err = m.GetValidOAuthAccessToken(ctx, acc, false)
 		if err != nil {
 			return nil, fmt.Errorf("获取发件账号 OAuth2 访问令牌失败: %w", err)
@@ -653,8 +657,6 @@ func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingM
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
 	smtpHost, smtpPort, implicitTLS := ResolveAccountSMTPTarget(acc)
 	isDemoSandbox := store.IsDemoAccount(acc) && strings.EqualFold(strings.TrimSpace(acc.SMTPHost), store.DemoSandboxSMTPHost)
-	isMSGraph := isOAuth && isMicrosoftOAuthAccount(acc)
-	preferGraph := isMSGraph && strings.EqualFold(strings.TrimSpace(acc.PreferredTransport), "graph")
 	sentViaGraph := false
 	var rawMIMEForGraph []byte
 

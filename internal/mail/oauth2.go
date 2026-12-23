@@ -102,6 +102,32 @@ func DefaultOutlookScopes(includeSMTP bool) string {
 	}, " ")
 }
 
+// OutlookOAuthScopesForTransport 按目标传输通道选择 Microsoft 授权作用域。
+// outlook.office.com IMAP/SMTP 与 graph.microsoft.com 受众互斥，绝不混在同一次授权请求中。
+func OutlookOAuthScopesForTransport(includeSMTP bool, preferredTransport string) string {
+	if strings.EqualFold(strings.TrimSpace(preferredTransport), "graph") {
+		return strings.Join(DefaultMicrosoftGraphScopes(includeSMTP), " ")
+	}
+	return DefaultOutlookScopes(includeSMTP)
+}
+
+func isMicrosoftGraphScoped(scope string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(scope)), "graph.microsoft.com")
+}
+
+// ensureGraphTokenFromAccessToken 兼容仅保存标准访问令牌字段的 Graph 授权票据。
+func ensureGraphTokenFromAccessToken(cred *store.OAuthCredentials) {
+	if cred == nil || strings.TrimSpace(cred.GraphAccessToken) != "" {
+		return
+	}
+	if strings.TrimSpace(cred.AccessToken) == "" || !isMicrosoftGraphScoped(cred.Scope) {
+		return
+	}
+	cred.GraphAccessToken = strings.TrimSpace(cred.AccessToken)
+	cred.GraphScope = strings.TrimSpace(cred.Scope)
+	cred.GraphExpiresAt = cred.ExpiresAt
+}
+
 // Microsoft Graph 邮件委派作用域（与 outlook.office.com IMAP 受众互斥，绝不混入同一授权请求）
 const (
 	ScopeMicrosoftGraphMailReadWrite = "https://graph.microsoft.com/Mail.ReadWrite"
@@ -953,6 +979,11 @@ func (m *Manager) RefreshAccountOAuthIfNeeded(ctx context.Context, accountID int
 	if err != nil || acc.AuthType != store.AuthTypeOAuth2 || !acc.Enabled {
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(acc.PreferredTransport), "graph") && isMicrosoftOAuthAccount(acc) {
+		// 显式 Graph 传输只维护 Graph 受众令牌，绝不按 Outlook IMAP 作用域请求刷新
+		_, _, _ = m.GetValidMicrosoftGraphAccessToken(ctx, acc, false)
+		return
+	}
 	if acc.OAuthExpiresAt != nil && time.Now().UTC().Add(8*time.Minute).Before(*acc.OAuthExpiresAt) {
 		return
 	}
@@ -979,6 +1010,10 @@ func (m *Manager) ResolveOAuthCredentialsFromInput(ctx context.Context, in *stor
 		return nil, errors.New("请求参数为空")
 	}
 	settings, _ := m.store.GetSettings()
+	preferGraphTransport := false
+	if in.PreferredTransport != nil {
+		preferGraphTransport = strings.EqualFold(strings.TrimSpace(*in.PreferredTransport), "graph")
+	}
 
 	if ticketID := strings.TrimSpace(in.OAuthTicket); ticketID != "" {
 		cred, resolvedEmail, err := m.PeekOAuthTicket(ticketID)
@@ -1012,6 +1047,48 @@ func (m *Manager) ResolveOAuthCredentialsFromInput(ctx context.Context, in *stor
 			if strings.TrimSpace(in.OAuthClientSecret) == "" {
 				in.OAuthClientSecret = strings.TrimSpace(settings.GoogleClientSecret)
 			}
+		}
+		if provider != "google" && (preferGraphTransport || isMicrosoftGraphScoped(cred.Scope)) {
+			ensureGraphTokenFromAccessToken(cred)
+			if forceRefresh || !isCachedOAuthTokenReusable(cred.GraphAccessToken, cred.GraphExpiresAt) {
+				httpCli, _, err := newOAuthHTTPClient(in.ProxyMode, in.CustomProxy, settings.GlobalProxy, 20*time.Second)
+				if err != nil {
+					return nil, err
+				}
+				clientID, tenant := resolveEffectiveOutlookClientAndTenant(in.OAuthClientID, in.OAuthTenant, cred, settings)
+				updated, rErr := refreshMicrosoftGraphCredentialsWithClient(ctx, httpCli, cred, clientID, tenant)
+				if rErr != nil {
+					return nil, rErr
+				}
+				updated.AccessToken = updated.GraphAccessToken
+				updated.Scope = updated.GraphScope
+				updated.ExpiresAt = updated.GraphExpiresAt
+				m.updateOAuthTicketCredentials(ticketID, updated)
+				cred = updated
+			}
+			graphToken := strings.TrimSpace(cred.GraphAccessToken)
+			if graphToken == "" {
+				return nil, errors.New("缺少有效的 Microsoft Graph 访问令牌，请重新授权")
+			}
+			graphScope := strings.TrimSpace(cred.GraphScope)
+			if graphScope == "" {
+				graphScope = strings.TrimSpace(cred.Scope)
+			}
+			graphExpiry := cred.GraphExpiresAt
+			if graphExpiry.IsZero() {
+				graphExpiry = cred.ExpiresAt
+			}
+			in.OAuthProvider = cred.Provider
+			in.OAuthClientID = cred.ClientID
+			in.OAuthTenant = cred.Tenant
+			in.OAuthClientSecret = cred.ClientSecret
+			in.OAuthRefreshToken = cred.RefreshToken
+			in.OAuthAccessToken = graphToken
+			in.OAuthScope = graphScope
+			if !graphExpiry.IsZero() {
+				in.OAuthExpiresAt = graphExpiry.UTC().Format(time.RFC3339)
+			}
+			return cred, nil
 		}
 		if !forceRefresh && isCachedOAuthTokenReusable(cred.AccessToken, cred.ExpiresAt) &&
 			isAccessTokenSuitableForProvider(provider, cred.AccessToken, cred.Scope) {
@@ -1082,6 +1159,30 @@ func (m *Manager) ResolveOAuthCredentialsFromInput(ctx context.Context, in *stor
 			cred.ExpiresAt = t.UTC()
 		}
 	}
+	if provider != "google" && (preferGraphTransport || isMicrosoftGraphScoped(cred.Scope)) {
+		httpCli, _, err := newOAuthHTTPClient(in.ProxyMode, in.CustomProxy, settings.GlobalProxy, 20*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		clientID, tenant := resolveEffectiveOutlookClientAndTenant(in.OAuthClientID, in.OAuthTenant, cred, settings)
+		updated, rErr := refreshMicrosoftGraphCredentialsWithClient(ctx, httpCli, cred, clientID, tenant)
+		if rErr != nil {
+			return nil, rErr
+		}
+		in.OAuthProvider = updated.Provider
+		in.OAuthClientID = updated.ClientID
+		in.OAuthTenant = updated.Tenant
+		in.OAuthRefreshToken = updated.RefreshToken
+		in.OAuthAccessToken = updated.GraphAccessToken
+		in.OAuthScope = updated.GraphScope
+		if !updated.GraphExpiresAt.IsZero() {
+			in.OAuthExpiresAt = updated.GraphExpiresAt.UTC().Format(time.RFC3339)
+		}
+		updated.AccessToken = updated.GraphAccessToken
+		updated.Scope = updated.GraphScope
+		updated.ExpiresAt = updated.GraphExpiresAt
+		return updated, nil
+	}
 	if !forceRefresh && isCachedOAuthTokenReusable(cred.AccessToken, cred.ExpiresAt) &&
 		isAccessTokenSuitableForProvider(provider, cred.AccessToken, cred.Scope) {
 		return cred, nil
@@ -1130,6 +1231,7 @@ func (m *Manager) ResolveInlineMicrosoftGraphCredentials(ctx context.Context, in
 		}
 		cp := *ticketCred
 		cred = &cp
+		ensureGraphTokenFromAccessToken(cred)
 		if strings.TrimSpace(in.Email) == "" && resolvedEmail != "" {
 			in.Email = resolvedEmail
 		}
@@ -1218,16 +1320,17 @@ func SetOutlookOAuthBaseURLForTest(base string) func() {
 
 // StartOutlookAuthInput 启动交互式微软 OAuth2 授权请求
 type StartOutlookAuthInput struct {
-	Mode         string `json:"mode"` // "pkce" | "device_code"
-	AccountID    int64  `json:"account_id,omitempty"`
-	Email        string `json:"email,omitempty"`
-	ClientID     string `json:"client_id,omitempty"`
-	ClientSecret string `json:"client_secret,omitempty"`
-	Tenant       string `json:"tenant,omitempty"`
-	RedirectURI  string `json:"redirect_uri,omitempty"`
-	ProxyMode    string `json:"proxy_mode,omitempty"`
-	CustomProxy  string `json:"custom_proxy,omitempty"`
-	IncludeSMTP  *bool  `json:"include_smtp,omitempty"`
+	Mode               string `json:"mode"` // "pkce" | "device_code"
+	AccountID          int64  `json:"account_id,omitempty"`
+	Email              string `json:"email,omitempty"`
+	ClientID           string `json:"client_id,omitempty"`
+	ClientSecret       string `json:"client_secret,omitempty"`
+	Tenant             string `json:"tenant,omitempty"`
+	RedirectURI        string `json:"redirect_uri,omitempty"`
+	ProxyMode          string `json:"proxy_mode,omitempty"`
+	CustomProxy        string `json:"custom_proxy,omitempty"`
+	IncludeSMTP        *bool  `json:"include_smtp,omitempty"`
+	PreferredTransport string `json:"preferred_transport,omitempty"`
 }
 
 // OutlookAuthFlowSnapshot 向前端暴露的脱敏授权流进度（绝对不返回明文 Token/Secret/CodeVerifier）
@@ -1715,11 +1818,13 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 	settings, _ := m.store.GetSettings()
 
 	var existingCred *store.OAuthCredentials
+	existingTransport := ""
 	proxyMode := strings.TrimSpace(in.ProxyMode)
 	customProxy := strings.TrimSpace(in.CustomProxy)
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	if in.AccountID > 0 {
 		if acc, err := m.store.GetAccount(in.AccountID); err == nil {
+			existingTransport = acc.PreferredTransport
 			if email == "" {
 				email = acc.Email
 			}
@@ -1776,7 +1881,11 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 	if in.IncludeSMTP != nil {
 		includeSMTP = *in.IncludeSMTP && !config.IsLite
 	}
-	scope := DefaultOutlookScopes(includeSMTP)
+	preferredTransport := strings.TrimSpace(in.PreferredTransport)
+	if preferredTransport == "" {
+		preferredTransport = existingTransport
+	}
+	scope := OutlookOAuthScopesForTransport(includeSMTP, preferredTransport)
 
 	flowID, err := randomBase64URL(18)
 	if err != nil {
@@ -2348,7 +2457,47 @@ func (m *Manager) finalizeFlowWithTokenResponse(ctx context.Context, httpCli *ht
 
 	// 若首次换票因附带 OIDC 作用域（openid/email/profile）被微软签出 Graph 受众或缺 IMAP 权限的访问令牌，
 	// 立即利用刚获取的 RefreshToken 按纯净邮件协议作用域补换一次真正可用于 Outlook IMAP/SMTP 的 AccessToken。
-	if httpCli != nil && !isTokenSuitableForOutlookIMAP(cred.AccessToken, cred.Scope) {
+	if strings.Contains(strings.ToLower(flowScope), "graph.microsoft.com") {
+		// 显式 Graph 传输授权：Graph 与 Outlook IMAP 受众互斥，只固化 Graph 受众令牌，绝不按 IMAP/SMTP 作用域补换
+		graphScope := strings.TrimSpace(cred.Scope)
+		if !strings.Contains(strings.ToLower(graphScope), "graph.microsoft.com") {
+			graphScope = strings.TrimSpace(flowScope)
+		}
+		tokenHasGraphScope := strings.Contains(strings.ToLower(strings.TrimSpace(cred.Scope)), "graph.microsoft.com")
+		if tokenHasGraphScope {
+			cred.GraphAccessToken = strings.TrimSpace(cred.AccessToken)
+			cred.GraphScope = graphScope
+			cred.GraphExpiresAt = exp
+		} else if httpCli != nil {
+			refreshed, rErr := refreshMicrosoftGraphCredentialsWithClient(ctx, httpCli, cred, clientID, tenant)
+			if rErr != nil {
+				fl.mu.Lock()
+				if fl.status == "pending" || fl.status == "exchanging" {
+					fl.status = "failed"
+					fl.errMsg = rErr.Error()
+				}
+				fl.clientSecret = ""
+				fl.mu.Unlock()
+				m.notifyOAuthFlowUpdated(fl.id, "failed")
+				return rErr
+			}
+			if refreshed != nil {
+				cred = refreshed
+				graphScope = strings.TrimSpace(refreshed.GraphScope)
+				if !refreshed.GraphExpiresAt.IsZero() {
+					exp = refreshed.GraphExpiresAt
+				}
+				// 仅 Graph 作用域账号：标准字段也同步为 Graph 令牌，保证票据保存到账号时元数据与有效期正确
+				cred.AccessToken = strings.TrimSpace(refreshed.GraphAccessToken)
+				cred.Scope = graphScope
+				cred.ExpiresAt = exp
+				scope = graphScope
+				if resolvedEmail == "" {
+					resolvedEmail = extractEmailFromTokens("", cred.AccessToken)
+				}
+			}
+		}
+	} else if httpCli != nil && !isTokenSuitableForOutlookIMAP(cred.AccessToken, cred.Scope) {
 		mailCred := *cred
 		mailCred.Scope = stripOIDCScopes(flowScope)
 		refreshed, rErr := refreshOutlookCredentialsWithClient(ctx, httpCli, &mailCred, clientID, tenant)
