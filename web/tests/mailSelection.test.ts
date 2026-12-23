@@ -298,3 +298,34 @@ test('经典三栏顶栏常驻一键已读且 Web 端手机窄屏顶栏精简收
     'Web 端手机窄屏顶栏应提供更多操作菜单收拢低频项'
   );
 });
+
+test('经典三栏详情右栏（单封与聚合）顶栏启用容器查询并隔离防重叠', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const detailSrc = readFileSync(path.resolve(dir, '../src/components/MessageDetail.tsx'), 'utf8');
+  const threadSrc = readFileSync(path.resolve(dir, '../src/components/ClassicContactThreadView.tsx'), 'utf8');
+
+  const detailTopbarMatch = detailSrc.match(/classic-detail-topbar[\s\S]*?moreMenuRef/);
+  assert.ok(detailTopbarMatch, 'MessageDetail 应包含 classic-detail-topbar 顶栏区域');
+  const detailTopbar = detailTopbarMatch[0];
+  assert.ok(detailTopbar.includes('@container'), 'MessageDetail 顶栏应启用 @container 按右栏净宽自适应');
+  assert.ok(
+    /classic-detail-topbar[\s\S]*?<div className="[^"]*shrink-0[^"]*">/.test(detailTopbar),
+    'MessageDetail 顶栏左侧容器应锁定 shrink-0 避免被压窄溢出撞上右侧回复键'
+  );
+  assert.ok(detailTopbar.includes('hidden @[460px]:inline'), 'MessageDetail 回复按钮文字应在窄容器自动收为紧凑图标');
+  assert.ok(detailTopbar.includes('hidden @[580px]:inline'), 'MessageDetail 移动端返回按钮文字应在窄屏自动收为箭头图标');
+
+  const threadTopbarMatch = threadSrc.match(/classic-detail-topbar[\s\S]*?moreMenuRef/);
+  assert.ok(threadTopbarMatch, 'ClassicContactThreadView 应包含 classic-detail-topbar 顶栏区域');
+  const threadTopbar = threadTopbarMatch[0];
+  assert.ok(threadTopbar.includes('@container'), 'ClassicContactThreadView 顶栏应启用 @container 按右栏净宽自适应');
+  assert.ok(
+    /classic-detail-topbar[\s\S]*?<div className="[^"]*overflow-hidden[^"]*">/.test(threadTopbar),
+    'ClassicContactThreadView 顶栏左侧容器应启用 overflow-hidden 作为防重叠底线'
+  );
+  assert.ok(
+    threadTopbar.includes('hidden @[560px]:flex'),
+    'ClassicContactThreadView 联系人摘要应按容器宽度（而非视口宽度 sm:）决定显隐'
+  );
+  assert.ok(threadTopbar.includes('hidden @[460px]:inline'), 'ClassicContactThreadView 回复按钮文字应在窄容器自动收为紧凑图标');
+});

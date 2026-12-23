@@ -1074,7 +1074,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   }
 
   const iconBtnCls =
-    'p-1.5 rounded-lg text-[#66645E] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-[#F4F3EF] hover:bg-black/[0.05] dark:hover:bg-white/[0.075] transition-colors shrink-0 cursor-pointer';
+    'p-1 @[360px]:p-1.5 rounded-lg text-[#66645E] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-[#F4F3EF] hover:bg-black/[0.05] dark:hover:bg-white/[0.075] transition-colors shrink-0 cursor-pointer';
   const renderThreadSelectCheckbox = (
     msgId: number,
     checked: boolean,
@@ -1104,20 +1104,22 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     <main className={`${islandShellCls} flex flex-col min-w-0 h-full safe-area-top safe-area-bottom`}>
       {/* 顶栏：与单封视图严丝合缝齐平，左侧承接「单封 ⇄ 聚合」分段切换与联系人摘要，右侧收纳样式微切与更多选项 */}
       <div
-        className={`classic-detail-topbar classic-detail-surface relative z-30 ${
+        className={`classic-detail-topbar classic-detail-surface @container relative z-30 ${
           isTriIslands
             ? 'h-14 bg-white dark:bg-tg-canvas border-b border-[#eef1f6] dark:border-white/[0.08]'
             : 'h-12.5 bg-white dark:bg-[#1F1F23] border-b border-black/[0.055] dark:border-white/[0.065]'
-        } px-3.5 md:px-5 flex items-center justify-between gap-2 shrink-0 desktop-drag-region`}
+        } px-2 @[380px]:px-2.5 @[420px]:px-3.5 @[560px]:px-5 flex items-center justify-between gap-1 @[380px]:gap-1.5 @[420px]:gap-2 shrink-0 desktop-drag-region`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 @[420px]:gap-2 min-w-0 overflow-hidden">
           <button
             type="button"
             onClick={onBackMobile}
-            className="md:hidden inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-[#484641] dark:text-[#D4D2CC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
+            title={tr('返回列表', 'Back to list')}
+            aria-label={tr('返回列表', 'Back to list')}
+            className="md:hidden inline-flex items-center gap-1 p-1.5 @[580px]:px-2 rounded-lg text-xs font-medium text-[#484641] dark:text-[#D4D2CC] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] shrink-0 cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>{tr('返回', 'Back')}</span>
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span className="hidden @[580px]:inline">{tr('返回', 'Back')}</span>
           </button>
 
           {/* 单封 ⇄ 聚合 分段切换胶囊 */}
@@ -1139,7 +1141,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
               aria-selected={detailViewMode === 'single'}
               data-classic-detail-mode="single"
               onClick={() => onChangeDetailViewMode('single')}
-              className={`relative z-[1] px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`relative z-[1] whitespace-nowrap px-1.5 @[400px]:px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                 detailViewMode === 'single'
                   ? 'text-[#18181B] dark:text-[#F4F3EF]'
                   : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
@@ -1154,7 +1156,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
               aria-selected={detailViewMode === 'thread'}
               data-classic-detail-mode="thread"
               onClick={() => onChangeDetailViewMode('thread')}
-              className={`relative z-[1] inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+              className={`relative z-[1] whitespace-nowrap inline-flex items-center gap-1 px-1.5 @[400px]:px-2 py-1 rounded-[7px] text-[11.5px] font-medium transition-colors cursor-pointer ${
                 detailViewMode === 'thread'
                   ? 'text-[#18181B] dark:text-[#F4F3EF]'
                   : 'text-[#6A6862] dark:text-[#989690] hover:text-[#18181B] dark:hover:text-white'
@@ -1162,16 +1164,16 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
             >
               <span>{tr('聚合', 'Thread')}</span>
               {displayTotal > 0 && (
-                <span className="text-[10px] tabular-nums opacity-70">
+                <span className="hidden @[380px]:inline text-[10px] tabular-nums opacity-70">
                   {displayTotal}
                 </span>
               )}
             </button>
           </div>
 
-          <div className="hidden sm:block w-px h-4 bg-black/[0.08] dark:bg-white/[0.09] shrink-0" />
+          <div className="hidden @[560px]:block w-px h-4 bg-black/[0.08] dark:bg-white/[0.09] shrink-0" />
 
-          {/* 当前聚合联系人信息（点击在中栏聚焦目录） */}
+          {/* 当前聚合联系人信息（容器宽度充裕时展示，点击在中栏聚焦目录） */}
           <button
             type="button"
             disabled={!onViewContactMessages}
@@ -1184,7 +1186,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                   )
                 : headerName
             }
-            className={`hidden sm:flex items-center gap-2 min-w-0 px-1.5 py-1 rounded-lg transition-colors text-left ${
+            className={`hidden @[560px]:flex items-center gap-2 min-w-0 px-1.5 py-1 rounded-lg transition-colors text-left ${
               onViewContactMessages
                 ? 'hover:bg-black/[0.045] dark:hover:bg-white/[0.07] cursor-pointer'
                 : 'cursor-default'
@@ -1216,19 +1218,20 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           </button>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 @[420px]:gap-1 ml-auto shrink-0">
           {!IS_LITE_EDITION && onOpenComposeWithDraft && (
             <>
               <button
                 type="button"
                 onClick={handleHeaderReply}
                 title={tr('回复此联系人最新往来邮件', 'Reply to latest email')}
-                className="classic-outline-chip mh-pressable inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors cursor-pointer"
+                aria-label={tr('回复此联系人', 'Reply')}
+                className="classic-outline-chip mh-pressable inline-flex items-center gap-1.5 px-1.5 @[360px]:px-2 @[460px]:px-3 py-1.5 rounded-[8px] text-xs font-medium bg-[#F4F3EE] hover:bg-[#EAE8E0] dark:bg-[#2A2A2F] dark:hover:bg-[#333339] border border-black/[0.08] dark:border-white/[0.10] text-[#1C1B19] dark:text-[#F2F1ED] shadow-[0_1px_1px_rgba(24,24,27,0.03)] transition-colors shrink-0 cursor-pointer"
               >
-                <Reply className="w-3.5 h-3.5 stroke-[1.85]" />
-                <span>{tr('回复', 'Reply')}</span>
+                <Reply className="w-3.5 h-3.5 stroke-[1.85] shrink-0" />
+                <span className="hidden @[460px]:inline">{tr('回复', 'Reply')}</span>
               </button>
-              <div className="w-px h-4 bg-black/[0.08] dark:bg-white/[0.09] mx-0.5" />
+              <div className="hidden @[380px]:block w-px h-4 bg-black/[0.08] dark:bg-white/[0.09] mx-0.5 shrink-0" />
             </>
           )}
 
@@ -1306,7 +1309,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
               title={tr('更多聚合阅读选项', 'More thread options')}
               aria-label={tr('更多选项', 'More options')}
               aria-expanded={moreMenuOpen}
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+              className={`p-1 @[360px]:p-1.5 rounded-lg transition-colors cursor-pointer ${
                 moreMenuOpen
                   ? 'bg-black/[0.08] text-slate-900 dark:bg-white/[0.12] dark:text-white'
                   : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white hover:bg-black/[0.055] dark:hover:bg-white/[0.08]'
