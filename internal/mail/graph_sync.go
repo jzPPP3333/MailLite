@@ -965,7 +965,9 @@ func (w *AccountWorker) fetchGraphAttachmentsBatch(ctx context.Context, gc *grap
 		requests = append(requests, batchRequest{
 			ID:     strconv.Itoa(i),
 			Method: http.MethodGet,
-			URL:    "/me/messages/" + url.PathEscape(msgID) + "/attachments?$select=id,name,contentType,size,isInline,contentId",
+			// contentId 属于 fileAttachment 派生类型，不能直接在 microsoft.graph.attachment 集合上 $select；
+			// 先批量取基础元数据，内联附件再单独补取 contentId，既避免真实 Graph 400，也避免为普通大附件拖回 contentBytes。
+			URL: "/me/messages/" + url.PathEscape(msgID) + "/attachments?$select=id,name,contentType,size,isInline",
 		})
 	}
 	resp, body, err := gc.doJSON(ctx, http.MethodPost, gc.apiURL("/$batch"), map[string]any{"requests": requests}, map[string]string{
@@ -993,6 +995,11 @@ func (w *AccountWorker) fetchGraphAttachmentsBatch(ctx context.Context, gc *grap
 			continue
 		}
 		if r.Status < 200 || r.Status >= 300 || len(r.Body) == 0 {
+			bodyText := strings.TrimSpace(string(r.Body))
+			if len(bodyText) > 300 {
+				bodyText = bodyText[:300]
+			}
+			log.Printf("[graph] 附件元数据批量请求失败 message=%s status=%d body=%s", msgIDs[idx], r.Status, bodyText)
 			continue
 		}
 		var payload struct {
@@ -1004,9 +1011,45 @@ func (w *AccountWorker) fetchGraphAttachmentsBatch(ctx context.Context, gc *grap
 				_ = json.Unmarshal([]byte(encoded), &payload)
 			}
 		}
-		if len(payload.Value) > 0 {
-			out[msgIDs[idx]] = payload.Value
+		if len(payload.Value) == 0 {
+			continue
 		}
+		for j := range payload.Value {
+			meta := &payload.Value[j]
+			if !meta.IsInline || strings.TrimSpace(meta.ContentID) != "" || strings.TrimSpace(meta.ID) == "" {
+				continue
+			}
+			// 内联附件单独取一次详情以拿到 fileAttachment.contentId；不把 contentBytes 请求放进批量列表
+			detailURL := gc.apiURL("/me/messages/" + url.PathEscape(msgIDs[idx]) + "/attachments/" + url.PathEscape(meta.ID))
+			resp, detailBody, dErr := gc.doJSON(ctx, http.MethodGet, detailURL, nil, nil)
+			if dErr != nil {
+				log.Printf("[graph] 内联附件详情补取失败 message=%s attachment=%s err=%v", msgIDs[idx], meta.ID, dErr)
+				continue
+			}
+			if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				status := 0
+				if resp != nil {
+					status = resp.StatusCode
+				}
+				log.Printf("[graph] 内联附件详情补取失败 message=%s attachment=%s status=%d", msgIDs[idx], meta.ID, status)
+				continue
+			}
+			var detail graphAttachmentMeta
+			if uErr := json.Unmarshal(detailBody, &detail); uErr != nil {
+				log.Printf("[graph] 解析内联附件详情失败 message=%s attachment=%s err=%v", msgIDs[idx], meta.ID, uErr)
+				continue
+			}
+			if detail.ContentID != "" {
+				meta.ContentID = detail.ContentID
+			}
+			if detail.ContentType != "" && meta.ContentType == "" {
+				meta.ContentType = detail.ContentType
+			}
+			if detail.Name != "" && meta.Name == "" {
+				meta.Name = detail.Name
+			}
+		}
+		out[msgIDs[idx]] = payload.Value
 	}
 	return out, nil
 }

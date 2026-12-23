@@ -341,19 +341,33 @@ func TestGraphDeltaSyncPaginationBatchUpgradeAnd410Resync(t *testing.T) {
 			mu.Unlock()
 			var req struct {
 				Requests []struct {
-					ID string `json:"id"`
+					ID  string `json:"id"`
+					URL string `json:"url"`
 				} `json:"requests"`
 			}
 			_ = json.Unmarshal(body, &req)
 			responses := make([]any, 0, len(req.Requests))
 			for _, item := range req.Requests {
 				if item.ID == "0" {
+					if strings.Contains(item.URL, "contentId") {
+						responses = append(responses, map[string]any{
+							"id":     item.ID,
+							"status": 400,
+							"body": map[string]any{
+								"error": map[string]any{
+									"code":    "BadRequest",
+									"message": "Parsing OData Select and Expand failed: Could not find a property named 'contentId' on type 'microsoft.graph.attachment'.",
+								},
+							},
+						})
+						continue
+					}
 					responses = append(responses, map[string]any{
 						"id":     item.ID,
 						"status": 200,
 						"body": map[string]any{
 							"value": []any{
-								map[string]any{"id": "att-inline", "name": "logo.png", "contentType": "image/png", "size": 7, "isInline": true, "contentId": "<cid-logo>"},
+								map[string]any{"id": "att-inline", "name": "logo.png", "contentType": "image/png", "size": 7, "isInline": true},
 								map[string]any{"id": "att-big", "name": "doc.pdf", "contentType": "application/pdf", "size": 4096, "isInline": false},
 							},
 						},
@@ -363,6 +377,18 @@ func TestGraphDeltaSyncPaginationBatchUpgradeAnd410Resync(t *testing.T) {
 				}
 			}
 			writeGraphJSON(w, 200, map[string]any{"responses": responses})
+		case r.URL.Path == "/v1.0/me/messages/remote-1/attachments/att-inline":
+			// 真实 Graph 中 contentId 只能在 fileAttachment 详情里读取；模拟返回详情元数据（含可忽略的 contentBytes）
+			writeGraphJSON(w, 200, map[string]any{
+				"@odata.type":  "#microsoft.graph.fileAttachment",
+				"id":           "att-inline",
+				"name":         "logo.png",
+				"contentType":  "image/png",
+				"size":         7,
+				"isInline":     true,
+				"contentId":    "<cid-logo>",
+				"contentBytes": "UE5HREFUQQ==",
+			})
 		case r.URL.Path == "/v1.0/me/messages/remote-1/attachments/att-inline/$value":
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write([]byte("PNGDATA"))
@@ -393,6 +419,9 @@ func TestGraphDeltaSyncPaginationBatchUpgradeAnd410Resync(t *testing.T) {
 	}
 	if !strings.Contains(string(batchReqBody), "/attachments?$select=") || !strings.Contains(string(batchReqBody), "isInline") {
 		t.Fatalf("$batch 请求体异常: %s", string(batchReqBody))
+	}
+	if strings.Contains(string(batchReqBody), "contentId") {
+		t.Fatalf("真实 Graph 不允许在 attachment 集合 $select 中指定 contentId: %s", string(batchReqBody))
 	}
 
 	// 游标推进到 DeltaLink 的 $deltatoken
