@@ -8,6 +8,43 @@ import (
 	"mailbox-hub/internal/store"
 )
 
+func TestProxyModeStripsTrackingParamsBeforeProxyRewrite(t *testing.T) {
+	detail := &store.MessageDetail{
+		MessageSummary: store.MessageSummary{ID: 77},
+		HTMLBody: `<img src="https://cdn.example.com/pic.png?utm_source=mail&id=keep42&fbclid=abc" width="600" height="400">` +
+			`<div style="background-image:url('https://cdn.example.com/bg.jpg?utm_campaign=open&keep=1')">hi</div>` +
+			`<img src="https://bucket.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&utm_source=do_not_touch&X-Amz-Signature=abc" width="600" height="400">`,
+	}
+	var gotTargets []string
+	proxyDoc, stats := BuildSafeHTMLWithPolicy(detail, SafeHTMLOptions{
+		Mode: RemoteImageProxy,
+		ProxyImageURL: func(rawURL string) string {
+			gotTargets = append(gotTargets, rawURL)
+			return "/api/messages/77/proxy-image?u=mock&sig=ok"
+		},
+	})
+	// 统计口径只计入 <img> 标签：CSS 背景图通过代理改写但不计入 ExternalTotal/ExternalLoaded
+	if stats.ExternalTotal != 2 || stats.ExternalLoaded != 2 || !stats.ViaAccountProxy {
+		t.Fatalf("unexpected proxy stats: %+v", stats)
+	}
+	if len(gotTargets) != 3 {
+		t.Fatalf("expected proxy callback for 3 media targets, got %d: %v", len(gotTargets), gotTargets)
+	}
+	if gotTargets[0] != "https://cdn.example.com/pic.png?id=keep42" {
+		t.Fatalf("img proxy target should keep business params and strip tracking params in order, got %q", gotTargets[0])
+	}
+	if gotTargets[1] != "https://cdn.example.com/bg.jpg?keep=1" {
+		t.Fatalf("CSS background proxy target should strip tracking params, got %q", gotTargets[1])
+	}
+	const presigned = "https://bucket.s3.amazonaws.com/a.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&utm_source=do_not_touch&X-Amz-Signature=abc"
+	if gotTargets[2] != presigned {
+		t.Fatalf("presigned cloud image URL must be exempt from tracking strip, got %q", gotTargets[2])
+	}
+	if strings.Contains(proxyDoc, "utm_source=") || strings.Contains(proxyDoc, "fbclid=") || strings.Contains(proxyDoc, "utm_campaign=") {
+		t.Fatalf("sanitized proxy document must not retain tracking params: %s", proxyDoc)
+	}
+}
+
 func TestParserHTMLRegexClearedAndBluemondaySanitizesXSS(t *testing.T) {
 	parserSrc, err := os.ReadFile("parser.go")
 	if err != nil {

@@ -284,7 +284,9 @@ func sanitizeStyleCSS(css string, mode RemoteImageMode, proxyFn func(string) str
 			return "none"
 		case RemoteImageProxy:
 			if proxyFn != nil {
-				if proxied := strings.TrimSpace(proxyFn(normalized)); proxied != "" {
+				// 代理拉取前保序剥离追踪参数，避免上游图片服务器借此回传打开记录
+				proxyTarget := StripTrackingParamsPreservingOrder(normalized)
+				if proxied := strings.TrimSpace(proxyFn(proxyTarget)); proxied != "" {
 					proxied = strings.ReplaceAll(proxied, `"`, "%22")
 					proxied = strings.ReplaceAll(proxied, ")", "%29")
 					return `url("` + proxied + `")`
@@ -399,7 +401,9 @@ func handleMediaURLAttr(n *nethtml.Node, attrIdx int, tag string, messageID int6
 				clearSrcsetAttr(n)
 			}
 			if proxyFn != nil {
-				if proxied := strings.TrimSpace(proxyFn(normalized)); proxied != "" {
+				// 代理拉取前保序剥离追踪参数，避免上游图片服务器借此回传打开记录
+				proxyTarget := StripTrackingParamsPreservingOrder(normalized)
+				if proxied := strings.TrimSpace(proxyFn(proxyTarget)); proxied != "" {
 					n.Attr[attrIdx].Val = proxied
 					stats.ViaAccountProxy = true
 					stats.ExternalLoaded++

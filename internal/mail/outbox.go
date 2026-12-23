@@ -179,7 +179,8 @@ func (m *Manager) EnqueueOutbox(ctx context.Context, in EnqueueOutboxInput) (*st
 	if err != nil {
 		return nil, err
 	}
-	if _, err := ResolveOutboundIdentity(acc, in.SendMailInput); err != nil {
+	resolvedIdentity, err := ResolveOutboundIdentity(acc, in.SendMailInput)
+	if err != nil {
 		return nil, err
 	}
 
@@ -282,12 +283,14 @@ func (m *Manager) EnqueueOutbox(ctx context.Context, in EnqueueOutboxInput) (*st
 		return nil, fmt.Errorf("创建待发附件暂存目录失败: %w", err)
 	}
 
+	// 入队时固化解析后的发件身份（含默认身份/主邮箱），避免定时待发摘要 from_email 为空，
+	// 也保证投递时使用的发件人与入队时展示和校验的完全一致。
 	envelope := store.OutboxEnvelope{
 		AccountID:        in.AccountID,
-		IdentityID:       in.IdentityID,
-		FromEmail:        strings.TrimSpace(in.FromEmail),
-		FromName:         strings.TrimSpace(in.FromName),
-		ReplyTo:          strings.TrimSpace(in.ReplyTo),
+		IdentityID:       resolvedIdentity.IdentityID,
+		FromEmail:        resolvedIdentity.Email,
+		FromName:         resolvedIdentity.DisplayName,
+		ReplyTo:          resolvedIdentity.ReplyTo,
 		ExcludeSelf:      in.ExcludeSelf,
 		To:               in.To,
 		Cc:               in.Cc,

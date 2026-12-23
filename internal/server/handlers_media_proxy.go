@@ -62,6 +62,7 @@ func (rs *RedirectSigner) SignProxyImageURL(messageID int64, rawImageURL string)
 	if !ok {
 		return ""
 	}
+	cleaned = StripTrackingParamsPreservingOrder(cleaned)
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(cleaned))
 	expStr := strconv.FormatInt(time.Now().Add(mediaProxySigTTL).Unix(), 10)
 	sig := rs.computeProxyImageMAC(messageID, encoded, expStr)
@@ -85,7 +86,12 @@ func (rs *RedirectSigner) VerifyProxyImageQuery(messageID int64, encoded, expStr
 	if err != nil {
 		return "", false
 	}
-	return sanitizeProxyImageTarget(string(rawBytes))
+	cleaned, ok := sanitizeProxyImageTarget(string(rawBytes))
+	if !ok {
+		return "", false
+	}
+	// 兼容已签发的旧代理 URL：签名校验通过后再剥离追踪参数，确保上游请求不含追踪键
+	return StripTrackingParamsPreservingOrder(cleaned), true
 }
 
 func sanitizeProxyImageTarget(raw string) (string, bool) {
@@ -183,6 +189,8 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 所有路径在真正发起上游请求前统一剥离追踪参数（云预签名 URL 由剥离函数整串豁免）
+	target = StripTrackingParamsPreservingOrder(target)
 
 	acc, err := s.store.GetAccount(detail.AccountID)
 	if err != nil || acc == nil {
@@ -271,6 +279,13 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 			}
 			if req.URL == nil {
 				return errors.New("非法重定向")
+			}
+			if cleaned := StripTrackingParamsPreservingOrder(req.URL.String()); cleaned != req.URL.String() {
+				nextURL, parseErr := url.Parse(cleaned)
+				if parseErr != nil || nextURL.Host == "" {
+					return errors.New("非法重定向")
+				}
+				*req.URL = *nextURL
 			}
 			ap, vErr := validateTargetURLPublicIP(req.Context(), req.URL.String(), guardian)
 			if vErr != nil {
@@ -501,7 +516,7 @@ func normalizeComparableImageURL(raw string) string {
 	if strings.HasPrefix(s, "//") {
 		s = "https:" + s
 	}
-	return s
+	return StripTrackingParamsPreservingOrder(s)
 }
 
 func extractCSSURLsForMatch(css string) []string {

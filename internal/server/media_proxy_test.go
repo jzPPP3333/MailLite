@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	stdhtml "html"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -278,6 +282,209 @@ func TestMediaProxyPlainHTTPViaHTTPProxyAndLiteralHTTPSPort443(t *testing.T) {
 	proxyMu.Unlock()
 	if gotConnect != "1.1.1.1:443" {
 		t.Fatalf("literal public IP https target must CONNECT to 1.1.1.1:443, got %q", gotConnect)
+	}
+}
+
+func TestProxyImageStripsTrackingParamsEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{Host: "127.0.0.1", Port: 18933, DataDir: dir, DisableKey: true}
+	if err := cfg.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "m4_strip.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	pngBytes, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
+	var (
+		proxyMu  sync.Mutex
+		seenURIs []string
+	)
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	go func() {
+		for {
+			conn, aErr := proxyLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var rawHdr strings.Builder
+				br := bufio.NewReader(c)
+				for {
+					line, lErr := br.ReadString('\n')
+					if len(line) > 0 {
+						rawHdr.WriteString(line)
+					}
+					if lErr != nil || line == "\r\n" || line == "\n" {
+						break
+					}
+				}
+				req, rErr := http.ReadRequest(bufio.NewReader(strings.NewReader(rawHdr.String())))
+				if rErr != nil {
+					return
+				}
+				if req.Method == http.MethodConnect {
+					_, _ = c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+					return
+				}
+				proxyMu.Lock()
+				seenURIs = append(seenURIs, req.RequestURI)
+				proxyMu.Unlock()
+				if req.URL != nil && req.URL.Path == "/redirect.png" {
+					_, _ = c.Write([]byte("HTTP/1.1 302 Found\r\nLocation: http://img.brand.test/banner.png?utm_source=hop&keep=3&fbclid=hop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+					return
+				}
+				header := "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: " + strconv.Itoa(len(pngBytes)) + "\r\nConnection: close\r\n\r\n"
+				_, _ = c.Write([]byte(header))
+				_, _ = c.Write(pngBytes)
+			}(conn)
+		}
+	}()
+
+	enabled := true
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:       "shop3@isolated.test",
+		Provider:    "custom",
+		IMAPHost:    "imap.isolated.test",
+		IMAPPort:    993,
+		Password:    "secret",
+		ProxyMode:   "custom",
+		CustomProxy: "http://" + proxyLn.Addr().String(),
+		Enabled:     &enabled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		rawTracked   = "http://img.brand.test/banner.png?utm_source=mail&keep=1&fbclid=abc"
+		rawRedirect  = "http://img.brand.test/redirect.png?utm_source=start&keep=0"
+		cleanedTrack = "http://img.brand.test/banner.png?keep=1"
+	)
+	msgID, _, err := st.SaveMessage(store.MessageInsert{
+		AccountID:   acc.ID,
+		UID:         3,
+		Subject:     "Tracking Strip",
+		FromAddress: "news@brand.test",
+		ToAddress:   "shop3@isolated.test",
+		ReceivedAt:  time.Now(),
+		HTMLBody:    `<img src="` + rawTracked + `" width="400" height="120"><img src="` + rawRedirect + `" width="400" height="120">`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origLookup := mediaProxyLookupNetIP
+	mediaProxyLookupNetIP = func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	defer func() { mediaProxyLookupNetIP = origLookup }()
+
+	srv := New(cfg, st, nil, notify.NewHub())
+	takeSeen := func() []string {
+		proxyMu.Lock()
+		defer proxyMu.Unlock()
+		out := append([]string(nil), seenURIs...)
+		seenURIs = nil
+		return out
+	}
+	doProxyGet := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18933"+path, nil)
+		req.RemoteAddr = "127.0.0.1:52020"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 后端 HTML 改写生成的签名代理 URL 中，u 载荷必须已剥离追踪参数且保留业务参数顺序
+	reqHTML := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18933/api/messages/"+jsonInt64(msgID)+"/html?remote_img=proxy", nil)
+	reqHTML.RemoteAddr = "127.0.0.1:52019"
+	recHTML := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recHTML, reqHTML)
+	if recHTML.Code != http.StatusOK {
+		t.Fatalf("GET proxy html status=%d body=%s", recHTML.Code, recHTML.Body.String())
+	}
+	reSrc := regexp.MustCompile(`src="([^"]*proxy-image[^"]*)"`)
+	matches := reSrc.FindAllStringSubmatch(recHTML.Body.String(), -1)
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 signed proxy image URLs, got %d: %s", len(matches), recHTML.Body.String())
+	}
+	decodeSignedTarget := func(rawSrc string) string {
+		t.Helper()
+		u, pErr := url.Parse(stdhtml.UnescapeString(rawSrc))
+		if pErr != nil {
+			t.Fatalf("parse signed proxy url failed: %v", pErr)
+		}
+		raw, dErr := base64.RawURLEncoding.DecodeString(u.Query().Get("u"))
+		if dErr != nil {
+			t.Fatalf("decode signed target failed: %v", dErr)
+		}
+		return string(raw)
+	}
+	if got := decodeSignedTarget(matches[0][1]); got != cleanedTrack {
+		t.Fatalf("signed banner target should be stripped, got %q want %q", got, cleanedTrack)
+	}
+	if got := decodeSignedTarget(matches[1][1]); got != "http://img.brand.test/redirect.png?keep=0" {
+		t.Fatalf("signed redirect target should be stripped, got %q", got)
+	}
+
+	// 2. 拉取签名横幅图：上游代理看到的请求不得携带 utm_source/fbclid
+	recBanner := doProxyGet(stdhtml.UnescapeString(matches[0][1]))
+	if recBanner.Code != http.StatusOK {
+		t.Fatalf("fetch signed banner status=%d body=%s", recBanner.Code, recBanner.Body.String())
+	}
+	if got := takeSeen(); len(got) != 1 || got[0] != "http://93.184.216.34:80/banner.png?keep=1" {
+		t.Fatalf("upstream banner request should strip tracking params, saw %v", got)
+	}
+
+	// 3. 302 重定向跳转同样剥离追踪参数
+	recRedirect := doProxyGet(stdhtml.UnescapeString(matches[1][1]))
+	if recRedirect.Code != http.StatusOK {
+		t.Fatalf("fetch signed redirect status=%d body=%s", recRedirect.Code, recRedirect.Body.String())
+	}
+	wantRedirectSeen := []string{
+		"http://93.184.216.34:80/redirect.png?keep=0",
+		"http://93.184.216.34:80/banner.png?keep=3",
+	}
+	if got := takeSeen(); len(got) != 2 || got[0] != wantRedirectSeen[0] || got[1] != wantRedirectSeen[1] {
+		t.Fatalf("redirect hop should also strip tracking params, saw %v want %v", got, wantRedirectSeen)
+	}
+
+	// 4. 兼容旧版已签发但载荷仍含追踪参数的代理 URL：验签通过后拉取前剥离
+	legacyRaw := "http://img.brand.test/banner.png?utm_source=legacy&keep=2&fbclid=old"
+	encodedLegacy := base64.RawURLEncoding.EncodeToString([]byte(legacyRaw))
+	expLegacy := strconv.FormatInt(time.Now().Add(5*time.Minute).Unix(), 10)
+	sigLegacy := srv.RedirectSigner().computeProxyImageMAC(msgID, encodedLegacy, expLegacy)
+	legacyPath := "/api/messages/" + jsonInt64(msgID) + "/proxy-image?u=" + encodedLegacy + "&exp=" + expLegacy + "&sig=" + sigLegacy
+	recLegacy := doProxyGet(legacyPath)
+	if recLegacy.Code != http.StatusOK {
+		t.Fatalf("legacy signed proxy status=%d body=%s", recLegacy.Code, recLegacy.Body.String())
+	}
+	if got := takeSeen(); len(got) != 1 || got[0] != "http://93.184.216.34:80/banner.png?keep=2" {
+		t.Fatalf("legacy signed URL should strip tracking params before fetch, saw %v", got)
+	}
+
+	// 5. 同源无签名 ?url= 路径：原文含追踪参数与前端已剥离后的 URL 均应通过正文归属校验，上游请求同样剥离
+	for _, target := range []string{rawTracked, cleanedTrack} {
+		unsignedPath := "/api/messages/" + jsonInt64(msgID) + "/proxy-image?url=" + url.QueryEscape(target)
+		recUnsigned := doProxyGet(unsignedPath)
+		if recUnsigned.Code != http.StatusOK {
+			t.Fatalf("unsigned proxy for %q status=%d body=%s", target, recUnsigned.Code, recUnsigned.Body.String())
+		}
+		if got := takeSeen(); len(got) != 1 || got[0] != "http://93.184.216.34:80/banner.png?keep=1" {
+			t.Fatalf("unsigned proxy for %q should strip tracking params before fetch, saw %v", target, got)
+		}
 	}
 }
 
