@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   toggleMailSelectionId,
   selectMailIdRange,
@@ -264,4 +267,34 @@ test('ThreadSelection 未读选择、反选与汇总动作推荐', () => {
   assert.equal(mutedArchived.primaryMuteAction, 'unmute');
   assert.equal(mutedArchived.primaryArchiveAction, 'unarchive');
   assert.equal(mutedArchived.allSelected, false);
+});
+
+test('经典三栏顶栏常驻一键已读且 Web 端手机窄屏顶栏精简收拢', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const src = readFileSync(path.resolve(dir, '../src/components/MessageList.tsx'), 'utf8');
+  const topbarStart = src.indexOf('classic-list-topbar');
+  const filterbarStart = src.indexOf('classic-list-filterbar');
+  assert.ok(topbarStart > 0 && filterbarStart > topbarStart);
+  const topbarSrc = src.slice(topbarStart, filterbarStart);
+
+  // 桌面端与 Web 端手机窄屏顶栏均直接渲染一键已读，不再按 isContactListMode 切回多选槽位
+  assert.equal(
+    topbarSrc.includes('(isContactListMode || !canSwitchListView) && onMarkAllRead'),
+    false,
+    '顶栏一键已读不应仅限于联系人或不可切换视图时才显示'
+  );
+  assert.ok(
+    (topbarSrc.match(/onClick=\{onMarkAllRead\}/g) || []).length >= 2,
+    '桌面三栏与 Web 端手机窄屏顶栏都应常驻一键已读按钮'
+  );
+  // Web 端手机窄屏顶栏不再直接平铺独立 LangSwitchButton，而是收拢进更多菜单
+  assert.equal(
+    topbarSrc.includes('<LangSwitchButton'),
+    false,
+    'Web 端手机窄屏顶栏不应再直接堆叠语言按钮导致标题被挤压截断'
+  );
+  assert.ok(
+    topbarSrc.includes('mobileMoreBtnRef'),
+    'Web 端手机窄屏顶栏应提供更多操作菜单收拢低频项'
+  );
 });
