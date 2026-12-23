@@ -86,7 +86,7 @@ brew install maillite && brew services start maillite
 <summary>手动安装与自更新</summary>
 
 ```bash
-tar -xzf maillite-full-v1.3.18-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.19-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认监听 18888（仅允许本机回环直连）
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent：install | status | uninstall
