@@ -706,15 +706,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }, TG_ORBIT_NUM_ARM_MS);
   }, []);
 
+  // 数字宽度改由 ResizeObserver 在浏览器完成布局后回报（首次 observe 自动触发一次）：
+  // 挂载/切回经典三栏时既不在 commit 阶段、也不在首帧 rAF 里同步读取 offsetWidth 触发整树强制回流。
   useLayoutEffect(() => {
-    const el = numMeasureRef.current;
-    if (el && el.offsetWidth > 0) {
-      const measured = Math.round(el.offsetWidth * 2) / 2;
-      setNumWidthPx((prev) => (Math.abs(prev - measured) > 0.2 ? measured : prev));
-    } else {
+    const applyEstimated = () => {
       const estimated = estimateRefreshDigitWidthPx(accounts.length);
       setNumWidthPx((prev) => (Math.abs(prev - estimated) > 0.2 ? estimated : prev));
+    };
+    const el = numMeasureRef.current;
+    if (!el) {
+      applyEstimated();
+      return;
     }
+    const measure = () => {
+      const w = el.offsetWidth;
+      if (w > 0) {
+        const measured = Math.round(w * 2) / 2;
+        setNumWidthPx((prev) => (Math.abs(prev - measured) > 0.2 ? measured : prev));
+      } else {
+        applyEstimated();
+      }
+    };
+    if (typeof ResizeObserver === 'undefined') {
+      const raf = window.requestAnimationFrame(measure);
+      return () => window.cancelAnimationFrame(raf);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [accounts.length]);
 
   useEffect(() => {

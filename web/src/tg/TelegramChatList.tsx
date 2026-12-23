@@ -656,7 +656,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     [drivePinnedMorphTo]
   );
 
+  // 首次挂载列表本就位于顶部：跳过 scrollTop 写入，避免在整树刚挂载后同步刷新滚动几何触发全量强制布局
+  const listResetMountedRef = useRef(false);
   useEffect(() => {
+    if (!listResetMountedRef.current) {
+      listResetMountedRef.current = true;
+      return;
+    }
     stopPinnedMorphLoop();
     if (listScrollRef.current) {
       listScrollRef.current.scrollTop = 0;
@@ -1644,8 +1650,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         setPinnedStripHeight((prev) => (prev === h ? prev : h));
       }
     };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
+    // 首次高度交由 ResizeObserver 首轮回调（浏览器完成布局后）回报，避免挂载瞬间同步读取 offsetHeight 强制整棵会话列表回流
+    if (typeof ResizeObserver === 'undefined') {
+      measure();
+      return;
+    }
     let pendingAfterPane = false;
     const onPaneSettled = () => {
       if (!pendingAfterPane) return;
@@ -1687,10 +1696,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         }
       }
     };
-    // 侧栏开合过渡期严禁在 commitLayoutEffects 同步读取 offsetHeight 触发全文档强制回流，顺延至过渡落定帧补测
+    // 侧栏开合过渡期严禁在 commitLayoutEffects 同步读取 offsetHeight 触发全文档强制回流，顺延至过渡落定帧补测；
+    // 常规挂载同样交给 ResizeObserver 首轮回调（布局完成后）测量，避免刚挂载整树时同步回流阻塞首帧
     if (isPaneTransitioning()) {
       pendingAfterPane = true;
-    } else {
+    } else if (typeof ResizeObserver === 'undefined') {
       updateFlowHeight();
     }
     const onPaneSettled = () => {
@@ -1722,6 +1732,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     pinnedDialogsExpanded,
     syncScrollMorphFromElement,
   ]);
+
+  const morphMountedRef = useRef(false);
 
   // 当折叠态 / 手动模式 / 窥视态切换时同步刷新连续交接合成层，避免内联 style 残留
   useLayoutEffect(() => {
@@ -1758,7 +1770,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     }
     const el = listScrollRef.current;
     if (el) {
-      syncScrollMorphFromElement(el, true);
+      if (!morphMountedRef.current) {
+        // 首次挂载列表必在顶部：直接落位 0 进度，避免在 commit 阶段读取置顶行 offsetHeight 强迫整棵会话树同步回流
+        morphMountedRef.current = true;
+        applyPinnedMorphVisualsToDom(0, false);
+      } else {
+        syncScrollMorphFromElement(el, true);
+      }
     } else {
       applyPinnedMorphVisualsToDom(0, false);
     }

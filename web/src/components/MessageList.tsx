@@ -45,6 +45,7 @@ import {
   Download,
   FolderPlus,
   Folder,
+  Languages,
 } from 'lucide-react';
 import {
   copyText,
@@ -62,7 +63,7 @@ import {
   usePopoverPresence,
   useRetainedValue,
 } from '../hooks/useAnimeMotion';
-import { LangSwitchButton, useI18n } from '../i18n';
+import { useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import {
   runPaperRevealAnimation,
@@ -294,7 +295,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   onChangeContactSortMode,
   senderThreadByKey,
 }) => {
-  const { isEn, tr } = useI18n();
+  const { isEn, tr, toggleLang } = useI18n();
   const updateState = useUpdateAvailability();
   const updateHint = formatUpdateBadgeHint(updateState, tr);
   const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -379,6 +380,22 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     maxHeight: number;
   } | null>(null);
   const activeMoreMenuPos = useRetainedValue(moreMenuPos);
+
+  // Web 端手机窄屏顶栏「更多」毛玻璃菜单：收拢多选、/tg 视图、官方反馈、主题与语言等低频项
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const mobileMoreRef = useRef<HTMLDivElement | null>(null);
+  const mobileMoreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const mobileMorePopover = usePopoverPresence<HTMLDivElement>(
+    mobileMoreOpen,
+    'top right'
+  );
+  const mobileMorePortalRef = mobileMorePopover.menuRef;
+  const [mobileMorePos, setMobileMorePos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
+  const activeMobileMorePos = useRetainedValue(mobileMorePos);
   const [searchExpanded, setSearchExpanded] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
@@ -416,6 +433,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     setSelectedMailIds(new Set<number>());
     setSelectionAnchorId(null);
     setMoreMenuOpen(false);
+    setMobileMoreOpen(false);
   }, [
     selectedFilter,
     selectedAccountId,
@@ -424,16 +442,62 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     listViewMode,
   ]);
 
-  // 「更多」弹出菜单：退出多选时自动关闭；仅当既无选中邮件也无全视图已读入口时才关闭
+  // 「更多」弹出菜单：退出多选或无选中邮件时自动关闭
   useEffect(() => {
-    if (
-      !selectionMode ||
-      isContactListMode ||
-      (selectedMailIds.size === 0 && !onMarkAllRead)
-    ) {
+    if (!selectionMode || isContactListMode || selectedMailIds.size === 0) {
       setMoreMenuOpen(false);
     }
-  }, [selectionMode, isContactListMode, selectedMailIds.size, onMarkAllRead]);
+  }, [selectionMode, isContactListMode, selectedMailIds.size]);
+
+  // Web 端手机窄屏顶栏「更多」菜单 Portal 定位与外部点击/Esc 关闭
+  useLayoutEffect(() => {
+    if (!mobileMoreOpen) return;
+    const updatePos = () => {
+      const btn = mobileMoreBtnRef.current;
+      if (!btn || typeof window === 'undefined') return;
+      const rect = btn.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const pad = 10;
+      const width = Math.min(224, Math.max(188, vw - pad * 2));
+      const left = Math.min(
+        Math.max(pad, rect.right - width),
+        Math.max(pad, vw - width - pad)
+      );
+      const top = Math.max(pad, rect.bottom + 6);
+      setMobileMorePos({ top, left, width });
+    };
+    updatePos();
+    const onScrollOrResize = () => updatePos();
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    return () => {
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+    };
+  }, [mobileMoreOpen]);
+
+  useEffect(() => {
+    if (!mobileMoreOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target;
+      if (target instanceof Node) {
+        if (mobileMoreRef.current?.contains(target)) return;
+        if (mobileMorePortalRef.current?.contains(target)) return;
+      }
+      setMobileMoreOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMoreOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown, true);
+    document.addEventListener('touchstart', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown, true);
+      document.removeEventListener('touchstart', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [mobileMoreOpen, mobileMorePortalRef]);
 
   // 使用 Portal 渲染「更多」菜单，避免被 tri-islands 的 md:overflow-hidden 裁切，并贴合视口安全边界
   useLayoutEffect(() => {
@@ -657,7 +721,13 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const drilledContactKey = isContactListMode
     ? ''
     : activeContact?.senderKey || '';
+  // 首次挂载时列表本就位于顶部：跳过 scrollTop 写入，避免在整树刚挂载后同步读取/刷新滚动几何触发强制布局
+  const listScrollResetMountedRef = useRef(false);
   useEffect(() => {
+    if (!listScrollResetMountedRef.current) {
+      listScrollResetMountedRef.current = true;
+      return;
+    }
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
@@ -789,8 +859,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
   const isTriIslands = layoutStyle === 'tri-islands';
 
-  // 联系人视图与无法切联系人视图的场景（垃圾邮件/已发送/官方反馈），顶栏同一槽位承载当前范围一键已读
-  const contactMarkAllReadTitle = (() => {
+  // 顶栏当前范围一键已读动态提示文案（覆盖全视图 / 单邮箱 / 分类文件夹 / 单联系人 / 筛选与搜索态）
+  const markAllReadTitle = (() => {
     if (markingAllRead) {
       return tr('正在标为已读...', 'Marking as read...');
     }
@@ -812,6 +882,15 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     }
     if (searchQuery.trim() !== '') {
       return tr('将搜索结果全部标为已读', 'Mark all search results as read');
+    }
+    if (selectedFilter === 'unread') {
+      return tr('将当前未读全部标为已读', 'Mark all unread as read');
+    }
+    if (selectedFilter === 'otp') {
+      return tr('将验证码邮件全部标为已读', 'Mark all OTP emails as read');
+    }
+    if (selectedFilter === 'starred') {
+      return tr('将星标邮件全部标为已读', 'Mark all starred emails as read');
     }
     if (selectedFilter === 'spam') {
       return tr('将垃圾邮件全部标为已读', 'Mark all spam as read');
@@ -852,8 +931,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             : ''
         }`}
       >
-        {/* 移动端左侧菜单 + 标题 */}
-        <div className="flex md:hidden items-center gap-2 min-w-0 flex-1">
+        {/* Web 端手机窄屏左侧菜单 + 标题（完整展示标题与动态计数，支持单账号/文件夹快捷退出） */}
+        <div className="flex md:hidden items-center gap-1.5 min-w-0 flex-1">
           <button
             onClick={onOpenMobileMenu}
             title={
@@ -866,9 +945,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 ? `${tr('打开邮箱导航', 'Open mailbox menu')} · ${updateHint}`
                 : tr('打开邮箱导航', 'Open mailbox menu')
             }
-            className="relative p-1.5 -ml-1 rounded-lg text-[#57554F] dark:text-[#A4A39D] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+            className="relative p-1.5 -ml-1 rounded-lg text-[#57554F] dark:text-[#A4A39D] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer shrink-0"
           >
-            <Menu className="w-4 h-4" />
+            <Menu className="w-[18px] h-[18px]" />
             {updateState.hasUpdate && (
               <span
                 aria-hidden="true"
@@ -878,12 +957,45 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             )}
           </button>
 
-          <h2 className="text-sm font-semibold text-[#1C1B19] dark:text-[#F2F1ED] truncate">
+          <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-[#1C1B19] dark:text-[#F2F1ED] truncate">
             {title}
           </h2>
-          <span className="text-xs text-[#8A8780] dark:text-[#7E7C76] shrink-0 tabular-nums">
-            ({total})
+          <span className="text-xs font-medium text-[#8A8780] dark:text-[#7E7C76] shrink-0 tabular-nums">
+            {isContactListMode ? contactsTotal : total}
           </span>
+          {activeFolder && onClearActiveFolder && (
+            <button
+              type="button"
+              onClick={onClearActiveFolder}
+              title={tr('退出当前分类文件夹', 'Exit folder filter')}
+              aria-label={tr('退出当前分类文件夹', 'Exit folder filter')}
+              className="inline-flex items-center justify-center w-5 h-5 rounded-full text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.05] hover:bg-black/[0.09] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14] transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+          {!activeFolder && activeAccount && onSelectFilter && (
+            <button
+              type="button"
+              onClick={() =>
+                onSelectFilter(
+                  selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                  0
+                )
+              }
+              title={tr(
+                '取消单账号限定，查看全部邮箱',
+                'Clear account scope and view all mailboxes'
+              )}
+              aria-label={tr(
+                '取消单账号限定，查看全部邮箱',
+                'Clear account scope and view all mailboxes'
+              )}
+              className="inline-flex items-center justify-center w-5 h-5 rounded-full text-[#6A6862] hover:text-[#1C1B19] bg-black/[0.05] hover:bg-black/[0.09] dark:text-[#A4A39D] dark:hover:text-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14] transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
 
         {/* 桌面端统一顶栏：作用域标题 + 紧凑搜索胶囊 + 邮件/联系人磨砂胶囊切换 + 轻操作 */}
@@ -1064,43 +1176,13 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               </button>
             )}
 
-            {!isContactListMode && onBatchAction && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (selectionMode) exitSelectionMode();
-                  else enterSelectionMode();
-                }}
-                title={
-                  selectionMode
-                    ? tr('退出多选 (Esc)', 'Exit multi-select (Esc)')
-                    : tr('多选邮件', 'Select emails')
-                }
-                aria-label={
-                  selectionMode
-                    ? tr('退出多选', 'Exit multi-select')
-                    : tr('多选邮件', 'Select emails')
-                }
-                className={`p-1.5 rounded-full transition-colors cursor-pointer ${
-                  selectionMode
-                    ? 'text-tg-accent bg-tg-accent/12 dark:text-tg-accent-soft dark:bg-tg-accent/20'
-                    : 'text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075]'
-                }`}
-              >
-                {selectionMode ? (
-                  <ListChecks className="w-3.5 h-3.5" />
-                ) : (
-                  <CheckSquare className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-            {(isContactListMode || !canSwitchListView) && onMarkAllRead && (
+            {onMarkAllRead && (
               <button
                 type="button"
                 onClick={onMarkAllRead}
                 disabled={markingAllRead}
-                title={contactMarkAllReadTitle}
-                aria-label={contactMarkAllReadTitle}
+                title={markAllReadTitle}
+                aria-label={markAllReadTitle}
                 className="p-1.5 rounded-full text-[#73716A] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#8E8C86] dark:hover:text-white dark:hover:bg-white/[0.075] transition-colors cursor-pointer"
               >
                 <CheckCheck className={`w-3.5 h-3.5 ${markingAllRead ? 'animate-pulse' : ''}`} />
@@ -1131,117 +1213,35 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           </div>
         </div>
 
-        {/* 移动端顶部快捷图标 */}
-        <div className="flex md:hidden items-center gap-1 shrink-0">
+        {/* Web 端手机窄屏顶部高频动作组：精简为写信 / 一键已读 / 刷新 / 更多（⋯），彻底消除顶栏拥挤与标题截断 */}
+        <div className="flex md:hidden items-center gap-0.5 shrink-0">
           {!IS_LITE_EDITION && onOpenCompose && (
             <button
               type="button"
               onClick={onOpenCompose}
               title={tr('撰写新邮件 (C)', 'Compose new email (C)')}
               aria-label={tr('写信', 'Compose')}
-              className="inline-flex p-1.5 rounded-lg text-[#484641] hover:bg-black/[0.05] dark:text-[#D4D2CC] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-full text-[#484641] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#D4D2CC] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
-              <SquarePen className="w-4 h-4" />
+              <SquarePen className="w-[17px] h-[17px]" />
             </button>
           )}
 
-          {onClickFeedback && (
-            <button
-              type="button"
-              onClick={onClickFeedback}
-              title={tr(
-                'MailLite 官方反馈 Bot (feedback@maillite.dev)',
-                'MailLite Feedback Bot (feedback@maillite.dev)'
-              )}
-              aria-label={tr('官方反馈 Bot', 'Feedback Bot')}
-              className="inline-flex relative p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-            >
-              <MessageCircleMore className="w-4 h-4" />
-              {(counts?.feedback_unread || 0) > 0 && (
-                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#DC6850]" />
-              )}
-            </button>
-          )}
-
-          {onSwitchTelegram && (
-            <a
-              href="/tg"
-              onClick={onSwitchTelegram}
-              title={tr('切换 Telegram 对话看信 (/tg)', 'Switch to Telegram Chat View (/tg)')}
-              className="inline-flex p-1.5 rounded-lg text-[#57554F] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:bg-white/[0.08] transition-colors"
-            >
-              <Send className="w-4 h-4" />
-            </a>
-          )}
-
-          <span className="inline-flex">
-            <LangSwitchButton
-              compact
-              className="text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08]"
-            />
-          </span>
-
-          <button
-            onClick={(e) => {
-              triggerMicroFeedback(e.currentTarget, 'theme');
-              onToggleTheme();
-            }}
-            title={themeTooltip}
-            className="inline-flex p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-          >
-            {resolvedTheme === 'dark' ? (
-              <Sun className="w-4 h-4 text-amber-400" />
-            ) : (
-              <Moon className="w-4 h-4" />
-            )}
-          </button>
-
-          {!isContactListMode && onBatchAction && (
-            <button
-              type="button"
-              onClick={() => {
-                if (selectionMode) {
-                  exitSelectionMode();
-                } else {
-                  enterSelectionMode();
-                }
-              }}
-              title={
-                selectionMode
-                  ? tr('退出多选', 'Exit multi-select')
-                  : tr('多选邮件', 'Select emails')
-              }
-              aria-label={
-                selectionMode
-                  ? tr('退出多选', 'Exit multi-select')
-                  : tr('多选邮件', 'Select emails')
-              }
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                selectionMode
-                  ? 'text-tg-accent bg-tg-accent/12 dark:text-tg-accent-soft dark:bg-tg-accent/20'
-                  : 'text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08]'
-              }`}
-            >
-              {selectionMode ? (
-                <ListChecks className="w-4 h-4" />
-              ) : (
-                <CheckSquare className="w-4 h-4" />
-              )}
-            </button>
-          )}
-          {(isContactListMode || !canSwitchListView) && onMarkAllRead && (
+          {onMarkAllRead && (
             <button
               type="button"
               onClick={onMarkAllRead}
               disabled={markingAllRead}
-              title={contactMarkAllReadTitle}
-              aria-label={contactMarkAllReadTitle}
-              className="p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+              title={markAllReadTitle}
+              aria-label={markAllReadTitle}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-full text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] disabled:opacity-35 disabled:pointer-events-none dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
-              <CheckCheck className={`w-4 h-4 ${markingAllRead ? 'animate-pulse' : ''}`} />
+              <CheckCheck className={`w-[17px] h-[17px] ${markingAllRead ? 'animate-pulse' : ''}`} />
             </button>
           )}
+
           <button
+            type="button"
             onClick={() => {
               if (activeAccount && onSyncAccount) {
                 onSyncAccount(activeAccount.id);
@@ -1254,10 +1254,15 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 ? tr('立即同步此邮箱', 'Sync this mailbox now')
                 : tr('立即同步全部邮箱', 'Sync all mailboxes now')
             }
-            className="p-1.5 rounded-lg text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            aria-label={
+              activeAccount && onSyncAccount
+                ? tr('立即同步此邮箱', 'Sync this mailbox now')
+                : tr('立即同步全部邮箱', 'Sync all mailboxes now')
+            }
+            className="inline-flex items-center justify-center w-8 h-8 rounded-full text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
           >
             <RefreshCw
-              className={`w-4 h-4 ${
+              className={`w-[17px] h-[17px] ${
                 syncingAll ||
                 (activeAccount &&
                   (syncingSingleAccount || activeAccount.status === 'syncing'))
@@ -1266,93 +1271,265 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               }`}
             />
           </button>
-        </div>
-      </div>
 
-      {/* 作用域主标题行 + 移动端搜索 + 异常告警 + 暖象牙新鲜验证码微卡（已彻底移除重复的四合一筛选按钮） */}
-      <div className="classic-list-filterbar px-3 pt-0.5 pb-2.5 space-y-2.5 shrink-0">
-        {/* 移动端搜索槽 */}
-        <div className="relative flex md:hidden items-center">
-          <Search className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#7E7C76] absolute left-3 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={tr('搜索主题、发件人...', 'Search subject, sender...')}
-            className="classic-list-search-input w-full h-8 pl-8.5 pr-9 text-xs bg-white dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] rounded-[9px] outline-none"
-          />
-          {searchQuery && (
+          <div ref={mobileMoreRef} className="relative">
             <button
-              onClick={() => onSearchChange('')}
-              title={tr('清空搜索', 'Clear search')}
-              aria-label={tr('清空搜索', 'Clear search')}
-              className="absolute right-2.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
+              ref={mobileMoreBtnRef}
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={mobileMoreOpen}
+              onClick={() => setMobileMoreOpen((prev) => !prev)}
+              title={tr('更多操作', 'More actions')}
+              aria-label={tr('更多操作', 'More actions')}
+              className={`relative inline-flex items-center justify-center w-8 h-8 rounded-full transition-colors cursor-pointer ${
+                mobileMoreOpen || selectionMode
+                  ? 'text-[#1C1B19] bg-black/[0.07] dark:text-white dark:bg-white/[0.12]'
+                  : 'text-[#57554F] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#A4A39D] dark:hover:text-white dark:hover:bg-white/[0.08]'
+              }`}
             >
-              <X className="w-3.5 h-3.5" />
+              <MoreHorizontal className="w-[18px] h-[18px]" />
+              {(counts?.feedback_unread || 0) > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#DC6850]"
+                />
+              )}
             </button>
-          )}
-        </div>
 
-        {/* 移动端邮件/联系人轻切换条 */}
-            {onChangeListViewMode &&
-              selectedFilter !== 'feedback' &&
-              selectedFilter !== 'spam' &&
-              selectedFilter !== 'sent' && (
-                <div className="flex md:hidden items-center justify-between gap-2">
+            {mobileMorePopover.mounted &&
+              activeMobileMorePos &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={mobileMorePortalRef}
+                  role="menu"
+                  style={{
+                    top: `${activeMobileMorePos.top}px`,
+                    left: `${activeMobileMorePos.left}px`,
+                    width: `${activeMobileMorePos.width}px`,
+                    pointerEvents: mobileMoreOpen ? 'auto' : 'none',
+                  }}
+                  className="fixed z-[80] rounded-[13px] bg-white/95 dark:bg-[#242429]/95 backdrop-blur-md border border-black/[0.09] dark:border-white/[0.12] shadow-[0_12px_32px_rgba(24,24,27,0.16)] dark:shadow-[0_14px_36px_rgba(0,0,0,0.52)] p-1.5 space-y-0.5 desktop-no-drag"
+                >
+                  {!isContactListMode && onBatchAction && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        if (selectionMode) exitSelectionMode();
+                        else enterSelectionMode();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    >
+                      {selectionMode ? (
+                        <ListChecks className="w-4 h-4 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
+                      ) : (
+                        <CheckSquare className="w-4 h-4 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                      )}
+                      <span className="truncate">
+                        {selectionMode
+                          ? tr('退出多选', 'Exit multi-select')
+                          : tr('多选批量操作', 'Multi-select emails')}
+                      </span>
+                    </button>
+                  )}
+
+                  {onSwitchTelegram && (
+                    <a
+                      href="/tg"
+                      role="menuitem"
+                      onClick={(e) => {
+                        setMobileMoreOpen(false);
+                        onSwitchTelegram(e);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors"
+                    >
+                      <Send className="w-4 h-4 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                      <span className="truncate">
+                        {tr('TeleMail 对话视图', 'TeleMail Chat View')}
+                      </span>
+                    </a>
+                  )}
+
+                  {onClickFeedback && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileMoreOpen(false);
+                        onClickFeedback();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        <MessageCircleMore className="w-4 h-4 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                        <span className="truncate">
+                          {tr('官方反馈 Bot', 'Feedback Bot')}
+                        </span>
+                      </span>
+                      {(counts?.feedback_unread || 0) > 0 && (
+                        <span className="shrink-0 min-w-[18px] h-[18px] px-1.5 rounded-full bg-[#DC6850] text-white text-[10px] font-semibold flex items-center justify-center tabular-nums">
+                          {(counts?.feedback_unread || 0) > 99
+                            ? '99+'
+                            : counts?.feedback_unread}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  <div className="my-1 border-t border-black/[0.06] dark:border-white/[0.08]" />
+
                   <button
                     type="button"
-                    role="switch"
-                    aria-checked={listViewMode === 'contacts'}
-                    data-mode={listViewMode === 'contacts' ? 'contacts' : 'mail'}
-                    aria-label={
-                      listViewMode === 'contacts'
-                        ? tr('当前为联系人，点击切换到邮件', 'Contacts view · click to switch to Mail')
-                        : tr('当前为邮件，点击切换到联系人', 'Mail view · click to switch to Contacts')
-                    }
-                    title={
-                      listViewMode === 'contacts'
-                        ? tr('当前联系人视图 · 点击切回邮件列表', 'Contacts view · click to switch to mail list')
-                        : tr('当前邮件视图 · 点击切换到联系人', 'Mail view · click to switch to contacts')
-                    }
-                    onClick={() =>
-                      onChangeListViewMode(
-                        listViewMode === 'contacts' ? 'messages' : 'contacts'
-                      )
-                    }
-                    className="classic-view-capsule relative h-6.5 rounded-full overflow-hidden cursor-pointer shrink-0 select-none"
+                    role="menuitem"
+                    title={themeTooltip}
+                    onClick={(e) => {
+                      triggerMicroFeedback(e.currentTarget, 'theme');
+                      onToggleTheme();
+                      setMobileMoreOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
                   >
-                    <span aria-hidden="true" className="classic-view-capsule-bg is-mail pointer-events-none absolute inset-0" />
-                    <span aria-hidden="true" className="classic-view-capsule-bg is-contacts pointer-events-none absolute inset-0" />
-                    <span
-                      aria-hidden="true"
-                      className="classic-view-capsule-glyph is-mail pointer-events-none absolute inset-0 flex items-center justify-center"
-                    >
-                      <span className="classic-envelope">
-                        <span className="classic-envelope-seal" />
-                      </span>
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      className="classic-view-capsule-glyph is-contacts pointer-events-none absolute inset-0 flex items-center justify-center"
-                    >
-                      <span className="classic-contact-card">
-                        <span className="classic-contact-people"><i /><i /></span>
-                        <span className="classic-contact-lines"><i /><i /></span>
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      {resolvedTheme === 'dark' ? (
+                        <Sun className="w-4 h-4 shrink-0 text-amber-400" />
+                      ) : (
+                        <Moon className="w-4 h-4 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                      )}
+                      <span className="truncate">
+                        {resolvedTheme === 'dark'
+                          ? tr('切换日间模式', 'Light Mode')
+                          : tr('切换夜间模式', 'Dark Mode')}
                       </span>
                     </span>
                   </button>
-                  {activeFolder && onClearActiveFolder && (
-                    <button
-                      type="button"
-                      onClick={onClearActiveFolder}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-[#57554F] dark:text-[#D4D2CC] cursor-pointer"
-                    >
-                      <span className="truncate max-w-[120px]">{activeFolder.name}</span>
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      toggleLang();
+                      setMobileMoreOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left text-[13px] font-medium text-[#1C1B19] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <Languages className="w-4 h-4 shrink-0 text-[#6A6862] dark:text-[#A4A39D]" />
+                      <span className="truncate">
+                        {isEn ? '切换为简体中文' : 'Switch to English'}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[11px] font-semibold text-[#8A8780] dark:text-[#7E7C76]">
+                      {isEn ? '中文' : 'EN'}
+                    </span>
+                  </button>
+                </div>,
+                document.body
               )}
+          </div>
+        </div>
+      </div>
+
+      {/* 作用域主标题行 + Web 端手机窄屏融合搜索/视图条 + 异常告警 + 暖象牙新鲜验证码微卡（已彻底移除重复的四合一筛选按钮） */}
+      <div className="classic-list-filterbar px-3 pt-0.5 pb-1.5 md:pb-1 space-y-2 shrink-0">
+        {/* Web 端手机窄屏融合功能条：搜索框 + 联系人排序芯片 + 火漆信封⇄联系人切换胶囊 同行紧凑对齐 */}
+        <div className="flex md:hidden items-center gap-2">
+          <div className="relative flex-1 min-w-0 flex items-center">
+            <Search className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#7E7C76] absolute left-3 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder={
+                isContactListMode
+                  ? tr('搜索联系人、邮箱...', 'Search contacts...')
+                  : tr('搜索主题、发件人...', 'Search subject, sender...')
+              }
+              className="classic-list-search-input w-full h-9 pl-8.5 pr-8 text-[13px] bg-white dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] focus:border-black/[0.2] dark:focus:border-white/[0.2] rounded-[11px] outline-none transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                title={tr('清空搜索', 'Clear search')}
+                aria-label={tr('清空搜索', 'Clear search')}
+                className="absolute right-2.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {isContactListMode && onChangeContactSortMode && (
+            <button
+              type="button"
+              onClick={() => {
+                const order: Array<'time' | 'unread_first' | 'volume'> = [
+                  'time',
+                  'unread_first',
+                  'volume',
+                ];
+                const next =
+                  order[(order.indexOf(contactSortMode) + 1) % order.length];
+                onChangeContactSortMode(next);
+              }}
+              title={tr('点击切换联系人排序方式', 'Click to cycle contact sort order')}
+              className="shrink-0 h-8 px-2.5 rounded-full text-[11px] font-medium bg-tg-accent/10 hover:bg-tg-accent/18 text-tg-accent-ink dark:bg-tg-accent/20 dark:hover:bg-tg-accent/24 dark:text-tg-accent-soft transition-colors cursor-pointer"
+            >
+              {contactSortMode === 'unread_first'
+                ? tr('未读优先', 'Unread')
+                : contactSortMode === 'volume'
+                ? tr('往来最多', 'Volume')
+                : tr('最近往来', 'Recent')}
+            </button>
+          )}
+
+          {canSwitchListView && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={listViewMode === 'contacts'}
+              data-mode={listViewMode === 'contacts' ? 'contacts' : 'mail'}
+              aria-label={
+                listViewMode === 'contacts'
+                  ? tr('当前为联系人，点击切换到邮件', 'Contacts view · click to switch to Mail')
+                  : tr('当前为邮件，点击切换到联系人', 'Mail view · click to switch to Contacts')
+              }
+              title={
+                listViewMode === 'contacts'
+                  ? tr('当前联系人视图 · 点击切回邮件列表', 'Contacts view · click to switch to mail list')
+                  : tr('当前邮件视图 · 点击切换到联系人', 'Mail view · click to switch to contacts')
+              }
+              onClick={() =>
+                onChangeListViewMode?.(
+                  listViewMode === 'contacts' ? 'messages' : 'contacts'
+                )
+              }
+              className="classic-view-capsule relative h-8 rounded-full overflow-hidden cursor-pointer shrink-0 select-none"
+            >
+              <span aria-hidden="true" className="classic-view-capsule-bg is-mail pointer-events-none absolute inset-0" />
+              <span aria-hidden="true" className="classic-view-capsule-bg is-contacts pointer-events-none absolute inset-0" />
+              <span
+                aria-hidden="true"
+                className="classic-view-capsule-glyph is-mail pointer-events-none absolute inset-0 flex items-center justify-center"
+              >
+                <span className="classic-envelope">
+                  <span className="classic-envelope-seal" />
+                </span>
+              </span>
+              <span
+                aria-hidden="true"
+                className="classic-view-capsule-glyph is-contacts pointer-events-none absolute inset-0 flex items-center justify-center"
+              >
+                <span className="classic-contact-card">
+                  <span className="classic-contact-people"><i /><i /></span>
+                  <span className="classic-contact-lines"><i /><i /></span>
+                </span>
+              </span>
+            </button>
+          )}
+        </div>
 
             {/* 经典邮件视图下的单联系人筛选胶囊条：提供清晰的当前过滤状态与一键退出入口 */}
             <div
@@ -1431,9 +1608,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               </div>
             </div>
 
-            {/* 联系人聚合视图：分类胶囊已去掉，仅保留排序切换 */}
+            {/* 桌面端联系人聚合视图排序切换（Web 端手机窄屏已并入搜索融合行） */}
             {isContactListMode && onChangeContactSortMode && (
-              <div className="flex items-center justify-end gap-1.5 px-0.5">
+              <div className="hidden md:flex items-center justify-end gap-1.5 px-0.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -1946,10 +2123,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 <button
                   ref={moreMenuBtnRef}
                   type="button"
-                  disabled={
-                    batchBusy ||
-                    (selectionSummary.selectedCount === 0 && !onMarkAllRead)
-                  }
+                  disabled={batchBusy || selectionSummary.selectedCount === 0}
                   aria-haspopup="menu"
                   aria-expanded={moreMenuOpen}
                   onClick={() => setMoreMenuOpen((prev) => !prev)}
@@ -1980,28 +2154,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                       }}
                       className="fixed z-[80] overflow-y-auto pane-quiet-scrollbar rounded-[12px] bg-white dark:bg-[#26262A] border border-black/[0.1] dark:border-white/[0.12] shadow-[0_10px_30px_rgba(24,24,27,0.18)] dark:shadow-[0_12px_34px_rgba(0,0,0,0.5)] p-1.5 space-y-1.5 desktop-no-drag"
                     >
-                      {/* 当前视图快捷操作（不增加首屏顶栏常驻按钮拥挤度） */}
-                      {onMarkAllRead && (
-                        <div className="space-y-0.5 pb-1 border-b border-black/[0.06] dark:border-white/[0.08]">
-                          <div className="px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9A968D] dark:text-[#77746C]">
-                            {tr('当前视图', 'Current view')}
-                          </div>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={batchBusy || markingAllRead}
-                            onClick={() => {
-                              setMoreMenuOpen(false);
-                              onMarkAllRead();
-                            }}
-                            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-left text-[11.5px] font-medium text-[#272623] dark:text-[#F2F1ED] hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
-                          >
-                            <CheckCheck className="w-3.5 h-3.5 shrink-0 text-tg-accent dark:text-tg-accent-soft" />
-                            <span className="truncate">{contactMarkAllReadTitle}</span>
-                          </button>
-                        </div>
-                      )}
-
                       {/* 下载与导出 */}
                       <div className="space-y-0.5">
                         <div className="px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#9A968D] dark:text-[#77746C]">
