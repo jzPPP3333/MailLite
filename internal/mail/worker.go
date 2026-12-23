@@ -223,8 +223,8 @@ func (w *AccountWorker) waitWhileBackgroundPollPaused(ctx context.Context, acc *
 				return true
 			}
 		case <-w.resumeCh:
-			// Resume() 会同时置位 manualPending 并发送 resumeCh
-			if w.paused {
+			// Resume() 会同时置位 manualPending 并发送 resumeCh；必须走 isPaused() 加锁读取避免数据竞态
+			if w.isPaused() {
 				continue
 			}
 			_, _ = w.consumeManualPending()

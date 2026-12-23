@@ -228,14 +228,20 @@ export function parsePastedAccountTuple(
   const isOAuth2 = (hasClientId && Boolean(refreshCol)) || strongStandaloneRefresh;
 
   if (isOAuth2) {
+    // 即使元组省略了 Client ID（如 Google 3 元组：邮箱 + Refresh Token + GOCSPX- 密钥，或 1// 前缀令牌），
+    // 也要依据凭据特征判定服务商，避免把 Google 凭据误判成 outlook。
+    const looksGoogle =
+      google ||
+      (Boolean(secretCol) && RE_GOCSPX_SECRET.test(secretCol.trim())) ||
+      (Boolean(refreshCol) && /^1\/\//.test(refreshCol.trim()));
     const result: ParsedPastedAccountTuple = {
       email,
       authType: 'oauth2',
+      oauthProvider: looksGoogle ? 'google' : 'outlook',
       columns: cols,
     };
     if (clientIdCol) {
       result.oauthClientId = clientIdCol;
-      result.oauthProvider = google ? 'google' : 'outlook';
     }
     if (refreshCol) result.oauthRefreshToken = refreshCol;
     if (secretCol) result.oauthClientSecret = secretCol;

@@ -124,3 +124,15 @@ import { parsePastedAccountTuple } from '../src/utils/accountPasteParser.ts';
   assert.equal(parsePastedAccountTuple('a@b.com----pass\nc@d.com----pass2'), null);
   assert.equal(parsePastedAccountTuple('alice@gmail.com----11111111-2222-3333-4444-555555555555'), null);
 }
+// 9. Google 3 元组省略 Client ID 时仍应依据 GOCSPX-/1// 特征判定为 google 而非 outlook
+{
+  const googleTuple = parsePastedAccountTuple(
+    'guser@gmail.com----1//0gRefreshTokenValueLongEnoughForPrefix----GOCSPX-abc123DEF456'
+  );
+  assert.ok(googleTuple);
+  assert.equal(googleTuple.authType, 'oauth2');
+  assert.equal(googleTuple.oauthProvider, 'google');
+  assert.equal(googleTuple.oauthRefreshToken, '1//0gRefreshTokenValueLongEnoughForPrefix');
+  assert.equal(googleTuple.oauthClientSecret, 'GOCSPX-abc123DEF456');
+  assert.equal(googleTuple.oauthClientId, undefined);
+}

@@ -282,6 +282,8 @@ func (m *Manager) EnqueueOutbox(ctx context.Context, in EnqueueOutboxInput) (*st
 	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建待发附件暂存目录失败: %w", err)
 	}
+	// 运行期顺带清理超过 10 分钟仍停留在 staging 的半成品记录及其暂存附件密文（如请求中途进程异常）
+	m.purgeStaleStagingOutbox(10 * time.Minute)
 
 	// 入队时固化解析后的发件人快照（含默认身份/主邮箱），不持久化可变的 IdentityID；
 	// 避免身份后续被修改或删除时造成发件人漂移或定时投递失败。

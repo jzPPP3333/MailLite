@@ -259,22 +259,51 @@ func servePrecompressedAsset(w http.ResponseWriter, r *http.Request, distFS fs.F
 	return true
 }
 
+// requestAcceptsGzip 按 RFC 9110 解析 Accept-Encoding 的 q 权重：gzip;q=0.8 应视为接受，
+// 只有显式 q=0（或通配符 *;q=0 且无 gzip 声明）才拒绝压缩
 func requestAcceptsGzip(r *http.Request) bool {
+	gzipQ := -1.0
+	wildcardQ := -1.0
 	for _, hdr := range r.Header.Values("Accept-Encoding") {
 		for _, part := range strings.Split(hdr, ",") {
-			token := strings.ToLower(strings.TrimSpace(part))
-			if token == "gzip" {
-				return true
+			token := strings.TrimSpace(part)
+			if token == "" {
+				continue
 			}
-			if strings.HasPrefix(token, "gzip;") && !strings.Contains(strings.ReplaceAll(token, " ", ""), "q=0") &&
-				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.0") &&
-				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.00") &&
-				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.000") {
-				return true
+			segments := strings.Split(token, ";")
+			coding := strings.ToLower(strings.TrimSpace(segments[0]))
+			q := 1.0
+			for _, seg := range segments[1:] {
+				kv := strings.SplitN(strings.TrimSpace(seg), "=", 2)
+				if len(kv) != 2 || !strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+					continue
+				}
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil {
+					q = parsed
+				}
+			}
+			if q < 0 {
+				q = 0
+			}
+			if q > 1 {
+				q = 1
+			}
+			switch coding {
+			case "gzip", "x-gzip":
+				if q > gzipQ {
+					gzipQ = q
+				}
+			case "*":
+				if q > wildcardQ {
+					wildcardQ = q
+				}
 			}
 		}
 	}
-	return false
+	if gzipQ >= 0 {
+		return gzipQ > 0
+	}
+	return wildcardQ > 0
 }
 
 func isPublicPWAAsset(path string) bool {

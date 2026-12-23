@@ -334,21 +334,20 @@ func (s *Store) ResetStaleOutboxOnStartup() ([]OutboxItem, error) {
 		return nil, fmt.Errorf("重置中断待发记录失败: %w", err)
 	}
 
+	// 进程刚启动时不存在任何在途入队请求，库中所有 staging 记录必为上次进程异常退出遗留的半成品；
+	// 旧实现仅清理超过 10 分钟的记录，会让刚崩溃留下的 staging 密文永久滞留，这里一律清理
 	var staleIDs []int64
-	rows, err := s.writeDB.Query(`SELECT id, updated_at FROM outbox_queue WHERE status = 'staging'`)
+	rows, err := s.writeDB.Query(`SELECT id FROM outbox_queue WHERE status = 'staging'`)
 	if err != nil {
 		return nil, fmt.Errorf("查询暂存半成品失败: %w", err)
 	}
 	for rows.Next() {
 		var id int64
-		var updatedAt time.Time
-		if scanErr := rows.Scan(&id, &updatedAt); scanErr != nil {
+		if scanErr := rows.Scan(&id); scanErr != nil {
 			_ = rows.Close()
 			return nil, scanErr
 		}
-		if now.Sub(updatedAt) > 10*time.Minute {
-			staleIDs = append(staleIDs, id)
-		}
+		staleIDs = append(staleIDs, id)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -364,7 +363,7 @@ func (s *Store) ResetStaleOutboxOnStartup() ([]OutboxItem, error) {
 			}
 		}
 		if _, dErr := s.writeDB.Exec(`DELETE FROM outbox_queue WHERE id = ? AND status = 'staging'`, id); dErr != nil {
-			return nil, fmt.Errorf("删除超时暂存半成品失败: %w", dErr)
+			return nil, fmt.Errorf("删除遗留暂存半成品失败: %w", dErr)
 		}
 	}
 
@@ -386,6 +385,41 @@ func (s *Store) ResetStaleOutboxOnStartup() ([]OutboxItem, error) {
 		return nil, err
 	}
 	return terminal, nil
+}
+
+// PurgeStaleStagingOutbox 运行期清理超过 maxAge 仍未激活的 staging 半成品记录，返回被删除的队列 ID 供上层清理对应暂存附件密文
+func (s *Store) PurgeStaleStagingOutbox(maxAge time.Duration) ([]int64, error) {
+	if maxAge <= 0 {
+		return nil, nil
+	}
+	cutoff := time.Now().UTC().Add(-maxAge)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	rows, err := s.writeDB.Query(`SELECT id FROM outbox_queue WHERE status = 'staging' AND updated_at < ?`, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("查询超时暂存半成品失败: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	for _, id := range ids {
+		if _, dErr := s.writeDB.Exec(`DELETE FROM outbox_queue WHERE id = ? AND status = 'staging'`, id); dErr != nil {
+			return nil, fmt.Errorf("运行期清理超时暂存半成品失败: %w", dErr)
+		}
+	}
+	return ids, nil
 }
 
 // NextPendingOutboxDeliverAt 查询最早一条 pending 记录的投递时间，供 Worker 精准休眠

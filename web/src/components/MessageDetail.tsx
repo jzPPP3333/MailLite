@@ -1585,8 +1585,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                         <>
                           <span>
                             {tr(
-                              `已通过该账号独立代理加载 ${mediaStats.externalLoaded} 张外部图片（零本机直连）`,
-                              `Loaded ${mediaStats.externalLoaded} external images via account proxy (no direct connection)`
+                              mediaStats.externalLoaded > 0
+                                ? `已通过该账号独立代理加载 ${mediaStats.externalLoaded} 张外部图片（零本机直连）`
+                                : '已通过该账号独立代理加载外部图片（零本机直连）',
+                              mediaStats.externalLoaded > 0
+                                ? `Loaded ${mediaStats.externalLoaded} external images via account proxy (no direct connection)`
+                                : 'Loaded external images via account proxy (no direct connection)' 
                             )}
                           </span>
                           <button
@@ -1617,10 +1621,12 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     ) : mediaStats.externalLoaded > 0 ? (
                       <>
                         <span>
-                          {tr(
-                            `已加载 ${mediaStats.externalLoaded} 张外部图片`,
-                            `Loaded ${mediaStats.externalLoaded} external images`
-                          )}
+                          {mediaStats.externalLoaded > 0
+                            ? tr(
+                                `已加载 ${mediaStats.externalLoaded} 张外部图片`,
+                                `Loaded ${mediaStats.externalLoaded} external images`
+                              )
+                            : tr('外部图片已加载', 'External images loaded')}
                           {mediaStats.trackersBlocked > 0
                             ? tr(
                                 ` · 已拦截 ${mediaStats.trackersBlocked} 个追踪像素`,

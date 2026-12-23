@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, KeyRound } from 'lucide-react';
 import {
   api,
+  copyText as copyTextShared,
   type ProviderPreset,
   type BatchTestResponse,
   type EphemeralPreviewResponse,
@@ -81,15 +82,16 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
   };
 
   const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedText(text);
-      window.setTimeout(() => {
-        setCopiedText((prev) => (prev === text ? '' : prev));
-      }, 1500);
-    } catch {
+    // 统一走 api/client 的 copyText（宿主桌面端桥接 → navigator.clipboard → execCommand 兜底）
+    const ok = await copyTextShared(text);
+    if (!ok) {
       setErrorMsg(tr('复制失败，请手动选择文本复制', 'Copy failed, please copy manually'));
+      return;
     }
+    setCopiedText(text);
+    window.setTimeout(() => {
+      setCopiedText((prev) => (prev === text ? '' : prev));
+    }, 1500);
   };
 
   const handleBatchTest = async () => {
@@ -134,9 +136,27 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
 
   const applyOnlyPassedLines = () => {
     if (!batchTestReport) return;
-    const kept = parsedInputLines.filter(
-      (_line, idx) => batchTestReport.results[idx]?.success
-    );
+    // 按邮箱而非旧行号匹配验活结果：验活后用户可能已编辑文本，旧索引会误删通过行/保留失败行
+    const passedEmails = new Set<string>();
+    for (const item of batchTestReport.results) {
+      if (!item?.success) continue;
+      const email = (item.email || '').trim().toLowerCase();
+      if (email) passedEmails.add(email);
+    }
+    if (passedEmails.size === 0) return;
+    const keepLine = (line: string): boolean => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) return false;
+      const parts = trimmed.split(/----+|\t+|\|+|,+| {2,}/);
+      for (const part of parts) {
+        const token = part.trim().toLowerCase();
+        if (token.includes('@') && !token.includes('://') && passedEmails.has(token)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const kept = parsedInputLines.filter(keepLine);
     setBatchLines(kept.join('\n'));
   };
 

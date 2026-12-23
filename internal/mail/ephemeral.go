@@ -318,12 +318,12 @@ func (m *Manager) PreviewEphemeralAccount(ctx context.Context, in TestConnection
 	}
 
 	graphAttempted := false
-	tryGraph := func() ([]EphemeralMessageItem, error) {
+	tryGraph := func() ([]EphemeralMessageItem, uint32, error) {
 		graphAttempted = true
 		tmpIn := inlineInput()
 		cred, gErr := m.ResolveInlineMicrosoftGraphCredentials(ctx, &tmpIn)
 		if gErr != nil {
-			return nil, gErr
+			return nil, 0, gErr
 		}
 		if cred.RefreshToken != "" {
 			refreshSecret.Wipe()
@@ -346,13 +346,19 @@ func (m *Manager) PreviewEphemeralAccount(ctx context.Context, in TestConnection
 	}
 
 	if authType == store.AuthTypeOAuth2 && isMSContext && preferredTransport == "graph" {
-		if msgs, gErr := tryGraph(); gErr == nil {
+		msgs, total, gErr := tryGraph()
+		result.LatencyMs = time.Since(start).Milliseconds()
+		if gErr == nil {
 			result.Success = true
 			result.TransportUsed = "graph_api"
+			result.InboxTotal = total
 			result.Messages = msgs
-			result.LatencyMs = time.Since(start).Milliseconds()
 			return result
 		}
+		// 账号显式指定仅走 Graph：失败直接返回 Graph 错误，绝不静默跌落 IMAP 探测
+		result.TransportUsed = "graph_api"
+		result.Error = "Microsoft Graph 无痕快查失败: " + gErr.Error()
+		return result
 	}
 
 	if authType == store.AuthTypeOAuth2 {
@@ -364,9 +370,10 @@ func (m *Manager) PreviewEphemeralAccount(ctx context.Context, in TestConnection
 		}
 		if oErr != nil {
 			if IsOAuthAudienceOrIMAPBlockedError(oErr) && isMSContext && !graphAttempted {
-				if msgs, gErr := tryGraph(); gErr == nil {
+				if msgs, total, gErr := tryGraph(); gErr == nil {
 					result.Success = true
 					result.TransportUsed = "graph_api"
+					result.InboxTotal = total
 					result.Messages = msgs
 					result.LatencyMs = time.Since(start).Milliseconds()
 					return result
@@ -417,9 +424,10 @@ func (m *Manager) PreviewEphemeralAccount(ctx context.Context, in TestConnection
 	if err != nil {
 		if authType == store.AuthTypeOAuth2 && isMSContext && ctx.Err() == nil && !graphAttempted &&
 			(IsOAuthAudienceOrIMAPBlockedError(err) || IsBasicAuthDisabled(err) || isLikelyOAuthIMAPRejection(err)) {
-			if msgs, gErr := tryGraph(); gErr == nil {
+			if msgs, total, gErr := tryGraph(); gErr == nil {
 				result.Success = true
 				result.TransportUsed = "graph_api"
+				result.InboxTotal = total
 				result.Messages = msgs
 				result.LatencyMs = time.Since(start).Milliseconds()
 				return result
@@ -457,9 +465,10 @@ func (m *Manager) PreviewEphemeralAccount(ctx context.Context, in TestConnection
 	if selectErr != nil {
 		if authType == store.AuthTypeOAuth2 && isMSContext && ctx.Err() == nil && !graphAttempted &&
 			(IsOAuthAudienceOrIMAPBlockedError(selectErr) || IsOutlookMailboxNotConnected(selectErr) || IsBasicAuthDisabled(selectErr)) {
-			if msgs, gErr := tryGraph(); gErr == nil {
+			if msgs, total, gErr := tryGraph(); gErr == nil {
 				result.Success = true
 				result.TransportUsed = "graph_api"
+				result.InboxTotal = total
 				result.Messages = msgs
 				result.LatencyMs = time.Since(start).Milliseconds()
 				return result
@@ -694,10 +703,10 @@ func (m *Manager) fetchEphemeralGraphMessages(
 	acc *store.Account,
 	email, accessToken string,
 	limit int,
-) ([]EphemeralMessageItem, error) {
+) ([]EphemeralMessageItem, uint32, error) {
 	gc, err := m.newGraphClientWithToken(acc, accessToken)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	q := url.Values{}
 	q.Set("$top", strconv.Itoa(limit))
@@ -708,10 +717,10 @@ func (m *Manager) fetchEphemeralGraphMessages(
 		"Prefer": `IdType="ImmutableId", outlook.body-content-type="text"`,
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("Microsoft Graph 请求失败 (%d): %s", resp.StatusCode, graphResponseError(resp.StatusCode, body))
+		return nil, 0, fmt.Errorf("Microsoft Graph 请求失败 (%d): %s", resp.StatusCode, graphResponseError(resp.StatusCode, body))
 	}
 	var payload struct {
 		Value []struct {
@@ -740,7 +749,7 @@ func (m *Manager) fetchEphemeralGraphMessages(
 		} `json:"value"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	msgs := make([]EphemeralMessageItem, 0, len(payload.Value))
 	for _, mv := range payload.Value {
@@ -779,5 +788,16 @@ func (m *Manager) fetchEphemeralGraphMessages(
 		item.VerifyURL = otp.ExtractVerifyURL(mv.Subject, textBody, htmlBody)
 		msgs = append(msgs, item)
 	}
-	return msgs, nil
+	// 同步读取收件箱总数，避免 Graph 通道结果 InboxTotal 恒为 0；统计接口失败时回退为本次返回封数
+	total := uint32(len(msgs))
+	totalURL := gc.apiURL("/me/mailFolders/inbox") + "?$select=totalItemCount"
+	if tResp, tBody, tErr := gc.doJSON(ctx, http.MethodGet, totalURL, nil, nil); tErr == nil && tResp.StatusCode >= 200 && tResp.StatusCode < 300 {
+		var folder struct {
+			TotalItemCount int64 `json:"totalItemCount"`
+		}
+		if json.Unmarshal(tBody, &folder) == nil && folder.TotalItemCount >= 0 {
+			total = uint32(folder.TotalItemCount)
+		}
+	}
+	return msgs, total, nil
 }

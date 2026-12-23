@@ -340,7 +340,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
       const nextAuthType: 'password' | 'oauth2' =
         selectedPreset.provider === 'outlook' ? 'oauth2' : 'password';
       setAuthType(nextAuthType);
-      setOauthProvider('outlook');
+      setOauthProvider(
+        selectedPreset.provider === 'gmail' || selectedPreset.provider === 'google'
+          ? 'google'
+          : 'outlook'
+      );
       setOauthClientId('');
       setOauthTenant('');
       setProxyMode(selectedPreset.default_proxy_mode || 'direct');
@@ -376,6 +380,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
     }
 
     setProvider(inferred.provider);
+    setOauthProvider(
+      inferred.provider === 'gmail' || inferred.provider === 'google'
+        ? 'google'
+        : 'outlook'
+    );
     if (!userEditedHostRef.current || !imapHost.trim()) {
       setImapHost(
         inferred.provider === 'custom' &&
@@ -433,7 +442,13 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
             return;
           }
           if (!userEditedHostRef.current && resolved.imap_host) {
-            setProvider(resolved.provider || 'custom');
+            const nextProvider = resolved.provider || 'custom';
+            setProvider(nextProvider);
+            setOauthProvider(
+              nextProvider === 'gmail' || nextProvider === 'google'
+                ? 'google'
+                : 'outlook'
+            );
             setImapHost(resolved.imap_host);
             setImapPort(resolved.imap_port || 993);
             if (resolved.default_proxy_mode) {

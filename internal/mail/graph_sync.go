@@ -1338,43 +1338,49 @@ func (q *graphFlagQueue) runJobWithContext(ctx context.Context, job graphFlagJob
 	}
 }
 
-func (m *Manager) probeMicrosoftGraphInbox(ctx context.Context, acc *store.Account, routeDesc, authType string, start time.Time) (TestConnectionResult, bool) {
+// probeMicrosoftGraphInbox 返回 (结果, 是否适用于 Graph 探活, 错误)。
+// 当账号明确属于 Microsoft Graph 上下文但探活失败时，第二个返回值必须为 true 并携带错误，
+// 让调用方得以区分「不适用」与「失败」，避免显式 preferred_transport=graph 时静默跌落 IMAP。
+func (m *Manager) probeMicrosoftGraphInbox(ctx context.Context, acc *store.Account, routeDesc, authType string, start time.Time) (TestConnectionResult, bool, error) {
 	if acc == nil || acc.ID <= 0 || !isMicrosoftOAuthAccount(acc) {
-		return TestConnectionResult{}, false
+		return TestConnectionResult{}, false, nil
 	}
 	gc, err := m.newGraphClient(ctx, acc)
 	if err != nil {
-		return TestConnectionResult{}, false
+		return TestConnectionResult{}, true, err
 	}
 	return m.probeMicrosoftGraphInboxWithClient(ctx, gc, routeDesc, authType, start)
 }
 
 // probeMicrosoftGraphInboxWithToken 使用内存态 Graph Access Token 探活收件箱（供未入库行内 OAuth2 测试连接）
-func (m *Manager) probeMicrosoftGraphInboxWithToken(ctx context.Context, acc *store.Account, token, routeDesc, authType string, start time.Time) (TestConnectionResult, bool) {
+func (m *Manager) probeMicrosoftGraphInboxWithToken(ctx context.Context, acc *store.Account, token, routeDesc, authType string, start time.Time) (TestConnectionResult, bool, error) {
 	if acc == nil {
-		return TestConnectionResult{}, false
+		return TestConnectionResult{}, false, nil
 	}
 	gc, err := m.newGraphClientWithToken(acc, token)
 	if err != nil {
-		return TestConnectionResult{}, false
+		return TestConnectionResult{}, true, err
 	}
 	return m.probeMicrosoftGraphInboxWithClient(ctx, gc, routeDesc, authType, start)
 }
 
-func (m *Manager) probeMicrosoftGraphInboxWithClient(ctx context.Context, gc *graphClient, routeDesc, authType string, start time.Time) (TestConnectionResult, bool) {
+func (m *Manager) probeMicrosoftGraphInboxWithClient(ctx context.Context, gc *graphClient, routeDesc, authType string, start time.Time) (TestConnectionResult, bool, error) {
 	if gc == nil {
-		return TestConnectionResult{}, false
+		return TestConnectionResult{}, false, nil
 	}
 	resp, body, err := gc.doJSON(ctx, http.MethodGet, gc.apiURL("/me/mailFolders/inbox"), nil, nil)
-	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return TestConnectionResult{}, false
+	if err != nil {
+		return TestConnectionResult{}, true, fmt.Errorf("Microsoft Graph 请求失败: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return TestConnectionResult{}, true, fmt.Errorf("Microsoft Graph 探活失败 (%d): %s", resp.StatusCode, graphResponseError(resp.StatusCode, body))
 	}
 	var folder struct {
 		TotalItemCount  int64 `json:"totalItemCount"`
 		UnreadItemCount int64 `json:"unreadItemCount"`
 	}
 	if err := json.Unmarshal(body, &folder); err != nil {
-		return TestConnectionResult{}, false
+		return TestConnectionResult{}, true, fmt.Errorf("解析 Microsoft Graph 收件箱统计失败: %w", err)
 	}
 	count := folder.TotalItemCount
 	if count < 0 {
@@ -1387,7 +1393,7 @@ func (m *Manager) probeMicrosoftGraphInboxWithClient(ctx context.Context, gc *gr
 		EffectiveRoute: routeDesc,
 		AuthType:       authType,
 		TransportUsed:  "graph_api",
-	}, true
+	}, true, nil
 }
 
 func graphFolderIDForMailbox(mailbox string) string {

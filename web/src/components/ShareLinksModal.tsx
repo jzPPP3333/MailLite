@@ -79,6 +79,7 @@ export const ShareLinksModal: React.FC<ShareLinksModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -295,6 +296,7 @@ export const ShareLinksModal: React.FC<ShareLinksModalProps> = ({
       role="dialog"
       aria-modal="true"
       data-testid="share-links-modal"
+      data-mh-modal-open="1"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
