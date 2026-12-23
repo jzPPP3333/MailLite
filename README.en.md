@@ -44,16 +44,17 @@
 
 </div>
 
-MailLite is a self-hosted multi-mailbox client and OTP aggregator that runs on your machine. The server compiles into a 14–15 MB pure-Go binary (embedding the React UI and SQLite FTS5) and typically uses 30–50 MB of RAM with dozens of IMAP accounts, paired with Wails v3 desktop apps and Docker images. All credentials and mail stay encrypted on local disk.
+MailLite is a self-hosted multi-mailbox client and OTP aggregator that runs on your machine. The server compiles into a 16–17 MB pure-Go binary (embedding the pre-compressed React UI and SQLite FTS5) with `IMAP` and `Microsoft Graph` sync, paired with Wails v3 desktop apps and Docker images. All credentials and mail stay encrypted on local disk.
 
 ---
 
 ## Features
 
-- **Two Inbox Views (`/` & `/tg`)**: Switch between a 3-pane inbox and `TeleMail` sender-grouped chat with Inbox/Sent/Spam folders, scoped mark-all-read, multi-select, shared compose/drafts, attachment lightbox, and 5s Undo delete.
-- **Desktop App (Wails v3)**: Switch at runtime between `Local` (built-in engine), `Attach` (local CLI), and `Remote` (NAS/Docker proxy) with tray unread dots, one-click OTP copy, and OS notifications.
-- **Local Privacy & Security**: Extracts 4–8 digit OTPs locally without LLM SDKs; isolates HTML and blocks tracking pixels, masks secrets before translation, and supports `AES-256-GCM` encryption and `.mlbak` backups.
-- **Split Routing & Mobile Access**: Routes international providers via proxy and Chinese providers `DIRECT`, fetches via `BODY.PEEK[]` without altering unread state, and supports QR PWA, Bark, Telegram Bot, and OTP APIs.
+- **Dual Views & Outbound Control**: Switch between `/` 3-pane inbox and `/tg` sender-grouped chat with persistent scoped mark-all-read in both topbars, Inbox/Sent/Spam folders, sender aliases, external SMTP relays, 5s Undo Send, scheduled send, and 5s Undo delete.
+- **Protocols & Scale**: Supports `IMAP`, `Microsoft Graph`, and native Google / Microsoft OAuth2 auto-refresh, plus multi-column paste import, staggered bulk checks, zero-disk ephemeral mode, and inline filtering for 100+ accounts.
+- **Search Operators & Regex**: Indexes messages and attachment filenames via SQLite FTS5 with `from:`, `to:`, `has:`, `is:`, `filename:` operators, RE2 regex matching, saved searches, and the `?` cheatsheet.
+- **Local Privacy & Anti-Tracking**: Extracts 4–8 digit OTPs locally without LLM SDKs; sanitizes HTML, proxies remote images per account while stripping trackers, and supports DKIM-verified RFC 8058 unsubscribe, `/s#token` read-only shares, and `.mlbak` backups.
+- **Desktop & Notifications**: Wails v3 desktop app switches at runtime between `Local`, `Attach`, and `Remote` (NAS/Docker) with tray OTP copy; supports QR PWA, NTFY, HMAC Webhooks, Bark, Telegram Bot, quiet hours, and redacted OTP APIs.
 
 ---
 
@@ -107,10 +108,10 @@ MAILBOX_ACCESS_PIN="your-passcode" docker compose up -d
 ```
 
 <details>
-<summary>Reverse proxy setup</summary>
+<summary>Reverse proxy &amp; SSO</summary>
 
 1. Bind to loopback and require authentication (`-p 127.0.0.1:18888:18888` in Docker, or `--host 127.0.0.1 --require-auth` with `MAILBOX_ACCESS_PIN`); enable TOTP 2FA when exposed publicly.
-2. Validates Cloudflare edge CIDRs and trusted proxy headers (`CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`), cooling down only the caller's IP for 10 minutes after 5 failed attempts.
+2. Validates Cloudflare edge CIDRs and trusted proxy headers, cooling down only the caller's IP for 10 minutes after 5 failed attempts; supports `MAILLITE_TRUSTED_PROXY_CIDRS` and `MAILLITE_PROXY_SECRET` for ForwardAuth SSO (Authelia / Authentik).
 3. `/api/events` sends a 20s heartbeat; if using Cloudflare Access, set `/manifest.webmanifest`, `/tg-manifest.webmanifest`, `/icon*`, and `/tg-icon*` to `Bypass`.
 
 </details>
@@ -149,7 +150,7 @@ curl -s -H "Authorization: Bearer mht_your_readonly_token" \
 
 | Param | Description |
 | --- | --- |
-| `to` (or `email`) | Exact recipient match with Catch-All and `+` alias isolation |
+| `to` (or `email`) | Exact recipient match with Catch-All and `+` alias isolation (checks top-most delivery header) |
 | `sender` (or `from`) | Case-insensitive substring match on sender address or name (e.g. `github`, `openai`) |
 | `after_id` | Match only messages with `id > after_id` |
 | `within` | Time window (default `30m`; pass `0` or `all` for no limit) |
@@ -172,31 +173,35 @@ curl -s -H "Authorization: Bearer mht_your_readonly_token" \
 ## Reference
 
 <details>
-<summary>Shortcuts</summary>
+<summary>Shortcuts &amp; search operators</summary>
 
 Automatically disabled inside form inputs and during IME composition:
 
 | Key | Scope | Action |
 | --- | --- | --- |
-| `⌘K` / `Ctrl + K` | `/` & `/tg` | Search & command palette (FTS5 search, copy OTP, switch reading mode & remote images) |
+| `⌘K` / `Ctrl + K` | `/` & `/tg` | Search & command palette |
+| `?` | `/` & `/tg` | Shortcuts & search operators cheatsheet |
+| `Alt + C` / `Option + C` | `/` & `/tg` | Copy OTP from current or latest email |
+| `Alt + F` / `Option + F` | `/` & `/tg` | Collapse or expand sidebar |
 | `J` / `K` | `/` & `/tg` | Next / previous message or thread |
-| `C` | `/` & `/tg` | Open compose window |
-| `R` / `A` / `F` | `/` | Reply / Reply All / Forward current message |
+| `C` / `R` / `A` / `F` | `/` (`C` global) | Compose / Reply / Reply All / Forward |
 | `S` / `U` / `#` | `/` | Star / Read & Unread / Delete (5s Undo) |
 | `Alt + I` / `Alt + B` | `/tg` | Toggle right drawer / toggle left chat list |
+
+Search operators: `from:`, `to:`, `subject:"..."`, `has:attachment`, `has:otp`, `is:unread`, `-is:read`, `after:2026-01-01`, `filename:invoice`, `re:(?i)order-[0-9]{4}`.
 
 </details>
 
 <details>
 <summary>Providers &amp; bulk import</summary>
 
-Bulk import accepts `email@example.com----app_password` or `email@example.com----app_password----proxy_url` (including `ip:port:user:pass`):
+Supports multi-column paste parsing (`email----password` or with proxy/token columns) and staggered concurrent verification:
 
 | Default Routing | Presets |
 | --- | --- |
-| **Via Proxy** | `Gmail`, `Outlook / Hotmail / Microsoft 365` (OAuth2 auto-refresh), `iCloud Mail`, `Fastmail`, `Yahoo Mail`, `Yandex Mail`, `Zoho Mail` |
+| **Via Proxy** | `Gmail` (password or native OAuth2), `Outlook / Hotmail / Microsoft 365` (OAuth2 + `IMAP` / `Microsoft Graph`), `iCloud Mail`, `Fastmail`, `Yahoo Mail`, `Yandex Mail`, `Zoho Mail` |
 | **Direct** | `QQ Mail / Foxmail`, `NetEase 163 / 126 / yeah.net / 188.com / vip`, `Zoho China`, `Tencent Exmail`, `Alibaba Mail`, `Feishu Mail` |
-| **Custom** | Any standard `SSL/TLS` IMAP / SMTP server, with per-account proxy and SMTP overrides |
+| **Custom** | Any `SSL/TLS` IMAP server and dedicated external SMTP relay, with per-account proxy overrides |
 
 </details>
 
@@ -217,6 +222,7 @@ Bulk import accepts `email@example.com----app_password` or `email@example.com---
 | `MAILBOX_ACCESS_PIN` | Initial access PIN (required with `--require-auth` and Docker) |
 | `MAILBOX_MASTER_KEY` | Custom AES-256-GCM master key |
 | `MAILBOX_TRUSTED_PROXIES` | Trusted proxy CIDRs for client IP extraction |
+| `MAILLITE_TRUSTED_PROXY_CIDRS` | ForwardAuth SSO proxy CIDRs (with `MAILLITE_PROXY_SECRET` & `MAILLITE_SSO_USER_HEADER`) |
 | `HTTP_PROXY` / `ALL_PROXY` | Default proxy URLs (also configurable in Web Settings) |
 | `PUID` / `PGID` | Optional container UID/GID (auto-matches `/data` owner when unset) |
 

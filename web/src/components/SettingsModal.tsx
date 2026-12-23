@@ -77,6 +77,17 @@ const INITIAL_SETTINGS: SystemSettings = {
   api_token: '',
   outlook_client_id: '',
   outlook_tenant: 'common',
+  ntfy_enabled: false,
+  ntfy_url: '',
+  ntfy_only_otp: false,
+  ntfy_token: '',
+  webhook_enabled: false,
+  webhook_url: '',
+  webhook_only_otp: false,
+  webhook_secret: '',
+  dnd_enabled: false,
+  dnd_start: '22:00',
+  dnd_end: '08:00',
 };
 
 const SettingsTabsBar: React.FC<{
@@ -149,6 +160,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     bark: '',
     tg: '',
     apiToken: '',
+    ntfy: '',
+    webhook: '',
   });
   const [serverMeta, setServerMeta] = useState({
     dataDir: '',
@@ -232,6 +245,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           bark: res.bark_url_masked || '',
           tg: res.tg_bot_token_masked || '',
           apiToken: res.api_token_masked || '',
+          ntfy: res.ntfy_token_masked || '',
+          webhook: res.webhook_secret_masked || '',
         });
         setServerMeta({
           dataDir: res.data_dir,
@@ -290,6 +305,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           res.api_token_masked !== undefined
             ? res.api_token_masked
             : prev.apiToken,
+        ntfy:
+          res.ntfy_token_masked !== undefined
+            ? res.ntfy_token_masked
+            : prev.ntfy,
+        webhook:
+          res.webhook_secret_masked !== undefined
+            ? res.webhook_secret_masked
+            : prev.webhook,
       }));
       setServerMeta((prev) => ({
         ...prev,
@@ -539,6 +562,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 lanUrls={serverMeta.lanUrls}
                 barkMasked={maskedSecrets.bark}
                 tgMasked={maskedSecrets.tg}
+                ntfyMasked={maskedSecrets.ntfy}
+                webhookMasked={maskedSecrets.webhook}
                 serviceStatus={serviceStatus}
                 onPatchSettings={handlePatchSettings}
                 onReplaceSettings={setSettings}
@@ -633,6 +658,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 lanUrls={serverMeta.lanUrls}
                 barkMasked={maskedSecrets.bark}
                 tgMasked={maskedSecrets.tg}
+                ntfyMasked={maskedSecrets.ntfy}
+                webhookMasked={maskedSecrets.webhook}
                 serviceStatus={serviceStatus}
                 onPatchSettings={handlePatchSettings}
                 onReplaceSettings={setSettings}

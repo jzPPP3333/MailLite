@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mailbox-hub/internal/crypto"
@@ -47,9 +49,25 @@ type SystemSettings struct {
 	SessionEpoch           int                  `json:"session_epoch"`
 	OutlookClientID        string               `json:"outlook_client_id"`
 	OutlookTenant          string               `json:"outlook_tenant"`
+	GoogleClientID         string               `json:"google_client_id,omitempty"`
+	GoogleClientSecret     string               `json:"google_client_secret,omitempty"`
+	HasGoogleClientSecret  bool                 `json:"has_google_client_secret,omitempty"`
 	UpdateSourceID         string               `json:"update_source_id,omitempty"`
 	CustomUpdateSources    []CustomUpdateSource `json:"custom_update_sources,omitempty"`
 	AutoUpdate             bool                 `json:"auto_update"`
+	NtfyEnabled            bool                 `json:"ntfy_enabled"`
+	NtfyURL                string               `json:"ntfy_url,omitempty"`
+	NtfyToken              string               `json:"ntfy_token,omitempty"`
+	HasNtfyToken           bool                 `json:"has_ntfy_token,omitempty"`
+	NtfyOnlyOTP            bool                 `json:"ntfy_only_otp"`
+	WebhookEnabled         bool                 `json:"webhook_enabled"`
+	WebhookURL             string               `json:"webhook_url,omitempty"`
+	WebhookSecret          string               `json:"webhook_secret,omitempty"`
+	HasWebhookSecret       bool                 `json:"has_webhook_secret,omitempty"`
+	WebhookOnlyOTP         bool                 `json:"webhook_only_otp"`
+	DNDEnabled             bool                 `json:"dnd_enabled"`
+	DNDStart               string               `json:"dnd_start,omitempty"`
+	DNDEnd                 string               `json:"dnd_end,omitempty"`
 }
 
 // DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译与自动更新）
@@ -84,6 +102,14 @@ type Store struct {
 	readDB  *sql.DB
 	vault   *crypto.Vault
 	writeMu sync.Mutex
+
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
+	bgMu      sync.Mutex
+	bgClosed  bool
+	bgWg      sync.WaitGroup
+	bgOnce    sync.Once
+	bgPending atomic.Bool
 }
 
 // Open 打开或初始化 SQLite 数据库并执行 Schema 迁移
@@ -104,28 +130,75 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 	readDB.SetMaxOpenConns(8)
 	readDB.SetMaxIdleConns(4)
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Store{
-		writeDB: writeDB,
-		readDB:  readDB,
-		vault:   vault,
+		writeDB:  writeDB,
+		readDB:   readDB,
+		vault:    vault,
+		bgCtx:    bgCtx,
+		bgCancel: bgCancel,
 	}
 	if err := s.migrate(); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
-	if err := s.backfillOTPAndVerifyURLsOnce(); err != nil {
+	var totalMessages int64
+	if err := s.readDB.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&totalMessages); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
-	if err := s.backfillOTPMetadataOnce(); err != nil {
-		_ = s.Close()
-		return nil, err
+	if totalMessages <= otpBackfillBatchSize {
+		if err := s.backfillOTPAndVerifyURLsOnce(); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+		if err := s.backfillOTPMetadataOnce(); err != nil {
+			_ = s.Close()
+			return nil, err
+		}
+	} else {
+		s.bgPending.Store(true)
 	}
 	return s, nil
 }
 
+// StartBackgroundBackfill 幂等启动后台渐进式历史回填协程（每批 100 条 + 批间 30ms 休眠，可被 Close 随时中断）
+func (s *Store) StartBackgroundBackfill() {
+	if s == nil {
+		return
+	}
+	s.bgOnce.Do(func() {
+		if !s.bgPending.Load() {
+			return
+		}
+		s.bgMu.Lock()
+		if s.bgClosed || s.bgCtx == nil {
+			s.bgMu.Unlock()
+			return
+		}
+		s.bgWg.Add(1)
+		s.bgMu.Unlock()
+		go func() {
+			defer s.bgWg.Done()
+			ctx := s.bgCtx
+			_ = s.backfillOTPAndVerifyURLs(ctx, backgroundBackfillBatchSize, backgroundBackfillPause)
+			if ctx.Err() != nil {
+				return
+			}
+			_ = s.backfillOTPMetadata(ctx, backgroundBackfillBatchSize, backgroundBackfillPause)
+		}()
+	})
+}
+
 // Close 安全关闭读写数据库连接池
 func (s *Store) Close() error {
+	s.bgMu.Lock()
+	s.bgClosed = true
+	s.bgMu.Unlock()
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	s.bgWg.Wait()
 	var firstErr error
 	if s.readDB != nil {
 		if err := s.readDB.Close(); err != nil && firstErr == nil {
@@ -140,7 +213,294 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
+const currentSchemaVersion = 6
+
+type schemaMigration struct {
+	version int
+	name    string
+	up      func(*Store) error
+}
+
+// schemaMigrations 定义按 PRAGMA user_version 严格有序执行的单向版本迁移序列
+var schemaMigrations = []schemaMigration{
+	{version: 1, name: "v1 baseline schema and legacy compatibility", up: (*Store).migrateV1},
+	{version: 2, name: "v1.4.0-M1 dual-track remote id and account settings", up: (*Store).migrateV2},
+	{version: 3, name: "v1.4.0-M3 account identities and smtp_username", up: (*Store).migrateV3},
+	{version: 4, name: "v1.4.0-M3 outbox_queue for undo send and send later", up: (*Store).migrateV4},
+	{version: 5, name: "v1.4.0-M6 account_shares for read-only temporary links", up: (*Store).migrateV5},
+	{version: 6, name: "v1.4.0-M5-M7 attachments_fts saved_searches and unsubscribe columns", up: (*Store).migrateV6},
+}
+
 func (s *Store) migrate() error {
+	var userVersion int
+	if err := s.writeDB.QueryRow(`PRAGMA user_version`).Scan(&userVersion); err != nil {
+		return fmt.Errorf("读取数据库版本号失败: %w", err)
+	}
+	if userVersion >= currentSchemaVersion {
+		return nil
+	}
+	for _, m := range schemaMigrations {
+		if userVersion >= m.version {
+			continue
+		}
+		if err := m.up(s); err != nil {
+			return fmt.Errorf("数据库迁移 %s 失败: %w", m.name, err)
+		}
+		userVersion = m.version
+	}
+	return nil
+}
+
+func ensureColumnTx(tx *sql.Tx, table, col, def string) error {
+	rows, err := tx.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return err
+	}
+	exists := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt any
+		var pk int
+		if scanErr := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); scanErr == nil && name == col {
+			exists = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if exists {
+		return nil
+	}
+	_, err = tx.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, col, def))
+	return err
+}
+
+// migrateV2 在单个事务内幂等补齐 v1.4.0-M1 新增 Schema 并提交 PRAGMA user_version = 2
+func (s *Store) migrateV2() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v2 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	cols := []struct {
+		table string
+		col   string
+		def   string
+	}{
+		{"messages", "transport", "TEXT NOT NULL DEFAULT 'imap'"},
+		{"messages", "remote_id", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "delivered_to", "TEXT NOT NULL DEFAULT ''"},
+		{"account_folder_cursors", "delta_token", "TEXT NOT NULL DEFAULT ''"},
+		{"account_folder_cursors", "next_link", "TEXT NOT NULL DEFAULT ''"},
+		{"attachments", "remote_att_id", "TEXT NOT NULL DEFAULT ''"},
+		{"accounts", "preferred_transport", "TEXT NOT NULL DEFAULT 'auto'"},
+		{"accounts", "sync_days_limit", "INTEGER NOT NULL DEFAULT 0"},
+		{"accounts", "exclude_from_unified", "INTEGER NOT NULL DEFAULT 0"},
+		{"accounts", "pause_background_poll", "INTEGER NOT NULL DEFAULT 0"},
+		{"accounts", "group_name", "TEXT NOT NULL DEFAULT ''"},
+		{"accounts", "accent_color", "TEXT NOT NULL DEFAULT ''"},
+		{"accounts", "catchall_domain", "TEXT NOT NULL DEFAULT ''"},
+		{"accounts", "default_signature", "TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, c := range cols {
+		if err := ensureColumnTx(tx, c.table, c.col, c.def); err != nil {
+			return fmt.Errorf("补充列 %s.%s 失败: %w", c.table, c.col, err)
+		}
+	}
+	if _, err := tx.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_remote_id ON messages(account_id, remote_id) WHERE remote_id != '';
+		CREATE INDEX IF NOT EXISTS idx_messages_delivered_to ON messages(delivered_to);
+	`); err != nil {
+		return fmt.Errorf("创建双轨外部 ID 索引失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 2`); err != nil {
+		return fmt.Errorf("写入 v2 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v2 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV3 在单个事务内幂等补齐 v1.4.0-M3 新增 Schema 并提交 PRAGMA user_version = 3
+func (s *Store) migrateV3() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v3 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := ensureColumnTx(tx, "accounts", "smtp_username", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("补充列 accounts.smtp_username 失败: %w", err)
+	}
+	if _, err := tx.Exec(`
+		CREATE TABLE IF NOT EXISTS account_identities (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL,
+			email TEXT NOT NULL,
+			display_name TEXT NOT NULL DEFAULT '',
+			reply_to TEXT NOT NULL DEFAULT '',
+			signature TEXT NOT NULL DEFAULT '',
+			is_default INTEGER NOT NULL DEFAULT 0,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+			UNIQUE(account_id, email)
+		);
+		CREATE INDEX IF NOT EXISTS idx_identities_account ON account_identities(account_id, sort_order, id);
+	`); err != nil {
+		return fmt.Errorf("创建 account_identities 表失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 3`); err != nil {
+		return fmt.Errorf("写入 v3 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v3 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV4 在单个事务内幂等创建 outbox_queue 与待发索引并提交 PRAGMA user_version = 4
+func (s *Store) migrateV4() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v4 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		CREATE TABLE IF NOT EXISTS outbox_queue (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL,
+			status TEXT NOT NULL DEFAULT 'pending',
+			deliver_at DATETIME NOT NULL,
+			encrypted_envelope TEXT NOT NULL,
+			attachment_meta TEXT NOT NULL DEFAULT '[]',
+			sent_message_id INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			FOREIGN KEY(account_id) REFERENCES accounts(id) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox_queue(deliver_at, id) WHERE status = 'pending';
+	`); err != nil {
+		return fmt.Errorf("创建 outbox_queue 表失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 4`); err != nil {
+		return fmt.Errorf("写入 v4 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v4 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV5 在单个事务内幂等创建 account_shares 临时只读分享表并提交 PRAGMA user_version = 5
+func (s *Store) migrateV5() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v5 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := EnsureAccountSharesSchemaTx(tx); err != nil {
+		return fmt.Errorf("创建 account_shares 表失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 5`); err != nil {
+		return fmt.Errorf("写入 v5 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v5 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV6 在单个事务内幂等补齐 v1.4.0-M5 附件全文索引与已存搜索表，以及 v1.4.0-M7 RFC 8058 退订与 DKIM 校验列
+func (s *Store) migrateV6() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v6 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, c := range []struct {
+		col string
+		def string
+	}{
+		{"list_unsubscribe", "TEXT NOT NULL DEFAULT ''"},
+		{"list_unsubscribe_post", "TEXT NOT NULL DEFAULT ''"},
+		{"dkim_status", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := ensureColumnTx(tx, "messages", c.col, c.def); err != nil {
+			return fmt.Errorf("补充列 messages.%s 失败: %w", c.col, err)
+		}
+	}
+
+	if _, err := tx.Exec(`
+		CREATE VIRTUAL TABLE IF NOT EXISTS attachments_fts USING fts5(
+			filename,
+			content='attachments',
+			content_rowid='id',
+			tokenize='trigram'
+		);
+		CREATE TRIGGER IF NOT EXISTS attachments_ai AFTER INSERT ON attachments BEGIN
+			INSERT INTO attachments_fts(rowid, filename) VALUES (new.id, new.filename);
+		END;
+		CREATE TRIGGER IF NOT EXISTS attachments_ad AFTER DELETE ON attachments BEGIN
+			INSERT INTO attachments_fts(attachments_fts, rowid, filename) VALUES ('delete', old.id, old.filename);
+		END;
+		CREATE TRIGGER IF NOT EXISTS attachments_au AFTER UPDATE OF filename ON attachments BEGIN
+			INSERT INTO attachments_fts(attachments_fts, rowid, filename) VALUES ('delete', old.id, old.filename);
+			INSERT INTO attachments_fts(rowid, filename) VALUES (new.id, new.filename);
+		END;
+		INSERT INTO attachments_fts(attachments_fts) VALUES('rebuild');
+
+		CREATE TABLE IF NOT EXISTS saved_searches (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			query TEXT NOT NULL,
+			account_id INTEGER NOT NULL DEFAULT 0,
+			filter TEXT NOT NULL DEFAULT 'all',
+			pinned INTEGER NOT NULL DEFAULT 0,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE INDEX IF NOT EXISTS idx_saved_searches_order ON saved_searches(pinned DESC, sort_order ASC, id ASC);
+	`); err != nil {
+		return fmt.Errorf("创建 v6 附件全文索引与 saved_searches 表失败: %w", err)
+	}
+
+	if _, err := tx.Exec(`PRAGMA user_version = 6`); err != nil {
+		return fmt.Errorf("写入 v6 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v6 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) migrateV1() error {
 	schema := `
 CREATE TABLE IF NOT EXISTS settings (
 	key TEXT PRIMARY KEY,
@@ -454,12 +814,17 @@ END;
 	if err := s.dedupeRewrittenOutboundDuplicates(); err != nil {
 		return err
 	}
+	if _, err := s.writeDB.Exec(`PRAGMA user_version = 1`); err != nil {
+		return fmt.Errorf("写入 v1 迁移版本号失败: %w", err)
+	}
 	return nil
 }
 
 const (
-	otpBackfillBatchSize    = 200
-	otpBackfillMigrationKey = "migration_otp_v8"
+	otpBackfillBatchSize        = 200
+	backgroundBackfillBatchSize = 100
+	backgroundBackfillPause     = 30 * time.Millisecond
+	otpBackfillMigrationKey     = "migration_otp_v8"
 )
 
 type otpBackfillPatch struct {
@@ -474,6 +839,13 @@ type otpBackfillPatch struct {
 
 // backfillOTPAndVerifyURLsOnce 在升级 OTP 规则、HTML 样式剥离器与 Magic Link 提取器后对存量邮件做分批幂等校准，防止大邮箱全表加载引发 OOM
 func (s *Store) backfillOTPAndVerifyURLsOnce() error {
+	return s.backfillOTPAndVerifyURLs(context.Background(), otpBackfillBatchSize, 0)
+}
+
+func (s *Store) backfillOTPAndVerifyURLs(ctx context.Context, batchSize int, batchPause time.Duration) error {
+	if batchSize <= 0 {
+		batchSize = otpBackfillBatchSize
+	}
 	var done string
 	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = ?`, otpBackfillMigrationKey).Scan(&done)
 	if err == nil && done == "1" {
@@ -485,6 +857,9 @@ func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 
 	var lastID int64
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		rows, qErr := s.readDB.Query(`
 			SELECT m.id, COALESCE(a.email, ''), m.from_address, m.to_address, m.subject, m.snippet, m.text_body, m.html_body, m.otp_code, m.verify_url, m.otp_ttl_sec, m.otp_platform
 			FROM messages m
@@ -492,7 +867,7 @@ func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 			WHERE m.id > ? AND m.is_deleted = 0 AND m.direction != 'outbound'
 			ORDER BY m.id ASC
 			LIMIT ?
-		`, lastID, otpBackfillBatchSize)
+		`, lastID, batchSize)
 		if qErr != nil {
 			return fmt.Errorf("查询存量邮件回填批次失败: %w", qErr)
 		}
@@ -558,9 +933,19 @@ func (s *Store) backfillOTPAndVerifyURLsOnce() error {
 				return err
 			}
 		}
-		if rowCount < otpBackfillBatchSize {
+		if rowCount < batchSize {
 			break
 		}
+		if batchPause > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(batchPause):
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	s.writeMu.Lock()
@@ -643,6 +1028,13 @@ func (s *Store) applyOTPMetaBackfillBatch(patches []otpMetaPatch) error {
 
 // backfillOTPMetadataOnce 为存量验证码与确认链接邮件一次性重算补齐/纠偏 otp_ttl_sec 与 otp_platform 字段
 func (s *Store) backfillOTPMetadataOnce() error {
+	return s.backfillOTPMetadata(context.Background(), otpBackfillBatchSize, 0)
+}
+
+func (s *Store) backfillOTPMetadata(ctx context.Context, batchSize int, batchPause time.Duration) error {
+	if batchSize <= 0 {
+		batchSize = otpBackfillBatchSize
+	}
 	var done string
 	err := s.readDB.QueryRow(`SELECT value FROM settings WHERE key = ?`, otpMetaBackfillKey).Scan(&done)
 	if err == nil && done == "1" {
@@ -654,6 +1046,9 @@ func (s *Store) backfillOTPMetadataOnce() error {
 
 	var lastID int64
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		rows, qErr := s.readDB.Query(`
 			SELECT id, from_address, subject, text_body, html_body, otp_ttl_sec, otp_platform
 			FROM messages
@@ -661,7 +1056,7 @@ func (s *Store) backfillOTPMetadataOnce() error {
 			  AND (otp_code != '' OR verify_url != '')
 			ORDER BY id ASC
 			LIMIT ?
-		`, lastID, otpBackfillBatchSize)
+		`, lastID, batchSize)
 		if qErr != nil {
 			return qErr
 		}
@@ -697,9 +1092,19 @@ func (s *Store) backfillOTPMetadataOnce() error {
 				return err
 			}
 		}
-		if count < otpBackfillBatchSize {
+		if count < batchSize {
 			break
 		}
+		if batchPause > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(batchPause):
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	s.writeMu.Lock()
@@ -776,16 +1181,39 @@ func (s *Store) normalizeOutboundMultiRecipientSenderKeys() error {
 	return nil
 }
 
+func hasMessagesColumn(db *sql.DB, col string) bool {
+	rows, err := db.Query(`PRAGMA table_info(messages)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt any
+		var pk int
+		if rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk) == nil && name == col {
+			return true
+		}
+	}
+	return false
+}
+
 // dedupeRewrittenOutboundDuplicates 在持 writeMu 锁的启动迁移期清理存量重复的未绑定本地出站记录：
 // 当邮局服务端（如腾讯企业邮）改写客户端 Message-ID 为 "<HEX>+<orig>" 且已同步回具备真实 remote_uid > 0 的远端已发送记录时，
 // 将本地临时记录独有的星标、线程头或附件无损合并进远端记录并移除冗余本地行。
 func (s *Store) dedupeRewrittenOutboundDuplicates() error {
+	remoteIDCond := ""
+	if hasMessagesColumn(s.writeDB, "remote_id") {
+		remoteIDCond = " AND remote_id = ''"
+	}
 	rows, err := s.writeDB.Query(`
 		SELECT id, account_id, message_id, is_starred, has_attachments, cc_address, reply_to, in_reply_to, references_header
 		FROM messages
 		WHERE direction = 'outbound'
 		  AND uid < 0
-		  AND remote_uid <= 0
+		  AND remote_uid <= 0` + remoteIDCond + `
 		  AND TRIM(message_id) != ''
 		ORDER BY id ASC
 	`)
@@ -939,6 +1367,79 @@ func (s *Store) UpdateFolderCursor(accountID int64, mailbox string, uidValidity,
 	return err
 }
 
+// FolderCursor 结构化多态文件夹同步游标（兼容 IMAP UIDVALIDITY/UID 与 Graph deltaToken/nextLink）
+type FolderCursor struct {
+	AccountID     int64
+	Mailbox       string
+	UIDValidity   uint32
+	LastSyncedUID uint32
+	FullSyncDone  bool
+	DeltaToken    string
+	NextLink      string
+}
+
+// GetFolderCursorState 查询指定账号在指定文件夹的结构化多态同步游标
+func (s *Store) GetFolderCursorState(accountID int64, mailbox string) (FolderCursor, bool) {
+	mbox := strings.TrimSpace(mailbox)
+	if mbox == "" {
+		mbox = "INBOX"
+	}
+	var cur FolderCursor
+	var uv, lu, fullDone int64
+	err := s.readDB.QueryRow(`
+		SELECT account_id, mailbox, uid_validity, last_synced_uid, full_sync_done, delta_token, next_link
+		FROM account_folder_cursors
+		WHERE account_id = ? AND mailbox = ?
+	`, accountID, mbox).Scan(&cur.AccountID, &cur.Mailbox, &uv, &lu, &fullDone, &cur.DeltaToken, &cur.NextLink)
+	if err != nil {
+		return FolderCursor{}, false
+	}
+	cur.UIDValidity = uint32(uv)
+	cur.LastSyncedUID = uint32(lu)
+	cur.FullSyncDone = fullDone != 0
+	return cur, true
+}
+
+// SaveGraphFolderCursor 持久化 Graph 增量同步 deltaToken / nextLink 与全量同步完成标记
+func (s *Store) SaveGraphFolderCursor(accountID int64, mailbox, deltaToken, nextLink string, fullSyncDone bool) error {
+	mbox := strings.TrimSpace(mailbox)
+	if accountID <= 0 || mbox == "" {
+		return errors.New("无效的账号或文件夹标识")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.Exec(`
+		INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, full_sync_done, delta_token, next_link, updated_at)
+		VALUES(?, ?, 0, 0, ?, ?, ?, ?)
+		ON CONFLICT(account_id, mailbox) DO UPDATE SET
+			delta_token = excluded.delta_token,
+			next_link = excluded.next_link,
+			full_sync_done = excluded.full_sync_done,
+			updated_at = excluded.updated_at
+	`, accountID, mbox, boolToInt(fullSyncDone), strings.TrimSpace(deltaToken), strings.TrimSpace(nextLink), time.Now().UTC())
+	return err
+}
+
+// ResetGraphFolderCursor 清空指定账号文件夹的 Graph deltaToken / nextLink 并重置全量完成标记（不回退 IMAP UID 游标）
+func (s *Store) ResetGraphFolderCursor(accountID int64, mailbox string) error {
+	mbox := strings.TrimSpace(mailbox)
+	if accountID <= 0 || mbox == "" {
+		return errors.New("无效的账号或文件夹标识")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.Exec(`
+		INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, full_sync_done, delta_token, next_link, updated_at)
+		VALUES(?, ?, 0, 0, 0, '', '', ?)
+		ON CONFLICT(account_id, mailbox) DO UPDATE SET
+			delta_token = '',
+			next_link = '',
+			full_sync_done = 0,
+			updated_at = excluded.updated_at
+	`, accountID, mbox, time.Now().UTC())
+	return err
+}
+
 // IsFolderFullSyncDone 查询指定账号在附属文件夹（如 Sent）是否已完成全量历史回填
 func (s *Store) IsFolderFullSyncDone(accountID int64, mailbox string) bool {
 	mbox := strings.TrimSpace(mailbox)
@@ -1015,6 +1516,19 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	if cfg.TOTPSecret, err = decryptField("totp_secret", cfg.TOTPSecret); err != nil {
 		return DefaultSettings(), err
 	}
+	if cfg.GoogleClientSecret, err = decryptField("google_client_secret", cfg.GoogleClientSecret); err != nil {
+		return DefaultSettings(), err
+	}
+	if cfg.NtfyToken, err = decryptField("ntfy_token", cfg.NtfyToken); err != nil {
+		return DefaultSettings(), err
+	}
+	if cfg.WebhookSecret, err = decryptField("webhook_secret", cfg.WebhookSecret); err != nil {
+		return DefaultSettings(), err
+	}
+	cfg.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
+	cfg.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
+	cfg.HasNtfyToken = strings.TrimSpace(cfg.NtfyToken) != ""
+	cfg.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
 	if cfg.IdleKeepaliveSec < 45 {
 		cfg.IdleKeepaliveSec = 55
 	}
@@ -1060,6 +1574,19 @@ func (s *Store) SaveSettings(cfg SystemSettings) error {
 	if toStore.TOTPSecret, err = s.vault.EncryptOptional(cfg.TOTPSecret); err != nil {
 		return err
 	}
+	if toStore.GoogleClientSecret, err = s.vault.EncryptOptional(cfg.GoogleClientSecret); err != nil {
+		return err
+	}
+	if toStore.NtfyToken, err = s.vault.EncryptOptional(cfg.NtfyToken); err != nil {
+		return err
+	}
+	if toStore.WebhookSecret, err = s.vault.EncryptOptional(cfg.WebhookSecret); err != nil {
+		return err
+	}
+	toStore.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
+	toStore.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
+	toStore.HasNtfyToken = strings.TrimSpace(cfg.NtfyToken) != ""
+	toStore.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
 
 	raw, err := json.Marshal(toStore)
 	if err != nil {

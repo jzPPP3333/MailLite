@@ -15,7 +15,9 @@ import {
   type Account,
   type Attachment,
   type MessageSummary,
+  type OutboxItemSummary,
   type OutgoingAttachmentInput,
+  type SendMailPayload,
 } from '../api/client';
 import { ComposeAttachmentStrip } from '../components/ComposeAttachmentStrip';
 import {
@@ -42,6 +44,7 @@ import {
   defaultDraftAttachmentStore,
 } from '../utils/composeDraftStore';
 import {
+  applyIdentitySignatureToBody,
   buildComposePresetFromDetail,
   canMessageReplyAll,
   extractEmailAddresses,
@@ -66,6 +69,24 @@ export {
   type ComposePresetState,
 };
 
+export interface ComposeUndoSnapshot {
+  mode: ComposeMode;
+  accountId: number;
+  identityId: number;
+  fromEmail: string;
+  fromName: string;
+  replyTo: string;
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+  files: File[];
+  replyToMsgId?: number;
+  forwardFromMsgId?: number;
+  forwardedAttachmentsHint?: Attachment[];
+}
+
 export interface TelegramComposeModalProps {
   open: boolean;
   accounts: Account[];
@@ -81,13 +102,248 @@ export interface TelegramComposeModalProps {
   replyToMsgId?: number;
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
+  defaultIdentityId?: number;
+  defaultFromEmail?: string;
+  defaultFromName?: string;
+  defaultReplyTo?: string;
   onClose: () => void;
   onSent: (sent: MessageSummary) => void;
+  onQueued?: (queued: OutboxItemSummary, snapshot: ComposeUndoSnapshot) => void;
+  restoredUndoSnapshot?: ComposeUndoSnapshot | null;
+}
+
+export interface ComposeSenderOption {
+  key: string;
+  accountId: number;
+  identityId: number;
+  email: string;
+  name: string;
+  replyTo: string;
+  signature: string;
+  isCatchallDynamic?: boolean;
+}
+
+export interface ComposeDynamicCatchall {
+  accountId: number;
+  email: string;
+  name: string;
+  replyTo?: string;
+  signature?: string;
+}
+
+export interface ComposeSenderPreset {
+  accountId?: number;
+  identityId?: number;
+  fromEmail?: string;
+  fromName?: string;
+  replyTo?: string;
+  senderKey?: string;
+}
+
+export interface ComposeSenderResolution {
+  option: ComposeSenderOption;
+  dynamic: ComposeDynamicCatchall | null;
+}
+
+function normalizeCatchallDomain(raw?: string | null): string {
+  return (raw || '').trim().toLowerCase().replace(/^@+/, '');
+}
+
+export function buildComposeSenderOptions(
+  accounts: Account[],
+  dynamicCatchall?: ComposeDynamicCatchall | null
+): ComposeSenderOption[] {
+  const options: ComposeSenderOption[] = [];
+  for (const acc of accounts) {
+    const emailValue = (acc.email || '').trim();
+    options.push({
+      key: `main:${acc.id}`,
+      accountId: acc.id,
+      identityId: 0,
+      email: emailValue,
+      name: (acc.display_name || '').trim(),
+      replyTo: '',
+      signature: acc.default_signature || '',
+    });
+    for (const ident of acc.identities || []) {
+      options.push({
+        key: `identity:${acc.id}:${ident.id}`,
+        accountId: acc.id,
+        identityId: ident.id,
+        email: (ident.email || '').trim(),
+        name: (ident.display_name || acc.display_name || '').trim(),
+        replyTo: (ident.reply_to || '').trim(),
+        signature: ident.signature || '',
+      });
+    }
+  }
+  if (dynamicCatchall && dynamicCatchall.accountId > 0 && dynamicCatchall.email.trim()) {
+    const emailValue = dynamicCatchall.email.trim();
+    const emailLower = emailValue.toLowerCase();
+    const acc = accounts.find((a) => a.id === dynamicCatchall.accountId);
+    const exists = options.some(
+      (o) => o.accountId === dynamicCatchall.accountId && o.email.toLowerCase() === emailLower
+    );
+    if (!exists && acc) {
+      options.push({
+        key: `dynamic:${dynamicCatchall.accountId}:${emailLower}`,
+        accountId: dynamicCatchall.accountId,
+        identityId: 0,
+        email: emailValue,
+        name: (dynamicCatchall.name || acc.display_name || '').trim(),
+        replyTo: (dynamicCatchall.replyTo || '').trim(),
+        signature:
+          dynamicCatchall.signature !== undefined
+            ? dynamicCatchall.signature
+            : acc.default_signature || '',
+        isCatchallDynamic: true,
+      });
+    }
+  }
+  return options;
+}
+
+export function formatComposeSenderOptionLabel(
+  option: ComposeSenderOption,
+  accounts: Account[],
+  tr: (zh: string, en: string) => string
+): string {
+  const emailValue = (option.email || '').trim();
+  const nameValue = (option.name || '').trim();
+  const base =
+    nameValue && nameValue.toLowerCase() !== emailValue.toLowerCase()
+      ? `${nameValue} (${emailValue})`
+      : emailValue;
+  if (option.isCatchallDynamic) {
+    return tr(`${base} · Catch-All 动态地址`, `${base} · Catch-All dynamic`);
+  }
+  if (option.identityId > 0) {
+    const owner = accounts.find((a) => a.id === option.accountId);
+    const ownerEmail = (owner?.email || '').trim();
+    if (ownerEmail) {
+      return tr(
+        `${base} · 别名（${ownerEmail}）`,
+        `${base} · alias (${ownerEmail})`
+      );
+    }
+    return tr(`${base} · 别名`, `${base} · alias`);
+  }
+  return base;
+}
+
+export function resolveComposeSenderOption(
+  accounts: Account[],
+  preset: ComposeSenderPreset
+): ComposeSenderResolution | null {
+  if (accounts.length === 0) return null;
+  const baseOptions = buildComposeSenderOptions(accounts);
+  const preferredAccountId = preset.accountId;
+  const preferAccount = (list: ComposeSenderOption[]): ComposeSenderOption | null => {
+    const matching = preferredAccountId
+      ? list.filter((o) => o.accountId === preferredAccountId)
+      : [];
+    if (matching.length > 0) return matching[0];
+    return list[0] || null;
+  };
+
+  if (preset.senderKey) {
+    const exact = baseOptions.find((o) => o.key === preset.senderKey);
+    if (exact) {
+      return {
+        option: {
+          ...exact,
+          name: preset.fromName ? preset.fromName.trim() : exact.name,
+          replyTo: preset.replyTo ? preset.replyTo.trim() : exact.replyTo,
+        },
+        dynamic: null,
+      };
+    }
+  }
+
+  if (preset.identityId && preset.identityId > 0) {
+    const byId = baseOptions.filter((o) => o.identityId === preset.identityId);
+    const chosen = preferAccount(byId);
+    if (chosen) {
+      return {
+        option: {
+          ...chosen,
+          name: preset.fromName ? preset.fromName.trim() : chosen.name,
+          replyTo: preset.replyTo ? preset.replyTo.trim() : chosen.replyTo,
+        },
+        dynamic: null,
+      };
+    }
+  }
+
+  const presetEmail = (preset.fromEmail || '').trim();
+  if (presetEmail) {
+    const emailLower = presetEmail.toLowerCase();
+    const matches = baseOptions.filter((o) => o.email.toLowerCase() === emailLower);
+    const chosen = preferAccount(matches);
+    if (chosen) {
+      return {
+        option: {
+          ...chosen,
+          name: preset.fromName ? preset.fromName.trim() : chosen.name,
+          replyTo: preset.replyTo ? preset.replyTo.trim() : chosen.replyTo,
+        },
+        dynamic: null,
+      };
+    }
+    const at = emailLower.lastIndexOf('@');
+    const domain = at >= 0 ? emailLower.slice(at + 1) : '';
+    if (domain) {
+      const catchallAccounts = accounts.filter(
+        (a) => normalizeCatchallDomain(a.catchall_domain) === domain
+      );
+      const ordered = preferredAccountId
+        ? [
+            ...catchallAccounts.filter((a) => a.id === preferredAccountId),
+            ...catchallAccounts.filter((a) => a.id !== preferredAccountId),
+          ]
+        : catchallAccounts;
+      const acc = ordered[0];
+      if (acc) {
+        const dynamic: ComposeDynamicCatchall = {
+          accountId: acc.id,
+          email: presetEmail,
+          name: (preset.fromName || acc.display_name || presetEmail).trim(),
+          replyTo: (preset.replyTo || '').trim(),
+          signature: acc.default_signature || '',
+        };
+        const opts = buildComposeSenderOptions(accounts, dynamic);
+        const option = opts.find((o) => o.isCatchallDynamic);
+        if (option) {
+          return { option, dynamic };
+        }
+      }
+    }
+  }
+
+  const accountId = preferredAccountId || accounts[0]?.id;
+  const accountOptions = baseOptions.filter((o) => o.accountId === accountId);
+  if (accountOptions.length > 0) {
+    const acc = accounts.find((a) => a.id === accountId);
+    const defaultIdentity = (acc?.identities || []).find((ident) => ident.is_default);
+    const chosen =
+      (defaultIdentity &&
+        accountOptions.find((o) => o.identityId === defaultIdentity.id)) ||
+      accountOptions[0];
+    if (chosen) {
+      return { option: chosen, dynamic: null };
+    }
+  }
+  return null;
 }
 
 interface StoredComposeDraft {
   mode: ComposeMode;
   accountId?: number;
+  senderKey?: string;
+  identityId?: number;
+  fromEmail?: string;
+  fromName?: string;
+  replyTo?: string;
   to: string;
   cc: string;
   bcc: string;
@@ -151,8 +407,14 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   replyToMsgId,
   forwardFromMsgId,
   forwardedAttachmentsHint,
+  defaultIdentityId,
+  defaultFromEmail,
+  defaultFromName,
+  defaultReplyTo,
   onClose,
   onSent,
+  onQueued,
+  restoredUndoSnapshot = null,
 }) => {
   const { tr } = useI18n();
   const [sentJustFlew, setSentJustFlew] = useState(false);
@@ -163,6 +425,15 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     exitDurationMs: sentJustFlew ? 0 : 150,
   });
   const [fromAccountId, setFromAccountId] = useState<number>(0);
+  const [selectedIdentityId, setSelectedIdentityId] = useState<number>(0);
+  const [customFromEmail, setCustomFromEmail] = useState('');
+  const [fromEmail, setFromEmail] = useState('');
+  const [fromName, setFromName] = useState('');
+  const [replyTo, setReplyTo] = useState('');
+  const [appliedSignature, setAppliedSignature] = useState('');
+  const [dynamicCatchall, setDynamicCatchall] = useState<ComposeDynamicCatchall | null>(
+    null
+  );
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [bcc, setBcc] = useState('');
@@ -175,6 +446,10 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [sending, setSending] = useState(false);
   const [errMsg, setErrMsg] = useState('');
+  const [scheduleChoice, setScheduleChoice] = useState<
+    'now' | '30m' | '1h' | 'tomorrow9' | 'custom'
+  >('now');
+  const [customSchedule, setCustomSchedule] = useState('');
   const retainedErrMsg = useRetainedValue(errMsg || null);
   const feedbackVersionState = useFeedbackVersionState(initialFeedbackVersion);
   const isFeedbackRecipient = extractEmailAddresses(to).some((addr) =>
@@ -208,6 +483,58 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragDepthRef = useRef(0);
   const sendingRef = useRef(false);
+  const senderTouchedRef = useRef(false);
+  const appliedSignatureRef = useRef(appliedSignature);
+  appliedSignatureRef.current = appliedSignature;
+
+  const senderOptions = buildComposeSenderOptions(accounts, dynamicCatchall);
+  const selectedSenderKey = selectedIdentityId > 0
+    ? (() => {
+        const activeAcc = accounts.find((a) => a.id === fromAccountId);
+        return (activeAcc?.identities || []).some((ident) => ident.id === selectedIdentityId)
+          ? `identity:${fromAccountId}:${selectedIdentityId}`
+          : '';
+      })()
+    : customFromEmail
+    ? `dynamic:${fromAccountId}:${customFromEmail.trim().toLowerCase()}`
+    : `main:${fromAccountId}`;
+  const selectedSenderOption =
+    senderOptions.find((o) => o.key === selectedSenderKey) ||
+    senderOptions.find((o) => o.accountId === fromAccountId && o.email.toLowerCase() === fromEmail.trim().toLowerCase()) ||
+    null;
+
+  const normalizeSignatureForState = (raw?: string | null) =>
+    (raw || '').replace(/\r\n/g, '\n').trim();
+
+  const applyResolvedSender = (
+    res: ComposeSenderResolution | null,
+    fallbackAccountId: number
+  ): ComposeSenderOption | null => {
+    if (!res) {
+      setFromAccountId(fallbackAccountId);
+      setSelectedIdentityId(0);
+      setCustomFromEmail('');
+      setDynamicCatchall(null);
+      setFromEmail('');
+      setFromName('');
+      setReplyTo('');
+      return null;
+    }
+    const opt = res.option;
+    setFromAccountId(opt.accountId);
+    setSelectedIdentityId(opt.identityId > 0 ? opt.identityId : 0);
+    if (res.dynamic) {
+      setDynamicCatchall(res.dynamic);
+      setCustomFromEmail(opt.email);
+    } else {
+      setDynamicCatchall(null);
+      setCustomFromEmail('');
+    }
+    setFromEmail(opt.email);
+    setFromName(opt.name);
+    setReplyTo(opt.replyTo);
+    return opt;
+  };
 
   const draftStorageKey = getComposeDraftStorageKey(
     replyToMsgId,
@@ -218,6 +545,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   const latestDraftStateRef = useRef({
     mode,
     fromAccountId,
+    selectedIdentityId,
+    customFromEmail,
+    fromEmail,
+    fromName,
+    replyTo,
     to,
     cc,
     bcc,
@@ -232,6 +564,11 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
   latestDraftStateRef.current = {
     mode,
     fromAccountId,
+    selectedIdentityId,
+    customFromEmail,
+    fromEmail,
+    fromName,
+    replyTo,
     to,
     cc,
     bcc,
@@ -282,6 +619,15 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         const payload: StoredComposeDraft = {
           mode: snap.mode,
           accountId: snap.fromAccountId,
+          senderKey: snap.selectedIdentityId > 0
+            ? `identity:${snap.fromAccountId}:${snap.selectedIdentityId}`
+            : snap.customFromEmail
+            ? `dynamic:${snap.fromAccountId}:${snap.customFromEmail.trim().toLowerCase()}`
+            : `main:${snap.fromAccountId}`,
+          identityId: snap.selectedIdentityId > 0 ? snap.selectedIdentityId : undefined,
+          fromEmail: snap.fromEmail || undefined,
+          fromName: snap.fromName || undefined,
+          replyTo: snap.replyTo || undefined,
           to: snap.to,
           cc: snap.cc,
           bcc: snap.bcc,
@@ -367,6 +713,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       flightHandleRef.current?.cancel();
       flightHandleRef.current = null;
       sentFlyingRef.current = false;
+      senderTouchedRef.current = false;
       setSentJustFlew(false);
       if (panelRef.current) panelRef.current.style.opacity = '';
       if (backdropRef.current) {
@@ -374,6 +721,59 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         backdropRef.current.style.pointerEvents = '';
       }
       const myGen = ++loadGenRef.current;
+      if (restoredUndoSnapshot) {
+        const snap = restoredUndoSnapshot;
+        const resolvedSender = resolveComposeSenderOption(accounts, {
+          accountId: snap.accountId,
+          identityId: snap.identityId > 0 ? snap.identityId : undefined,
+          fromEmail: snap.fromEmail || undefined,
+          fromName: snap.fromName || undefined,
+          replyTo: snap.replyTo || undefined,
+        });
+        const restoredOpt = applyResolvedSender(resolvedSender, snap.accountId);
+        const restoredSig = normalizeSignatureForState(restoredOpt?.signature);
+        appliedSignatureRef.current = restoredSig;
+        setAppliedSignature(restoredSig);
+        setFromAccountId(snap.accountId);
+        setSelectedIdentityId(snap.identityId > 0 ? snap.identityId : 0);
+        setFromEmail(snap.fromEmail);
+        setFromName(snap.fromName);
+        setReplyTo(snap.replyTo);
+        setTo(snap.to);
+        setCc(snap.cc);
+        setBcc(snap.bcc);
+        setShowCc(Boolean(snap.cc.trim()));
+        setShowBcc(Boolean(snap.bcc.trim()));
+        setSubject(snap.subject);
+        setBody(snap.body);
+        const snapFiles = [...snap.files];
+        prevSavedFilesRef.current = snapFiles;
+        setFiles(snapFiles);
+        latestDraftStateRef.current = {
+          ...latestDraftStateRef.current,
+          mode: snap.mode,
+          fromAccountId: snap.accountId,
+          selectedIdentityId: snap.identityId,
+          fromEmail: snap.fromEmail,
+          fromName: snap.fromName,
+          replyTo: snap.replyTo,
+          to: snap.to,
+          cc: snap.cc,
+          bcc: snap.bcc,
+          subject: snap.subject,
+          body: snap.body,
+          files: snapFiles,
+        };
+        isDirtyRef.current = true;
+        pendingSaveRef.current = true;
+        hydratingFilesRef.current = false;
+        expectedHydratingCountRef.current = 0;
+        setRestoredDraft(true);
+        setErrMsg('');
+        setScheduleChoice('now');
+        setCustomSchedule('');
+        return;
+      }
       const incomingFiles =
         initialFiles && initialFiles.length > 0 ? [...initialFiles] : [];
       const cachedDraftFiles =
@@ -454,9 +854,36 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             : explicitTo
           : draftTo || defaultTo;
 
-        setFromAccountId(
-          hasExplicitInlineDraft && defaultAccountId ? preferred : draftAccId
+        const targetAccId =
+          hasExplicitInlineDraft && defaultAccountId ? preferred : draftAccId;
+        const draftHasSender = Boolean(
+          loadedDraft.senderKey ||
+            (loadedDraft.identityId && loadedDraft.identityId > 0) ||
+            (loadedDraft.fromEmail || '').trim()
         );
+        const restoredSender = resolveComposeSenderOption(
+          accounts,
+          draftHasSender && !hasExplicitInlineDraft
+            ? {
+                accountId: draftAccId,
+                senderKey: loadedDraft.senderKey,
+                identityId: loadedDraft.identityId,
+                fromEmail: loadedDraft.fromEmail,
+                fromName: loadedDraft.fromName,
+                replyTo: loadedDraft.replyTo,
+              }
+            : {
+                accountId: preferred,
+                identityId: defaultIdentityId,
+                fromEmail: defaultFromEmail,
+                fromName: defaultFromName,
+                replyTo: defaultReplyTo,
+              }
+        );
+        const restoredOpt = applyResolvedSender(restoredSender, targetAccId);
+        const restoredSig = normalizeSignatureForState(restoredOpt?.signature);
+        appliedSignatureRef.current = restoredSig;
+        setAppliedSignature(restoredSig);
         setTo(resolvedTo);
         setCc(loadedDraft.cc || '');
         setBcc(loadedDraft.bcc || '');
@@ -481,14 +908,28 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         );
         setRestoredDraft(!hasExplicitInlineDraft);
       } else {
-        setFromAccountId(preferred);
+        const initialSender = resolveComposeSenderOption(accounts, {
+          accountId: preferred,
+          identityId: defaultIdentityId,
+          fromEmail: defaultFromEmail,
+          fromName: defaultFromName,
+          replyTo: defaultReplyTo,
+        });
+        const initialOpt = applyResolvedSender(initialSender, preferred);
+        const initialSig = normalizeSignatureForState(initialOpt?.signature);
+        appliedSignatureRef.current = initialSig;
+        setAppliedSignature(initialSig);
         setTo(defaultTo);
         setCc(initialCc);
         setBcc('');
         setShowCc(Boolean(initialCc.trim()));
         setShowBcc(false);
         setSubject(initialInputSubject);
-        setBody(initialBody);
+        setBody(
+          initialSig
+            ? applyIdentitySignatureToBody(initialBody, initialSig, '')
+            : initialBody
+        );
         feedbackVersionState.applyExternalSelection(
           initialFeedbackVersion ?? null
         );
@@ -592,6 +1033,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     draftStorageKey,
     accounts,
     fromAccountId,
+    restoredUndoSnapshot,
     feedbackVersionState.applyExternalSelection,
   ]);
 
@@ -691,6 +1133,42 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     pendingSaveRef.current = true;
   };
 
+  const handleSenderSelectChange = (nextKey: string) => {
+    const chosen = senderOptions.find((o) => o.key === nextKey);
+    if (!chosen) return;
+    senderTouchedRef.current = true;
+    markDirty();
+    setFromAccountId(chosen.accountId);
+    setSelectedIdentityId(chosen.identityId > 0 ? chosen.identityId : 0);
+    if (chosen.isCatchallDynamic) {
+      setDynamicCatchall({
+        accountId: chosen.accountId,
+        email: chosen.email,
+        name: chosen.name,
+        replyTo: chosen.replyTo,
+        signature: chosen.signature,
+      });
+      setCustomFromEmail(chosen.email);
+    } else {
+      setDynamicCatchall(null);
+      setCustomFromEmail('');
+    }
+    setFromEmail(chosen.email);
+    setFromName(chosen.name);
+    setReplyTo(chosen.replyTo);
+    const nextSig = normalizeSignatureForState(chosen.signature);
+    const nextBody = applyIdentitySignatureToBody(
+      body,
+      nextSig,
+      appliedSignatureRef.current
+    );
+    appliedSignatureRef.current = nextSig;
+    setAppliedSignature(nextSig);
+    if (nextBody !== body) {
+      setBody(nextBody);
+    }
+  };
+
   const updateAttachments = (updater: (prev: File[]) => File[]) => {
     markDirty();
     setFiles((prev) => {
@@ -703,7 +1181,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     });
   };
 
-  const nonInlineForwarded = (forwardedAttachmentsHint || []).filter(
+  const effectiveForwardedAttachmentsHint =
+    restoredUndoSnapshot?.forwardedAttachmentsHint ?? forwardedAttachmentsHint;
+  const nonInlineForwarded = (effectiveForwardedAttachmentsHint || []).filter(
     (a) => !a.is_inline
   );
 
@@ -752,6 +1232,26 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     }
   };
 
+  const resolveScheduledDeliverAt = (): string | null | undefined => {
+    if (isFeedbackRecipient || scheduleChoice === 'now') return undefined;
+    const target = new Date();
+    if (scheduleChoice === '30m') {
+      target.setTime(target.getTime() + 30 * 60 * 1000);
+    } else if (scheduleChoice === '1h') {
+      target.setTime(target.getTime() + 60 * 60 * 1000);
+    } else if (scheduleChoice === 'tomorrow9') {
+      target.setDate(target.getDate() + 1);
+      target.setHours(9, 0, 0, 0);
+    } else {
+      if (!customSchedule) return null;
+      const parsed = new Date(customSchedule);
+      if (Number.isNaN(parsed.getTime())) return null;
+      target.setTime(parsed.getTime());
+    }
+    if (target.getTime() <= Date.now()) return null;
+    return target.toISOString();
+  };
+
   const submitMail = async () => {
     if (sending || sendingRef.current) return;
     if (!fromAccountId) {
@@ -778,6 +1278,17 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     if (!effectiveSubject) {
       setErrMsg(tr('请填写邮件主题', 'Please enter an email subject'));
       subjectInputRef.current?.focus();
+      return;
+    }
+
+    const scheduledDeliverAt = onQueued ? resolveScheduledDeliverAt() : undefined;
+    if (scheduledDeliverAt === null) {
+      setErrMsg(
+        tr(
+          '请选择晚于当前时间的定时发送时间',
+          'Please choose a future send time'
+        )
+      );
       return;
     }
 
@@ -810,8 +1321,13 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             }
           )
         : { subject: effectiveSubject, body };
-      const sent = await api.sendMail({
+      const payload: SendMailPayload = {
         account_id: fromAccountId,
+        identity_id: selectedIdentityId > 0 ? selectedIdentityId : undefined,
+        from_email: fromEmail.trim() || undefined,
+        from_name: fromName.trim() || undefined,
+        reply_to: replyTo.trim() || undefined,
+        exclude_self: mode === 'reply_all' ? true : undefined,
         to: to.trim(),
         cc: showCc && cc.trim() ? cc.trim() : undefined,
         bcc: showBcc && bcc.trim() ? bcc.trim() : undefined,
@@ -820,7 +1336,36 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
         reply_to_msg_id: effectiveReplyToMsgId,
         forward_from_msg_id: forwardFromMsgId || undefined,
         attachments: atts.length > 0 ? atts : undefined,
-      });
+      };
+      const snapshot: ComposeUndoSnapshot = {
+        mode,
+        accountId: fromAccountId,
+        identityId: selectedIdentityId > 0 ? selectedIdentityId : 0,
+        fromEmail: fromEmail.trim(),
+        fromName: fromName.trim(),
+        replyTo: replyTo.trim(),
+        to: to.trim(),
+        cc: showCc ? cc : '',
+        bcc: showBcc ? bcc : '',
+        subject: outgoing.subject,
+        body: outgoing.body,
+        files: [...files],
+        replyToMsgId: effectiveReplyToMsgId,
+        forwardFromMsgId: forwardFromMsgId || undefined,
+        forwardedAttachmentsHint: effectiveForwardedAttachmentsHint,
+      };
+      let sent: MessageSummary | null = null;
+      let queued: OutboxItemSummary | null = null;
+      if (onQueued) {
+        queued = await api.enqueueOutbox({
+          ...payload,
+          ...(scheduledDeliverAt
+            ? { deliver_at: scheduledDeliverAt }
+            : { undo_window_sec: isFeedbackRecipient ? 0 : 5 }),
+        });
+      } else {
+        sent = await api.sendMail(payload);
+      }
 
       if (draftTimerRef.current) {
         clearTimeout(draftTimerRef.current);
@@ -840,6 +1385,16 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       prevSavedFilesRef.current = [];
       setRestoredDraft(false);
 
+      if (onQueued && queued) {
+        sendingRef.current = false;
+        setSending(false);
+        if (!isFeedbackRecipient) {
+          onQueued(queued, snapshot);
+        }
+        onClose();
+        return;
+      }
+
       sentFlyingRef.current = true;
       setSentJustFlew(true);
       if (backdropRef.current) {
@@ -856,7 +1411,7 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
           sentFlyingRef.current = false;
           sendingRef.current = false;
           setSending(false);
-          onSent(sent);
+          if (sent) onSent(sent);
           onClose();
         }
       );
@@ -1011,22 +1566,17 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
               {tr('发件人', 'From')}
             </span>
             <select
-              value={fromAccountId}
-              onChange={(e) => {
-                markDirty();
-                setFromAccountId(Number(e.target.value));
-              }}
+              value={selectedSenderOption?.key || ''}
+              onChange={(e) => handleSenderSelectChange(e.target.value)}
               className="flex-1 min-w-0 py-1 bg-transparent text-slate-900 dark:text-white font-medium outline-none cursor-pointer"
             >
-              {accounts.map((acc) => (
+              {senderOptions.map((opt) => (
                 <option
-                  key={acc.id}
-                  value={acc.id}
+                  key={opt.key}
+                  value={opt.key}
                   className="bg-white dark:bg-tg-panel text-slate-900 dark:text-white"
                 >
-                  {acc.display_name
-                    ? `${acc.display_name} (${acc.email})`
-                    : acc.email}
+                  {formatComposeSenderOptionLabel(opt, accounts, tr)}
                 </option>
               ))}
             </select>
@@ -1396,23 +1946,67 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
             </span>
           </div>
 
-          <button
-            ref={sendBtnRef}
-            type="submit"
-            disabled={sending}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 dark:bg-tg-accent dark:hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60 mh-pressable"
-          >
-            {sending ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Send className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {sending
-                ? tr('发送中...', 'Sending...')
-                : tr('发送 (⌘↵)', 'Send (⌘↵)')}
-            </span>
-          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            {onQueued && !isFeedbackRecipient ? (
+              <>
+                <select
+                  aria-label={tr('定时发送', 'Send later')}
+                  value={scheduleChoice}
+                  disabled={sending}
+                  onChange={(e) =>
+                    setScheduleChoice(
+                      e.target.value as
+                        | 'now'
+                        | '30m'
+                        | '1h'
+                        | 'tomorrow9'
+                        | 'custom'
+                    )
+                  }
+                  className="h-8 max-w-[170px] rounded-xl border border-slate-200 dark:border-tg-border bg-white dark:bg-tg-elevated px-2 text-[11px] text-slate-600 dark:text-tg-muted outline-none focus:border-blue-400 cursor-pointer disabled:opacity-60"
+                >
+                  <option value="now">
+                    {tr('立即发送（5 秒可撤回）', 'Send now (5s undo)')}
+                  </option>
+                  <option value="30m">{tr('30 分钟后', 'In 30 minutes')}</option>
+                  <option value="1h">{tr('1 小时后', 'In 1 hour')}</option>
+                  <option value="tomorrow9">
+                    {tr('明天 09:00', 'Tomorrow 09:00')}
+                  </option>
+                  <option value="custom">{tr('自定义时间…', 'Custom time…')}</option>
+                </select>
+                {scheduleChoice === 'custom' && (
+                  <input
+                    type="datetime-local"
+                    aria-label={tr('自定义定时时间', 'Custom send time')}
+                    value={customSchedule}
+                    disabled={sending}
+                    onChange={(e) => setCustomSchedule(e.target.value)}
+                    className="h-8 max-w-[180px] rounded-xl border border-slate-200 dark:border-tg-border bg-white dark:bg-tg-elevated px-2 text-[11px] text-slate-600 dark:text-tg-muted outline-none focus:border-blue-400 disabled:opacity-60"
+                  />
+                )}
+              </>
+            ) : null}
+            <button
+              ref={sendBtnRef}
+              type="submit"
+              disabled={sending}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 dark:bg-tg-accent dark:hover:bg-tg-accent-hover text-white text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60 mh-pressable shrink-0"
+            >
+              {sending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {sending
+                  ? tr('发送中...', 'Sending...')
+                  : onQueued && scheduleChoice !== 'now' && !isFeedbackRecipient
+                  ? tr('定时发送', 'Schedule Send')
+                  : tr('发送 (⌘↵)', 'Send (⌘↵)')}
+              </span>
+            </button>
+          </div>
         </div>
       </form>
     </div>

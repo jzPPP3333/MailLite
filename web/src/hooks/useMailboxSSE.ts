@@ -4,6 +4,7 @@ import {
   applyAccountOrder,
   type Account,
   type MessageSummary,
+  type OutboxItemSummary,
   type OverviewCounts,
 } from '../api/client';
 import { emitHostNavigateLocal } from '../platform/bridge';
@@ -21,6 +22,7 @@ export interface MailboxSSEHandlers {
     total?: number;
   }) => void;
   onNewMessage?: (msg: MessageSummary) => void;
+  onOutboxUpdated?: (payload: OutboxItemSummary) => void;
   onFocusMessage?: (payload: { message_id: number }) => void;
   onConnectionChange?: (connected: boolean) => void;
   onReconnect?: () => void;
@@ -108,6 +110,8 @@ export function useMailboxSSE(handlers: MailboxSSEHandlers): void {
             cur.onHistorySyncProgress?.(pkt.payload);
           } else if (pkt.type === 'new_message' && pkt.payload) {
             cur.onNewMessage?.(pkt.payload as MessageSummary);
+          } else if (pkt.type === 'outbox_updated' && pkt.payload) {
+            cur.onOutboxUpdated?.(pkt.payload as OutboxItemSummary);
           } else if (pkt.type === 'focus_message' && pkt.payload) {
             const mid = Number(pkt.payload.message_id || 0);
             if (mid > 0) {

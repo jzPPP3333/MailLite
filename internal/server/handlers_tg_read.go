@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -39,6 +40,10 @@ func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 		Offset:    offset,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidSearchQuery) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -89,6 +94,10 @@ func (s *Server) handleTGMessages(w http.ResponseWriter, r *http.Request) {
 		Offset:    offset,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidSearchQuery) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -170,6 +179,10 @@ func (s *Server) handleTGTriage(w http.ResponseWriter, r *http.Request) {
 	accID, _ := strconv.ParseInt(r.URL.Query().Get("account_id"), 10, 64)
 	plan, err := s.store.GetTGTriagePlan(accID)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidSearchQuery) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -180,6 +193,10 @@ func (s *Server) handleListTGFolders(w http.ResponseWriter, r *http.Request) {
 	accID, _ := strconv.ParseInt(r.URL.Query().Get("account_id"), 10, 64)
 	folders, err := s.store.ListTGCustomFoldersForAccount(accID)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidSearchQuery) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -213,6 +230,10 @@ func (s *Server) handleReorderTGFolders(w http.ResponseWriter, r *http.Request) 
 	}
 	folders, err := s.store.ReorderTGCustomFolders(req.OrderedIDs)
 	if err != nil {
+		if errors.Is(err, store.ErrInvalidSearchQuery) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

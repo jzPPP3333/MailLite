@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCheck,
+  Clock,
   Code2,
   Copy,
   EyeOff,
@@ -10,6 +11,7 @@ import {
   Image as ImageIcon,
   Inbox,
   KeyRound,
+  Keyboard,
   Languages,
   Loader2,
   Mail,
@@ -40,7 +42,9 @@ import {
   type Account,
   type MailFilter,
   type MessageSummary,
+  type OutboxItemSummary,
   type OverviewCounts,
+  type SavedSearch,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useModalPresence } from '../hooks/useAnimeMotion';
@@ -94,11 +98,17 @@ interface CommandPaletteProps {
   onClickFeedback?: () => void;
   onOpenAddAccount: () => void;
   onOpenBackupAccount?: () => void;
+  onOpenShareLinks?: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
   onOpenUpdates?: () => void;
   onToggleTheme: () => void;
   onSwitchTelegram?: () => void;
+  currentSearch?: string;
+  savedSearches?: SavedSearch[];
+  onApplySavedSearch?: (search: SavedSearch) => void;
+  onSaveCurrentSearch?: () => void | Promise<void>;
+  onOpenShortcuts?: () => void;
 }
 
 interface PaletteEntry {
@@ -145,11 +155,17 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
   onClickFeedback,
   onOpenAddAccount,
   onOpenBackupAccount,
+  onOpenShareLinks,
   onEditAccount,
   onOpenSettings,
   onOpenUpdates,
   onToggleTheme,
   onSwitchTelegram,
+  currentSearch = '',
+  savedSearches = [],
+  onApplySavedSearch,
+  onSaveCurrentSearch,
+  onOpenShortcuts,
 }) => {
   const { isEn, toggleLang, tr } = useI18n();
   const updateState = useUpdateAvailability();
@@ -190,11 +206,42 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
   const [latestOTPMessage, setLatestOTPMessage] =
     useState<MessageSummary | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [batchTestStatus, setBatchTestStatus] = useState<{
+    running: boolean;
+    text?: string;
+    error?: string;
+  } | null>(null);
+  const [pendingOutbox, setPendingOutbox] = useState<OutboxItemSummary[]>([]);
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) || null,
     [accounts, selectedAccountId]
   );
+
+  const runBatchTestAllAccounts = useCallback(async () => {
+    if (accounts.length === 0) return;
+    setBatchTestStatus({ running: true });
+    try {
+      const res = await api.batchTestAccounts({
+        account_ids: accounts.map((a) => a.id),
+      });
+      setBatchTestStatus({
+        running: false,
+        text: tr(
+          `批量验活完成：通过 ${res.success_count} / 失败 ${res.failed_count}`,
+          `Batch test complete: ${res.success_count} passed / ${res.failed_count} failed`
+        ),
+      });
+    } catch (err: unknown) {
+      setBatchTestStatus({
+        running: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : tr('批量验活失败', 'Batch test failed'),
+      });
+    }
+  }, [accounts, tr]);
 
   // 打开面板时重置输入、聚焦搜索框，并实时获取最新验证码供回车一键复制
   useEffect(() => {
@@ -210,7 +257,9 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     setActiveIndex(0);
     setRemoteMessages([]);
     setCopiedCode(null);
+    setBatchTestStatus(null);
     setSearchAllAccounts(false);
+    setPendingOutbox([]);
 
     const localOTP = recentMessages.find((m) => Boolean(m.otp_code)) || null;
     setLatestOTPMessage(localOTP);
@@ -220,6 +269,16 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     }, 20);
 
     let cancelled = false;
+    api
+      .listOutbox('pending')
+      .then((items) => {
+        if (!cancelled) {
+          setPendingOutbox(Array.isArray(items) ? items : []);
+        }
+      })
+      .catch(() => {
+        // 忽略待发队列查询失败
+      });
     (async () => {
       try {
         const scoped = await api.listMessages({
@@ -648,6 +707,34 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
       });
     }
 
+    // 3.1 已保存搜索快捷入口（与侧栏保存列表同源）
+    for (const saved of savedSearches) {
+      if (
+        kw &&
+        !saved.name.toLowerCase().includes(kw) &&
+        !saved.query.toLowerCase().includes(kw) &&
+        !'saved search 已保存 搜索 条件'.includes(kw)
+      ) {
+        continue;
+      }
+      list.push({
+        id: `saved-search:${saved.id}`,
+        section: 'views',
+        title: saved.name,
+        subtitle: `${tr('已保存搜索', 'Saved search')} · ${saved.query}`,
+        badge: saved.pinned ? tr('置顶', 'Pinned') : undefined,
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-tg-elevated flex items-center justify-center shrink-0">
+            <Search className={`w-4 h-4 ${accentIconText}`} />
+          </div>
+        ),
+        run: () => {
+          onApplySavedSearch?.(saved);
+          onClose();
+        },
+      });
+    }
+
     // 4. 快捷操作命令
     const commands: Array<{
       id: string;
@@ -689,6 +776,66 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           onClose();
         },
       },
+      ...(currentSearch.trim() && onSaveCurrentSearch
+        ? [
+            {
+              id: 'cmd-save-current-search',
+              keywords: 'save search current 保存 当前 搜索 条件',
+              title: tr('保存当前搜索条件', 'Save Current Search'),
+              subtitle: tr(
+                `将「${currentSearch.trim().slice(0, 80)}」保存到侧栏与命令面板`,
+                `Save "${currentSearch.trim().slice(0, 80)}" to sidebar & palette`
+              ),
+              icon: <Search className="w-4 h-4 text-blue-500" />,
+              run: () => {
+                void onSaveCurrentSearch();
+              },
+            },
+          ]
+        : []),
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: 'cmd-open-shortcuts',
+              keywords:
+                'shortcut shortcuts keyboard help operators syntax 快捷键 键盘 帮助 算子 语法 速查 ?',
+              title: tr(
+                '查看键盘快捷键与搜索算子',
+                'Keyboard Shortcuts & Search Operators'
+              ),
+              subtitle: tr(
+                'Alt+F 沉浸阅读 · Alt+C 复制验证码 · from:/has:/filename:/re: 算子速查',
+                'Alt+F immersive · Alt+C copy OTP · from:/has:/filename:/re: operators'
+              ),
+              icon: <Keyboard className="w-4 h-4 text-violet-500" />,
+              run: () => {
+                onClose();
+                onOpenShortcuts();
+              },
+            },
+          ]
+        : []),
+      ...(accounts.length > 0
+        ? [
+            {
+              id: 'cmd-batch-test-accounts',
+              keywords:
+                'batch test verify ping health connection 批量 验活 检测 全部 邮箱 连接',
+              title: tr(
+                `批量验活全部已绑邮箱（${accounts.length}）`,
+                `Batch Test All Connected Mailboxes (${accounts.length})`
+              ),
+              subtitle: tr(
+                '错峰并发检测全部账号 IMAP / Graph 连通性并汇总通过数与失败数',
+                'Staggered concurrency health check across all accounts with pass/fail summary'
+              ),
+              icon: <ShieldCheck className="w-4 h-4 text-emerald-500" />,
+              run: () => {
+                void runBatchTestAllAccounts();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-mark-all-read',
         keywords: 'read mark 已读 全部已读 清除未读',
@@ -1019,6 +1166,25 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           }
         },
       },
+      ...(onOpenShareLinks
+        ? [
+            {
+              id: 'cmd-share-links',
+              keywords:
+                'share link temporary readonly otp read-only 临时 只读 分享 免密 链接 验证码 收件人',
+              title: tr('免密只读临时分享', 'Read-only Temporary Share Links'),
+              subtitle: tr(
+                '为白名单收件人生成免登录只读临时链接，仅展示新增邮件的验证码与正文',
+                'Create read-only guest links for allowed recipients with OTP & plain text only'
+              ),
+              icon: <ShieldCheck className="w-4 h-4 text-blue-500" />,
+              run: () => {
+                onClose();
+                onOpenShareLinks();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-settings',
         keywords: 'settings config proxy qr theme 设置 配置 代理 扫码 通知 更新',
@@ -1179,6 +1345,53 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
       }
     );
 
+    for (const item of pendingOutbox) {
+      if (item.status && item.status !== 'pending') continue;
+      const deliverDate = new Date(item.deliver_at);
+      const deliverLabel = Number.isNaN(deliverDate.getTime())
+        ? item.deliver_at
+        : deliverDate.toLocaleString(isEn ? 'en-US' : 'zh-CN', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+      const targetLabel = (item.subject || '').trim() || item.to || `#${item.id}`;
+      const outboxKeywords = `outbox scheduled pending send later cancel 定时 待发 取消 撤回 ${item.to || ''} ${item.subject || ''}`;
+      if (
+        !kw ||
+        targetLabel.toLowerCase().includes(kw) ||
+        deliverLabel.toLowerCase().includes(kw) ||
+        outboxKeywords.toLowerCase().includes(kw)
+      ) {
+        commands.push({
+          id: `cmd-cancel-outbox-${item.id}`,
+          keywords: outboxKeywords,
+          title: tr(
+            `取消定时邮件：${targetLabel}`,
+            `Cancel scheduled email: ${targetLabel}`
+          ),
+          subtitle: tr(
+            `将于 ${deliverLabel} 发出 · 收件人 ${item.to || '-'}`,
+            `Scheduled for ${deliverLabel} · To ${item.to || '-'}`
+          ),
+          icon: <Clock className="w-4 h-4 text-amber-500" />,
+          run: () => {
+            onClose();
+            void api
+              .cancelOutbox(item.id)
+              .then(() => {
+                setPendingOutbox((prev) => prev.filter((x) => x.id !== item.id));
+              })
+              .catch(() => {
+                // 已被 Worker 抢占投递时保持静默，由 SSE 刷新状态
+              });
+          },
+        });
+      }
+    }
+
     for (const cmd of commands) {
       if (
         !kw ||
@@ -1207,6 +1420,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     latestOTPMessage,
     copiedCode,
     remoteMessages,
+    pendingOutbox,
     recentMessages,
     searchingFTS,
     selectedAccountId,
@@ -1215,6 +1429,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     accounts,
     selectedFilter,
     activeAccount,
+    runBatchTestAllAccounts,
     sidebarCollapsed,
     resolvedTheme,
     defaultBodyMode,
@@ -1246,11 +1461,17 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     onOpenCompose,
     onClickFeedback,
     onOpenAddAccount,
+    onOpenShareLinks,
     onEditAccount,
     onOpenSettings,
     onOpenUpdates,
     onToggleTheme,
     onSwitchTelegram,
+    currentSearch,
+    savedSearches,
+    onApplySavedSearch,
+    onSaveCurrentSearch,
+    onOpenShortcuts,
     updateState.hasUpdate,
     updateHint,
     updateShortLabel,
@@ -1403,6 +1624,30 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
             ESC
           </kbd>
         </div>
+
+        {batchTestStatus && (
+          <div
+            className={`mx-4 mb-2 px-3 py-2 rounded-xl border text-[11px] flex items-center gap-2 ${
+              batchTestStatus.running
+                ? 'bg-blue-50 dark:bg-blue-500/15 border-blue-200/70 dark:border-blue-500/30 text-blue-700 dark:text-blue-300'
+                : batchTestStatus.error
+                ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300'
+                : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200/70 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            {batchTestStatus.running && (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            )}
+            <span className="truncate">
+              {batchTestStatus.running
+                ? tr(
+                    '正在批量验活全部已绑邮箱...',
+                    'Batch testing all connected mailboxes...'
+                  )
+                : batchTestStatus.error || batchTestStatus.text}
+            </span>
+          </div>
+        )}
 
         {/* 搜索结果与快捷指令滚动区 */}
         <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-1">

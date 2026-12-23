@@ -3,26 +3,27 @@
 package mail
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
-	"mime/multipart"
 	"net"
 	netmail "net/mail"
 	"net/smtp"
-	"net/textproto"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	gomail "github.com/emersion/go-message/mail"
+	"github.com/emersion/go-sasl"
 
 	"mailbox-hub/internal/store"
 )
@@ -31,6 +32,16 @@ const (
 	maxOutgoingAttachmentBytes = 20 * 1024 * 1024
 	maxOutgoingAttachmentCount = 50
 )
+
+// testSMTPTLSRootCAs 仅供同包单测注入本地自签 SMTP TLS 测试证书池，生产运行态恒为 nil（使用系统根证书池）
+var testSMTPTLSRootCAs *x509.CertPool
+
+// SetSMTPTestTLSRootCAs 仅供外部测试包注入本地自签 SMTP TLS 证书池，并返回恢复原值的清理函数。
+func SetSMTPTestTLSRootCAs(pool *x509.CertPool) func() {
+	prev := testSMTPTLSRootCAs
+	testSMTPTLSRootCAs = pool
+	return func() { testSMTPTLSRootCAs = prev }
+}
 
 // OutgoingAttachment 前端上传的待发送邮件附件
 type OutgoingAttachment struct {
@@ -42,6 +53,11 @@ type OutgoingAttachment struct {
 // SendMailInput 发送、回复或转发邮件参数
 type SendMailInput struct {
 	AccountID        int64                `json:"account_id"`
+	IdentityID       int64                `json:"identity_id,omitempty"`
+	FromEmail        string               `json:"from_email,omitempty"`
+	FromName         string               `json:"from_name,omitempty"`
+	ReplyTo          string               `json:"reply_to,omitempty"`
+	ExcludeSelf      bool                 `json:"exclude_self,omitempty"`
 	To               string               `json:"to"`
 	Cc               string               `json:"cc"`
 	Bcc              string               `json:"bcc"`
@@ -215,15 +231,18 @@ type loginFallbackAuth struct {
 	host     string
 }
 
+func saslPlainStart(username, password string) (string, []byte, error) {
+	return sasl.NewPlainClient("", username, password).Start()
+}
+
 func (a *loginFallbackAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
 	isLocalHost := a.host == "localhost" || a.host == "127.0.0.1" || a.host == "::1"
 	if !server.TLS && !isLocalHost {
 		return "", nil, errors.New("拒绝在非加密 SMTP 连接上发送凭证")
 	}
 	for _, mech := range server.Auth {
-		if strings.EqualFold(mech, "PLAIN") {
-			resp := []byte("\x00" + a.username + "\x00" + a.password)
-			return "PLAIN", resp, nil
+		if strings.EqualFold(mech, sasl.Plain) {
+			return saslPlainStart(a.username, a.password)
 		}
 	}
 	for _, mech := range server.Auth {
@@ -231,7 +250,7 @@ func (a *loginFallbackAuth) Start(server *smtp.ServerInfo) (string, []byte, erro
 			return "LOGIN", []byte(a.username), nil
 		}
 	}
-	return "PLAIN", []byte("\x00" + a.username + "\x00" + a.password), nil
+	return saslPlainStart(a.username, a.password)
 }
 
 func (a *loginFallbackAuth) Next(fromServer []byte, more bool) ([]byte, error) {
@@ -291,8 +310,25 @@ func (a *xoauth2SMTPAuth) Next(fromServer []byte, more bool) ([]byte, error) {
 	return []byte{}, nil
 }
 
-// SendMail 复用账号已存授权码与代理分流规则通过 SMTP 发送邮件，并将已发邮件落库同步到气泡流
-func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.MessageSummary, error) {
+type preparedOutgoingMail struct {
+	acc         *store.Account
+	identity    *ResolvedOutboundIdentity
+	toList      []*netmail.Address
+	ccList      []*netmail.Address
+	bccList     []*netmail.Address
+	rcptEmails  []string
+	toPlain     string
+	ccPlain     string
+	subject     string
+	bodyText    string
+	inReplyTo   string
+	references  string
+	now         time.Time
+	attachments []smtpAttachment
+}
+
+// prepareOutgoingMail 完成收件人/身份解析、线程头推导与附件准备；outbox 投递时直接注入已解密的流式附件
+func (m *Manager) prepareOutgoingMail(ctx context.Context, in SendMailInput, providedAtts []smtpAttachment, useProvidedAtts bool) (*preparedOutgoingMail, error) {
 	if in.AccountID <= 0 {
 		return nil, errors.New("请选择发件邮箱账号")
 	}
@@ -308,37 +344,70 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	if err != nil {
 		return nil, errors.New("请输入有效的密送 (Bcc) 邮箱地址")
 	}
-	rcptEmails := collectUniqueRecipientEmails(toList, ccList, bccList)
-	if len(rcptEmails) == 0 {
-		return nil, errors.New("请输入有效的收件人邮箱地址")
-	}
-	toHeader := FormatAddressHeader(toList)
-	ccHeader := FormatAddressHeader(ccList)
-	toPlain := ExtractPlainEmails(toList)
-	ccPlain := ExtractPlainEmails(ccList)
-
-	bodyText := strings.TrimSpace(in.TextBody)
-	subject := strings.TrimSpace(in.Subject)
-	if subject == "" && bodyText == "" && len(in.Attachments) == 0 && in.ForwardFromMsgID <= 0 && in.ReplyToMsgID <= 0 {
-		return nil, errors.New("请填写邮件主题")
-	}
 
 	acc, err := m.store.GetAccount(in.AccountID)
 	if err != nil {
 		return nil, err
 	}
-	isOAuth := acc.AuthType == store.AuthTypeOAuth2
-	var pwd, oauthToken string
-	if isOAuth {
-		oauthToken, _, err = m.GetValidOAuthAccessToken(ctx, acc, false)
-		if err != nil {
-			return nil, fmt.Errorf("获取发件账号 OAuth2 访问令牌失败: %w", err)
+	resolvedIdentity, err := ResolveOutboundIdentity(acc, in)
+	if err != nil {
+		return nil, err
+	}
+
+	if in.ExcludeSelf {
+		ownedEmails, ownedDomains, ownErr := m.store.ListOwnedAddressesAndCatchalls()
+		if ownErr != nil {
+			return nil, fmt.Errorf("读取自有发件地址失败: %w", ownErr)
 		}
-	} else {
-		pwd, err = m.store.DecryptAccountPassword(acc)
-		if err != nil {
-			return nil, fmt.Errorf("解密发件账号凭证失败: %w", err)
+		isOwnedAddress := func(raw string) bool {
+			addr := strings.ToLower(strings.TrimSpace(raw))
+			if addr == "" {
+				return false
+			}
+			if _, ok := ownedEmails[addr]; ok {
+				return true
+			}
+			if at := strings.LastIndexByte(addr, '@'); at >= 0 && at+1 < len(addr) {
+				_, ok := ownedDomains[addr[at+1:]]
+				return ok
+			}
+			return false
 		}
+		filterOwned := func(list []*netmail.Address) []*netmail.Address {
+			out := make([]*netmail.Address, 0, len(list))
+			for _, item := range list {
+				if item == nil || isOwnedAddress(item.Address) {
+					continue
+				}
+				out = append(out, item)
+			}
+			return out
+		}
+		if len(ccList) > 0 {
+			ccList = filterOwned(ccList)
+		}
+		if len(toList) > 1 {
+			if filtered := filterOwned(toList); len(filtered) > 0 {
+				toList = filtered
+			}
+		}
+	}
+
+	rcptEmails := collectUniqueRecipientEmails(toList, ccList, bccList)
+	if len(rcptEmails) == 0 {
+		return nil, errors.New("请输入有效的收件人邮箱地址")
+	}
+	toPlain := ExtractPlainEmails(toList)
+	ccPlain := ExtractPlainEmails(ccList)
+
+	bodyText := strings.TrimSpace(in.TextBody)
+	subject := strings.TrimSpace(in.Subject)
+	attCount := len(in.Attachments)
+	if useProvidedAtts {
+		attCount = len(providedAtts)
+	}
+	if subject == "" && bodyText == "" && attCount == 0 && in.ForwardFromMsgID <= 0 && in.ReplyToMsgID <= 0 {
+		return nil, errors.New("请填写邮件主题")
 	}
 
 	var inReplyTo, references string
@@ -355,106 +424,115 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		}
 	}
 
-	// 解析并校验待发送附件（先仅在内存校验与构包，待 SMTP 投递成功后再落盘，杜绝失败产生孤儿附件文件）
-	if len(in.Attachments) > maxOutgoingAttachmentCount {
-		return nil, fmt.Errorf("单封邮件最多允许添加 %d 个附件", maxOutgoingAttachmentCount)
-	}
-	var preparedAtts []smtpAttachment
-	seenFilenames := make(map[string]bool)
-	totalAttBytes := 0
 	now := time.Now()
+	var preparedAtts []smtpAttachment
+	if useProvidedAtts {
+		preparedAtts = providedAtts
+	} else {
+		if len(in.Attachments) > maxOutgoingAttachmentCount {
+			return nil, fmt.Errorf("单封邮件最多允许添加 %d 个附件", maxOutgoingAttachmentCount)
+		}
+		seenFilenames := make(map[string]bool)
+		totalAttBytes := 0
 
-	for idx, att := range in.Attachments {
-		b64 := strings.TrimSpace(att.DataBase64)
-		if comma := strings.IndexByte(b64, ','); comma >= 0 && strings.Contains(b64[:comma], "base64") {
-			b64 = b64[comma+1:]
-		}
-		rawBytes, decErr := base64.StdEncoding.DecodeString(b64)
-		if decErr != nil {
-			return nil, fmt.Errorf("解析附件 %q 失败: %w", att.Filename, decErr)
-		}
-		if len(rawBytes) > maxOutgoingAttachmentBytes {
-			return nil, fmt.Errorf("单个附件 %q 超过 20MB 限制", att.Filename)
-		}
-		totalAttBytes += len(rawBytes)
-		if totalAttBytes > maxOutgoingAttachmentBytes {
-			return nil, errors.New("邮件附件总大小超过 20MB 限制")
-		}
-		fn := cleanMIMEHeaderValue(sanitizeFilename(att.Filename))
-		if fn == "" {
-			fn = fmt.Sprintf("file_%d.bin", idx+1)
-		}
-		ct := sanitizeAttachmentContentType(att.ContentType)
-		seenFilenames[strings.ToLower(fn)] = true
-
-		preparedAtts = append(preparedAtts, smtpAttachment{
-			filename:    fn,
-			contentType: ct,
-			raw:         rawBytes,
-		})
-	}
-
-	if in.ForwardFromMsgID > 0 {
-		orig, gErr := m.store.GetMessage(in.ForwardFromMsgID)
-		if gErr != nil {
-			return nil, fmt.Errorf("读取待转发原邮件失败: %w", gErr)
-		}
-		if subject == "" && strings.TrimSpace(orig.Subject) != "" {
-			lowerOrigSubj := strings.ToLower(strings.TrimSpace(orig.Subject))
-			if strings.HasPrefix(lowerOrigSubj, "fwd:") || strings.HasPrefix(lowerOrigSubj, "fw:") {
-				subject = orig.Subject
-			} else {
-				subject = "Fwd: " + orig.Subject
+		for idx, att := range in.Attachments {
+			b64 := strings.TrimSpace(att.DataBase64)
+			if comma := strings.IndexByte(b64, ','); comma >= 0 && strings.Contains(b64[:comma], "base64") {
+				b64 = b64[comma+1:]
 			}
-		}
-		for idx, origAtt := range orig.Attachments {
-			if origAtt.IsInline {
-				continue
+			rawBytes, decErr := base64.StdEncoding.DecodeString(b64)
+			if decErr != nil {
+				return nil, fmt.Errorf("解析附件 %q 失败: %w", att.Filename, decErr)
 			}
-			fn := cleanMIMEHeaderValue(sanitizeFilename(origAtt.Filename))
-			if fn == "" {
-				fn = fmt.Sprintf("forwarded_%d.bin", idx+1)
-			}
-			if seenFilenames[strings.ToLower(fn)] {
-				continue
-			}
-			if len(preparedAtts) >= maxOutgoingAttachmentCount {
-				return nil, fmt.Errorf("单封邮件最多允许添加 %d 个附件", maxOutgoingAttachmentCount)
-			}
-			if origAtt.Size > maxOutgoingAttachmentBytes || totalAttBytes+int(origAtt.Size) > maxOutgoingAttachmentBytes {
-				return nil, errors.New("邮件附件总大小超过 20MB 限制")
-			}
-			attCopy := origAtt
-			localPath, fErr := m.FetchAttachmentOnDemand(ctx, &attCopy)
-			if fErr != nil {
-				return nil, fmt.Errorf("读取转发原信附件 %q 失败: %w", fn, fErr)
-			}
-			f, oErr := os.Open(localPath)
-			if oErr != nil {
-				return nil, fmt.Errorf("读取转发原信附件 %q 本地文件失败: %w", fn, oErr)
-			}
-			rawBytes, rErr := io.ReadAll(io.LimitReader(f, maxOutgoingAttachmentBytes+1))
-			_ = f.Close()
-			if rErr != nil {
-				return nil, fmt.Errorf("读取转发原信附件 %q 内容失败: %w", fn, rErr)
-			}
-			if len(rawBytes) > maxOutgoingAttachmentBytes || totalAttBytes+len(rawBytes) > maxOutgoingAttachmentBytes {
-				return nil, errors.New("邮件附件总大小超过 20MB 限制")
+			if len(rawBytes) > maxOutgoingAttachmentBytes {
+				return nil, fmt.Errorf("单个附件 %q 超过 20MB 限制", att.Filename)
 			}
 			totalAttBytes += len(rawBytes)
+			if totalAttBytes > maxOutgoingAttachmentBytes {
+				return nil, errors.New("邮件附件总大小超过 20MB 限制")
+			}
+			fn := cleanMIMEHeaderValue(sanitizeFilename(att.Filename))
+			if fn == "" {
+				fn = fmt.Sprintf("file_%d.bin", idx+1)
+			}
+			ct := sanitizeAttachmentContentType(att.ContentType)
 			seenFilenames[strings.ToLower(fn)] = true
+
 			preparedAtts = append(preparedAtts, smtpAttachment{
 				filename:    fn,
-				contentType: sanitizeAttachmentContentType(origAtt.ContentType),
+				contentType: ct,
 				raw:         rawBytes,
+				size:        int64(len(rawBytes)),
 			})
+		}
+
+		if in.ForwardFromMsgID > 0 {
+			orig, gErr := m.store.GetMessage(in.ForwardFromMsgID)
+			if gErr != nil {
+				return nil, fmt.Errorf("读取待转发原邮件失败: %w", gErr)
+			}
+			if subject == "" && strings.TrimSpace(orig.Subject) != "" {
+				lowerOrigSubj := strings.ToLower(strings.TrimSpace(orig.Subject))
+				if strings.HasPrefix(lowerOrigSubj, "fwd:") || strings.HasPrefix(lowerOrigSubj, "fw:") {
+					subject = orig.Subject
+				} else {
+					subject = "Fwd: " + orig.Subject
+				}
+			}
+			for idx, origAtt := range orig.Attachments {
+				if origAtt.IsInline {
+					continue
+				}
+				fn := cleanMIMEHeaderValue(sanitizeFilename(origAtt.Filename))
+				if fn == "" {
+					fn = fmt.Sprintf("forwarded_%d.bin", idx+1)
+				}
+				if seenFilenames[strings.ToLower(fn)] {
+					continue
+				}
+				if len(preparedAtts) >= maxOutgoingAttachmentCount {
+					return nil, fmt.Errorf("单封邮件最多允许添加 %d 个附件", maxOutgoingAttachmentCount)
+				}
+				if origAtt.Size > maxOutgoingAttachmentBytes || totalAttBytes+int(origAtt.Size) > maxOutgoingAttachmentBytes {
+					return nil, errors.New("邮件附件总大小超过 20MB 限制")
+				}
+				attCopy := origAtt
+				localPath, fErr := m.FetchAttachmentOnDemand(ctx, &attCopy)
+				if fErr != nil {
+					return nil, fmt.Errorf("读取转发原信附件 %q 失败: %w", fn, fErr)
+				}
+				info, sErr := os.Stat(localPath)
+				if sErr != nil {
+					return nil, fmt.Errorf("读取转发原信附件 %q 本地文件失败: %w", fn, sErr)
+				}
+				fileSize := info.Size()
+				if fileSize > maxOutgoingAttachmentBytes || totalAttBytes+int(fileSize) > maxOutgoingAttachmentBytes {
+					return nil, errors.New("邮件附件总大小超过 20MB 限制")
+				}
+				probe, oErr := os.Open(localPath)
+				if oErr != nil {
+					return nil, fmt.Errorf("读取转发原信附件 %q 本地文件失败: %w", fn, oErr)
+				}
+				_ = probe.Close()
+				totalAttBytes += int(fileSize)
+				seenFilenames[strings.ToLower(fn)] = true
+				pathForOpen := localPath
+				preparedAtts = append(preparedAtts, smtpAttachment{
+					filename:    fn,
+					contentType: sanitizeAttachmentContentType(origAtt.ContentType),
+					localPath:   pathForOpen,
+					size:        fileSize,
+					openReader: func() (io.ReadCloser, error) {
+						return os.Open(pathForOpen)
+					},
+				})
+			}
 		}
 	}
 
 	if subject == "" && bodyText == "" && len(preparedAtts) == 0 {
 		return nil, errors.New("请填写邮件主题")
 	}
-
 	if subject == "" {
 		runes := []rune(strings.ReplaceAll(bodyText, "\n", " "))
 		if len(runes) > 28 {
@@ -466,29 +544,178 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		}
 	}
 
-	msgIDHeader := generateMessageID(acc.Email)
-	rawMIME, err := buildOutgoingMIME(acc.DisplayName, acc.Email, toHeader, ccHeader, subject, bodyText, msgIDHeader, inReplyTo, references, now, preparedAtts)
+	return &preparedOutgoingMail{
+		acc:         acc,
+		identity:    resolvedIdentity,
+		toList:      toList,
+		ccList:      ccList,
+		bccList:     bccList,
+		rcptEmails:  rcptEmails,
+		toPlain:     toPlain,
+		ccPlain:     ccPlain,
+		subject:     subject,
+		bodyText:    bodyText,
+		inReplyTo:   inReplyTo,
+		references:  references,
+		now:         now,
+		attachments: preparedAtts,
+	}, nil
+}
+
+// SendMail 复用账号已存授权码与代理分流规则通过 SMTP 发送邮件，并将已发邮件落库同步到气泡流
+func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.MessageSummary, error) {
+	p, err := m.prepareOutgoingMail(ctx, in, nil, false)
 	if err != nil {
 		return nil, err
+	}
+	return m.dispatchPreparedMail(ctx, p, in)
+}
+
+// dispatchPreparedMail 复用同一套 SMTP / Microsoft Graph 投递、已发附件落盘与广播逻辑
+func (m *Manager) dispatchPreparedMail(ctx context.Context, p *preparedOutgoingMail, in SendMailInput) (*store.MessageSummary, error) {
+	acc := p.acc
+	resolvedIdentity := p.identity
+	toList := p.toList
+	ccList := p.ccList
+	bccList := p.bccList
+	rcptEmails := p.rcptEmails
+	toPlain := p.toPlain
+	ccPlain := p.ccPlain
+	bodyText := p.bodyText
+	subject := p.subject
+	inReplyTo := p.inReplyTo
+	references := p.references
+	preparedAtts := p.attachments
+	now := p.now
+
+	smtpUsername := strings.TrimSpace(acc.SMTPUsername)
+	isOAuth := acc.AuthType == store.AuthTypeOAuth2
+	useOAuthSMTP := isOAuth
+	authUsername := strings.TrimSpace(acc.Email)
+	if smtpUsername != "" {
+		authUsername = smtpUsername
+		if isOAuth && strings.TrimSpace(acc.SMTPHost) != "" && strings.TrimSpace(acc.EncryptedPassword) != "" {
+			useOAuthSMTP = false
+		}
+	}
+	smtpAuthType := store.AuthTypePassword
+	if useOAuthSMTP {
+		smtpAuthType = store.AuthTypeOAuth2
+	}
+	var pwd, oauthToken string
+	var err error
+	if useOAuthSMTP {
+		oauthToken, _, err = m.GetValidOAuthAccessToken(ctx, acc, false)
+		if err != nil {
+			return nil, fmt.Errorf("获取发件账号 OAuth2 访问令牌失败: %w", err)
+		}
+	} else {
+		pwd, err = m.store.DecryptAccountPassword(acc)
+		if err != nil {
+			return nil, fmt.Errorf("解密发件账号凭证失败: %w", err)
+		}
+	}
+
+	msgIDHeader := generateMessageID(resolvedIdentity.Email)
+	var replyToAddrs []*netmail.Address
+	if strings.TrimSpace(resolvedIdentity.ReplyTo) != "" {
+		if parsed, pErr := netmail.ParseAddress(resolvedIdentity.ReplyTo); pErr == nil {
+			replyToAddrs = []*netmail.Address{parsed}
+		}
+	}
+	mimeOpts := outgoingMIMEOptions{
+		fromName:    resolvedIdentity.DisplayName,
+		fromEmail:   resolvedIdentity.Email,
+		to:          toList,
+		cc:          ccList,
+		replyTo:     replyToAddrs,
+		subject:     subject,
+		textBody:    bodyText,
+		messageID:   msgIDHeader,
+		inReplyTo:   inReplyTo,
+		references:  references,
+		date:        now,
+		attachments: preparedAtts,
+	}
+
+	var rawSize int64
+	writeMIMETo := func(dst io.Writer) error {
+		cw := &countingWriter{w: dst}
+		if wErr := writeOutgoingMIME(cw, mimeOpts); wErr != nil {
+			return wErr
+		}
+		rawSize = cw.n
+		return nil
 	}
 
 	settings, _ := m.store.GetSettings()
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
 	smtpHost, smtpPort, implicitTLS := ResolveAccountSMTPTarget(acc)
 	isDemoSandbox := store.IsDemoAccount(acc) && strings.EqualFold(strings.TrimSpace(acc.SMTPHost), store.DemoSandboxSMTPHost)
+	isMSGraph := isOAuth && isMicrosoftOAuthAccount(acc)
+	preferGraph := isMSGraph && strings.EqualFold(strings.TrimSpace(acc.PreferredTransport), "graph")
+	sentViaGraph := false
+	var rawMIMEForGraph []byte
 
-	if !isDemoSandbox {
+	sendViaGraph := func() error {
+		toEmails := addressesToEmails(toList)
+		ccEmails := addressesToEmails(ccList)
+		bccEmails := addressesToEmails(bccList)
+		replyToEmails := []string{}
+		if strings.TrimSpace(resolvedIdentity.ReplyTo) != "" {
+			replyToEmails = append(replyToEmails, resolvedIdentity.ReplyTo)
+		}
+		graphAtts := make([]graphOutgoingAttachment, 0, len(preparedAtts))
+		for _, pa := range preparedAtts {
+			graphAtts = append(graphAtts, graphOutgoingAttachment{
+				filename:     pa.filename,
+				contentType:  pa.contentType,
+				raw:          pa.raw,
+				localPath:    pa.localPath,
+				size:         pa.byteSize(),
+				openReaderAt: pa.openReaderAt,
+			})
+		}
+		if len(rawMIMEForGraph) == 0 && mimeOpts.estimatedEncodedSize() <= graphSendMIMEMaxBytes {
+			if rendered, rErr := renderOutgoingMIME(mimeOpts); rErr == nil {
+				rawMIMEForGraph = rendered
+			}
+		}
+		return m.sendMailViaMicrosoftGraph(ctx, acc, graphSendParams{
+			fromEmail:   resolvedIdentity.Email,
+			fromName:    resolvedIdentity.DisplayName,
+			replyTo:     replyToEmails,
+			subject:     subject,
+			textBody:    bodyText,
+			to:          toEmails,
+			cc:          ccEmails,
+			bcc:         bccEmails,
+			inReplyTo:   inReplyTo,
+			references:  references,
+			attachments: graphAtts,
+			rawMIME:     rawMIMEForGraph,
+		})
+	}
+
+	var smtpErr error
+	if preferGraph {
+		// 用户显式选择 Graph 传输：直接走 443 HTTPS 发信，不再尝试可能被封禁的 465/587 SMTP AUTH
+		if err := sendViaGraph(); err != nil {
+			return nil, fmt.Errorf("Microsoft Graph 发送失败: %w", err)
+		}
+		sentViaGraph = true
+	} else if !isDemoSandbox {
 		sendOnce := func(secretOrToken string) error {
-			return dialAndSendSMTPWithAuth(ctx, smtpHost, smtpPort, implicitTLS, proxyUsed, acc.Email, acc.AuthType, secretOrToken, rcptEmails, rawMIME)
+			return dialAndSendSMTPWithAuth(ctx, smtpHost, smtpPort, implicitTLS, proxyUsed, authUsername, resolvedIdentity.Email, smtpAuthType, secretOrToken, rcptEmails, writeMIMETo)
 		}
 
 		if err := sendOnce(func() string {
-			if isOAuth {
+			if useOAuthSMTP {
 				return oauthToken
 			}
 			return pwd
 		}()); err != nil {
-			if isOAuth && ctx.Err() == nil && !IsBasicAuthDisabled(err) && isLikelyOAuthSMTPAuthError(err) {
+			if useOAuthSMTP && ctx.Err() == nil && !IsBasicAuthDisabled(err) && isLikelyOAuthSMTPAuthError(err) {
 				if freshTok, _, fErr := m.GetValidOAuthAccessToken(ctx, acc, true); fErr == nil && freshTok != "" {
 					oauthToken = freshTok
 					err = sendOnce(freshTok)
@@ -498,15 +725,37 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 				// 若用户未显式锁死 SMTP 端口且默认 465 直连在网络/TLS 建连阶段失败（排除明确密码错误避免二次撞库），自动回退一次 587 STARTTLS
 				if acc.SMTPPort <= 0 && implicitTLS && smtpPort == 465 && !IsAuthFailure(err) && ctx.Err() == nil {
 					cred := pwd
-					if isOAuth {
+					if useOAuthSMTP {
 						cred = oauthToken
 					}
-					if err2 := dialAndSendSMTPWithAuth(ctx, smtpHost, 587, false, proxyUsed, acc.Email, acc.AuthType, cred, rcptEmails, rawMIME); err2 != nil {
-						return nil, fmt.Errorf("SMTP 发送失败 (%s:465/587): %w", smtpHost, err)
+					if err2 := dialAndSendSMTPWithAuth(ctx, smtpHost, 587, false, proxyUsed, authUsername, resolvedIdentity.Email, smtpAuthType, cred, rcptEmails, writeMIMETo); err2 != nil {
+						smtpErr = fmt.Errorf("SMTP 发送失败 (%s:465/587): %w", smtpHost, err)
 					}
 				} else {
-					return nil, fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
+					smtpErr = fmt.Errorf("SMTP 发送失败 (%s:%d): %w", smtpHost, smtpPort, err)
 				}
+			}
+		}
+	}
+	if smtpErr != nil {
+		if isMSGraph && ctx.Err() == nil {
+			// Microsoft OAuth2 账号 SMTP 端口被代理封锁或 SMTP AUTH 被禁用时，自动切换 443 Graph 发信
+			if gErr := sendViaGraph(); gErr != nil {
+				return nil, fmt.Errorf("%v；Microsoft Graph 443 发信回退也失败: %w", smtpErr, gErr)
+			}
+			sentViaGraph = true
+		} else {
+			return nil, smtpErr
+		}
+	}
+
+	if rawSize == 0 {
+		if len(rawMIMEForGraph) > 0 {
+			rawSize = int64(len(rawMIMEForGraph))
+		} else {
+			counter := &countingWriter{w: io.Discard}
+			if cErr := writeOutgoingMIME(counter, mimeOpts); cErr == nil {
+				rawSize = counter.n
 			}
 		}
 	}
@@ -518,7 +767,7 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		if mkErr := os.MkdirAll(subDir, 0o700); mkErr == nil {
 			for idx := range preparedAtts {
 				savedPath := filepath.Join(subDir, fmt.Sprintf("%d_%d_%s", now.UnixNano(), idx+1, preparedAtts[idx].filename))
-				if wErr := os.WriteFile(savedPath, preparedAtts[idx].raw, 0o600); wErr == nil {
+				if wErr := saveAttachmentToFile(savedPath, preparedAtts[idx]); wErr == nil {
 					preparedAtts[idx].localPath = savedPath
 					writtenPaths = append(writtenPaths, savedPath)
 				}
@@ -532,7 +781,7 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 			PartID:      strconv.Itoa(idx + 2),
 			Filename:    pa.filename,
 			ContentType: pa.contentType,
-			Size:        int64(len(pa.raw)),
+			Size:        pa.byteSize(),
 			LocalPath:   pa.localPath,
 		})
 	}
@@ -542,17 +791,18 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 		AccountID:      acc.ID,
 		MessageID:      strings.Trim(msgIDHeader, "<>"),
 		Subject:        subject,
-		FromName:       acc.DisplayName,
-		FromAddress:    acc.Email,
+		FromName:       resolvedIdentity.DisplayName,
+		FromAddress:    resolvedIdentity.Email,
 		ToAddress:      toPlain,
 		CcAddress:      ccPlain,
+		ReplyTo:        resolvedIdentity.ReplyTo,
 		InReplyTo:      inReplyTo,
 		References:     references,
 		ReceivedAt:     now,
 		Snippet:        snippet,
 		TextBody:       bodyText,
 		HasAttachments: len(storeAtts) > 0,
-		RawSize:        int64(len(rawMIME)),
+		RawSize:        rawSize,
 		Attachments:    storeAtts,
 	})
 	if err != nil {
@@ -572,8 +822,13 @@ func (m *Manager) SendMail(ctx context.Context, in SendMailInput) (*store.Messag
 	}
 
 	// 异步将本次发出的 RFC822 MIME 原信幂等同步回远端邮箱的「已发送」文件夹（示例沙箱账号跳过远端回写）
-	if !isDemoSandbox {
-		m.enqueueOrRunSentAppend(acc, summary.ID, summary.MessageID, rawMIME, now, smtpHost)
+	// 经 Microsoft Graph 发出的邮件已由微软服务端自动存入 SentItems，严禁再走 IMAP Sent 二次回写
+	if !isDemoSandbox && !sentViaGraph {
+		if isAlwaysAutoSavedSMTP(acc, smtpHost) {
+			m.enqueueOrRunSentAppend(acc, summary.ID, summary.MessageID, []byte{'\n'}, now, smtpHost)
+		} else if appendMIME, rErr := renderOutgoingMIME(mimeOpts); rErr == nil && len(appendMIME) > 0 {
+			m.enqueueOrRunSentAppend(acc, summary.ID, summary.MessageID, appendMIME, now, smtpHost)
+		}
 	}
 	return summary, nil
 }
@@ -600,7 +855,10 @@ func dialAndSendSMTP(
 	rcptEmails []string,
 	rawMIME []byte,
 ) error {
-	return dialAndSendSMTPWithAuth(ctx, host, port, implicitTLS, proxyURL, fromEmail, store.AuthTypePassword, password, rcptEmails, rawMIME)
+	return dialAndSendSMTPWithAuth(ctx, host, port, implicitTLS, proxyURL, fromEmail, fromEmail, store.AuthTypePassword, password, rcptEmails, func(w io.Writer) error {
+		_, err := w.Write(rawMIME)
+		return err
+	})
 }
 
 func dialAndSendSMTPWithAuth(
@@ -609,11 +867,12 @@ func dialAndSendSMTPWithAuth(
 	port int,
 	implicitTLS bool,
 	proxyURL string,
-	fromEmail string,
+	authUsername string,
+	envelopeFrom string,
 	authType string,
 	secretOrToken string,
 	rcptEmails []string,
-	rawMIME []byte,
+	writeMIME func(io.Writer) error,
 ) error {
 	sendCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -628,6 +887,7 @@ func dialAndSendSMTPWithAuth(
 	tlsCfg := &tls.Config{
 		ServerName: host,
 		MinVersion: tls.VersionTLS12,
+		RootCAs:    testSMTPTLSRootCAs,
 	}
 
 	var client *smtp.Client
@@ -664,14 +924,14 @@ func dialAndSendSMTPWithAuth(
 	var xoAuth *xoauth2SMTPAuth
 	if authType == store.AuthTypeOAuth2 {
 		xoAuth = &xoauth2SMTPAuth{
-			username:    fromEmail,
+			username:    authUsername,
 			accessToken: secretOrToken,
 			host:        host,
 		}
 		auth = xoAuth
 	} else {
 		auth = &loginFallbackAuth{
-			username: fromEmail,
+			username: authUsername,
 			password: secretOrToken,
 			host:     host,
 		}
@@ -691,7 +951,7 @@ func dialAndSendSMTPWithAuth(
 		}
 		return fmt.Errorf("SMTP 认证失败: %w", err)
 	}
-	if err := client.Mail(fromEmail); err != nil {
+	if err := client.Mail(envelopeFrom); err != nil {
 		return err
 	}
 	for _, rcpt := range rcptEmails {
@@ -703,8 +963,8 @@ func dialAndSendSMTPWithAuth(
 	if err != nil {
 		return err
 	}
-	if _, err := wc.Write(rawMIME); err != nil {
-		_ = wc.Close()
+	if err := writeMIME(wc); err != nil {
+		// 加密附件解密鉴权失败等写入异常时直接断开连接，绝不发送 DATA 终止符避免残缺邮件被服务端接收
 		return err
 	}
 	if err := wc.Close(); err != nil {
@@ -712,6 +972,30 @@ func dialAndSendSMTPWithAuth(
 	}
 	_ = client.Quit()
 	return nil
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
+}
+
+func addressesToEmails(list []*netmail.Address) []string {
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if item == nil {
+			continue
+		}
+		if addr := strings.TrimSpace(item.Address); addr != "" {
+			out = append(out, addr)
+		}
+	}
+	return out
 }
 
 func generateMessageID(fromEmail string) string {
@@ -725,22 +1009,75 @@ func generateMessageID(fromEmail string) string {
 }
 
 type smtpAttachment struct {
-	filename    string
-	contentType string
-	raw         []byte
-	localPath   string
+	filename     string
+	contentType  string
+	raw          []byte
+	localPath    string
+	size         int64
+	openReader   func() (io.ReadCloser, error)
+	openReaderAt func() (io.ReaderAt, io.Closer, int64, error)
 }
 
-func writeWrappedBase64(buf *bytes.Buffer, src []byte) {
-	encoded := base64.StdEncoding.EncodeToString(src)
-	for i := 0; i < len(encoded); i += 76 {
-		end := i + 76
-		if end > len(encoded) {
-			end = len(encoded)
-		}
-		buf.WriteString(encoded[i:end])
-		buf.WriteString("\r\n")
+type byteSliceReader struct {
+	b   []byte
+	off int
+}
+
+func (r *byteSliceReader) Read(p []byte) (int, error) {
+	if r.off >= len(r.b) {
+		return 0, io.EOF
 	}
+	n := copy(p, r.b[r.off:])
+	r.off += n
+	return n, nil
+}
+
+func (a smtpAttachment) byteSize() int64 {
+	if a.size > 0 {
+		return a.size
+	}
+	if a.raw != nil {
+		return int64(len(a.raw))
+	}
+	if a.localPath != "" {
+		if info, err := os.Stat(a.localPath); err == nil {
+			return info.Size()
+		}
+	}
+	return 0
+}
+
+func (a smtpAttachment) open() (io.ReadCloser, error) {
+	if a.openReader != nil {
+		return a.openReader()
+	}
+	if a.localPath != "" {
+		return os.Open(a.localPath)
+	}
+	return io.NopCloser(&byteSliceReader{b: a.raw}), nil
+}
+
+func saveAttachmentToFile(path string, att smtpAttachment) error {
+	r, err := att.open()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, r)
+	closeErr := f.Close()
+	if copyErr != nil {
+		_ = os.Remove(path)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(path)
+		return closeErr
+	}
+	return nil
 }
 
 func cleanMIMEHeaderValue(v string) string {
@@ -778,91 +1115,186 @@ func sanitizeAttachmentContentType(raw string) string {
 	return mediaType
 }
 
-// buildOutgoingMIME 构造出站邮件 RFC 5322 MIME 字节流（严禁接收或输出 Bcc 头，防止密送名单泄漏）
-func buildOutgoingMIME(
-	fromName, fromEmail, toHeader, ccHeader, subject, textBody, msgID, inReplyTo, references string,
-	sentAt time.Time,
-	atts []smtpAttachment,
-) ([]byte, error) {
-	var buf bytes.Buffer
+type outgoingMIMEOptions struct {
+	fromName    string
+	fromEmail   string
+	to          []*netmail.Address
+	cc          []*netmail.Address
+	replyTo     []*netmail.Address
+	subject     string
+	textBody    string
+	messageID   string
+	inReplyTo   string
+	references  string
+	date        time.Time
+	attachments []smtpAttachment
+}
 
-	fromEmail = cleanMIMEHeaderValue(fromEmail)
-	toHeader = cleanMIMEHeaderValue(toHeader)
-	ccHeader = cleanMIMEHeaderValue(ccHeader)
-	msgID = cleanMIMEHeaderValue(msgID)
-	inReplyTo = cleanMIMEHeaderValue(inReplyTo)
-	references = cleanMIMEHeaderValue(references)
+func (o outgoingMIMEOptions) estimatedEncodedSize() int64 {
+	size := int64(len(o.textBody))*4/3 + 8192
+	for _, att := range o.attachments {
+		size += (att.byteSize()+2)/3*4 + 1024
+		if size > graphSendMIMEMaxBytes {
+			return size
+		}
+	}
+	return size
+}
 
-	fromHeader := fromEmail
-	if cleanName := cleanMIMEHeaderValue(fromName); cleanName != "" {
-		fromHeader = fmt.Sprintf("%s <%s>", mime.BEncoding.Encode("utf-8", cleanName), fromEmail)
+type sliceWriter struct {
+	buf []byte
+}
+
+func (w *sliceWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	return len(p), nil
+}
+
+func renderOutgoingMIME(opts outgoingMIMEOptions) ([]byte, error) {
+	var sw sliceWriter
+	if err := writeOutgoingMIME(&sw, opts); err != nil {
+		return nil, err
+	}
+	return sw.buf, nil
+}
+
+func splitMsgIDTokens(raw string) []string {
+	cleaned := cleanMIMEHeaderValue(raw)
+	if cleaned == "" {
+		return nil
+	}
+	fields := strings.Fields(cleaned)
+	out := make([]string, 0, len(fields))
+	for _, field := range fields {
+		id := strings.Trim(strings.TrimSpace(field), "<>")
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func cleanAddressList(input []*netmail.Address) []*netmail.Address {
+	out := make([]*netmail.Address, 0, len(input))
+	for _, item := range input {
+		if item == nil {
+			continue
+		}
+		addr := cleanMIMEHeaderValue(item.Address)
+		if addr == "" {
+			continue
+		}
+		out = append(out, &netmail.Address{Name: cleanMIMEHeaderValue(item.Name), Address: addr})
+	}
+	return out
+}
+
+// writeOutgoingMIME 通过 go-message/mail 流式写出 RFC 5322/MIME 出站邮件（严禁接收或输出 Bcc 头，防止密送名单泄漏）
+func writeOutgoingMIME(w io.Writer, opts outgoingMIMEOptions) error {
+	var h gomail.Header
+	fromEmail := cleanMIMEHeaderValue(opts.fromEmail)
+	if fromEmail == "" {
+		return errors.New("发件人邮箱不能为空")
+	}
+	h.SetAddressList("From", []*gomail.Address{{Name: cleanMIMEHeaderValue(opts.fromName), Address: fromEmail}})
+
+	toAddrs := cleanAddressList(opts.to)
+	if len(toAddrs) == 0 {
+		return errors.New("收件人不能为空")
+	}
+	h.SetAddressList("To", toAddrs)
+	if ccAddrs := cleanAddressList(opts.cc); len(ccAddrs) > 0 {
+		h.SetAddressList("Cc", ccAddrs)
+	}
+	if replyToAddrs := cleanAddressList(opts.replyTo); len(replyToAddrs) > 0 {
+		h.SetAddressList("Reply-To", replyToAddrs)
+	}
+	h.SetSubject(cleanMIMEHeaderValue(opts.subject))
+	sentAt := opts.date
+	if sentAt.IsZero() {
+		sentAt = time.Now()
+	}
+	h.SetDate(sentAt)
+	if msgID := strings.Trim(cleanMIMEHeaderValue(opts.messageID), "<>"); msgID != "" {
+		h.SetMessageID(msgID)
+	}
+	if ids := splitMsgIDTokens(opts.inReplyTo); len(ids) > 0 {
+		h.SetMsgIDList("In-Reply-To", ids)
+	}
+	if ids := splitMsgIDTokens(opts.references); len(ids) > 0 {
+		h.SetMsgIDList("References", ids)
 	}
 
-	fmt.Fprintf(&buf, "From: %s\r\n", fromHeader)
-	fmt.Fprintf(&buf, "To: %s\r\n", toHeader)
-	if ccHeader != "" {
-		fmt.Fprintf(&buf, "Cc: %s\r\n", ccHeader)
-	}
-	fmt.Fprintf(&buf, "Subject: %s\r\n", mime.BEncoding.Encode("utf-8", cleanMIMEHeaderValue(subject)))
-	fmt.Fprintf(&buf, "Date: %s\r\n", sentAt.Format(time.RFC1123Z))
-	fmt.Fprintf(&buf, "Message-ID: %s\r\n", msgID)
-	if inReplyTo != "" {
-		writeFoldedMsgIDHeader(&buf, "In-Reply-To", inReplyTo)
-	}
-	if references != "" {
-		writeFoldedMsgIDHeader(&buf, "References", references)
-	}
-	buf.WriteString("MIME-Version: 1.0\r\n")
-
-	if len(atts) == 0 {
-		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
-		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-		writeWrappedBase64(&buf, []byte(strings.ReplaceAll(textBody, "\r\n", "\n")))
-		return buf.Bytes(), nil
+	body := strings.ReplaceAll(opts.textBody, "\r\n", "\n")
+	if len(opts.attachments) == 0 {
+		h.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
+		pw, err := gomail.CreateSingleInlineWriter(w, h)
+		if err != nil {
+			return err
+		}
+		if _, err := io.WriteString(pw, body); err != nil {
+			_ = pw.Close()
+			return err
+		}
+		return pw.Close()
 	}
 
-	mw := multipart.NewWriter(&buf)
-	fmt.Fprintf(&buf, "Content-Type: multipart/mixed; boundary=%q\r\n\r\n", mw.Boundary())
-
-	// 1. 纯文本正文分片
-	textHeader := make(textproto.MIMEHeader)
-	textHeader.Set("Content-Type", "text/plain; charset=UTF-8")
-	textHeader.Set("Content-Transfer-Encoding", "base64")
-	pw, err := mw.CreatePart(textHeader)
+	mw, err := gomail.CreateWriter(w, h)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var textB64 bytes.Buffer
-	writeWrappedBase64(&textB64, []byte(strings.ReplaceAll(textBody, "\r\n", "\n")))
-	if _, err := pw.Write(textB64.Bytes()); err != nil {
-		return nil, err
+	var ih gomail.InlineHeader
+	ih.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
+	pw, err := mw.CreateSingleInline(ih)
+	if err != nil {
+		_ = mw.Close()
+		return err
 	}
-
-	// 2. 附件分片
-	for _, att := range atts {
-		safeFilename := cleanMIMEHeaderValue(att.filename)
-		if safeFilename == "" {
-			safeFilename = "attachment.bin"
-		}
-		safeContentType := sanitizeAttachmentContentType(att.contentType)
-		encodedName := mime.BEncoding.Encode("utf-8", safeFilename)
-		attHeader := make(textproto.MIMEHeader)
-		attHeader.Set("Content-Type", fmt.Sprintf("%s; name=%q", safeContentType, encodedName))
-		attHeader.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", encodedName))
-		attHeader.Set("Content-Transfer-Encoding", "base64")
-		apw, cErr := mw.CreatePart(attHeader)
-		if cErr != nil {
-			return nil, cErr
-		}
-		var attB64 bytes.Buffer
-		writeWrappedBase64(&attB64, att.raw)
-		if _, wErr := apw.Write(attB64.Bytes()); wErr != nil {
-			return nil, wErr
-		}
+	if _, err := io.WriteString(pw, body); err != nil {
+		_ = pw.Close()
+		_ = mw.Close()
+		return err
+	}
+	if err := pw.Close(); err != nil {
+		_ = mw.Close()
+		return err
 	}
 
-	if err := mw.Close(); err != nil {
-		return nil, err
+	for _, att := range opts.attachments {
+		var ah gomail.AttachmentHeader
+		contentType := sanitizeAttachmentContentType(att.contentType)
+		filename := cleanMIMEHeaderValue(att.filename)
+		if filename == "" {
+			filename = "attachment.bin"
+		}
+		ah.SetContentType(contentType, map[string]string{"name": filename})
+		ah.SetFilename(filename)
+		aw, err := mw.CreateAttachment(ah)
+		if err != nil {
+			_ = mw.Close()
+			return err
+		}
+		r, err := att.open()
+		if err != nil {
+			_ = aw.Close()
+			_ = mw.Close()
+			return err
+		}
+		_, copyErr := io.Copy(aw, r)
+		closeR := r.Close()
+		closeW := aw.Close()
+		if copyErr != nil {
+			_ = mw.Close()
+			return copyErr
+		}
+		if closeR != nil {
+			_ = mw.Close()
+			return closeR
+		}
+		if closeW != nil {
+			_ = mw.Close()
+			return closeW
+		}
 	}
-	return buf.Bytes(), nil
+	return mw.Close()
 }

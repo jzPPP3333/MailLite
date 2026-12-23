@@ -7,7 +7,11 @@ import { MessageAttachmentTray } from '../../components/MessageAttachmentTray';
 import { CompactAccountLabelText } from '../../components/CompactAccountLabelText';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { useI18n } from '../../i18n';
-import type { DefaultMailBodyMode } from '../../mailPrefs';
+import {
+  resolveInitialMailRemoteMode,
+  useMailDisplayPrefs,
+  type DefaultMailBodyMode,
+} from '../../mailPrefs';
 import type { ResolvedTheme } from '../../theme';
 import {
   resolveAccountCompactLabel,
@@ -297,6 +301,7 @@ interface TelegramMessageBodyProps {
   loadingFullContent: boolean;
   resolvedTheme: ResolvedTheme;
   allowRemoteImages: boolean;
+  accountProxyMode?: string;
   bubbleMaxHeight?: number;
   collapseLongBubbles?: boolean;
   transErr?: string;
@@ -315,7 +320,7 @@ interface TelegramMessageBodyProps {
 
 export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   variant, isOutbound = false, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
-  resolvedTheme, allowRemoteImages, bubbleMaxHeight = BUBBLE_MAX_HEIGHT_DEFAULT,
+  resolvedTheme, allowRemoteImages, accountProxyMode, bubbleMaxHeight = BUBBLE_MAX_HEIGHT_DEFAULT,
   collapseLongBubbles = true,
   transErr, copiedId, hideInlineOTPActions = false,
   hideAttachments = false, onToggleExpand,
@@ -323,6 +328,13 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   onPreviewAttachment, prioritizeImages = true,
 }) => {
   const { isEn, tr } = useI18n();
+  const { remoteImagePolicy } = useMailDisplayPrefs();
+  const effectiveRemoteImageMode = !allowRemoteImages
+    ? 'strict'
+    : resolveInitialMailRemoteMode(
+        remoteImagePolicy,
+        accountProxyMode || msg.account_proxy_mode
+      );
   const {
     effectiveBodyMode,
     isOriginalMode,
@@ -579,7 +591,8 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             variant={isOriginalMode ? 'original' : 'rich'}
             attachments={msg.attachments}
             resolvedTheme={resolvedTheme}
-            allowRemoteImages={allowRemoteImages}
+            allowRemoteImages={effectiveRemoteImageMode !== 'strict'}
+            remoteImageMode={effectiveRemoteImageMode}
             collapsible={collapseLongBubbles || needsServerFullHTML}
             expanded={expanded}
             forceCollapsible={needsServerFullHTML}

@@ -156,6 +156,10 @@ export interface ComposeDraftOptions {
   forwardFromMsgId?: number;
   forwardedAttachmentsHint?: Attachment[];
   feedbackVersion?: FeedbackVersionSelection;
+  defaultIdentityId?: number;
+  defaultFromEmail?: string;
+  defaultFromName?: string;
+  defaultReplyTo?: string;
 }
 
 interface TelegramBubbleStreamProps {
@@ -2118,7 +2122,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     const preset = buildComposePresetFromDetail(
       detailSource,
       'forward',
-      lang === 'en'
+      lang === 'en',
+      { accounts }
     );
     onOpenComposeWithDraft(
       preset.defaultTo,
@@ -3632,6 +3637,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                         loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                         resolvedTheme={resolvedTheme}
                         allowRemoteImages={allowRemoteImages}
+                        accountProxyMode={
+                          msg.account_proxy_mode ||
+                          accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                        }
                         bubbleMaxHeight={bubbleMaxHeight}
                         collapseLongBubbles={collapseLongBubbles}
                         transErr={transErr}
@@ -3723,6 +3732,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                accountProxyMode={
+                                  msg.account_proxy_mode ||
+                                  accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                                }
                                 bubbleMaxHeight={bubbleMaxHeight}
                                 collapseLongBubbles={collapseLongBubbles}
                                 transErr={transErr}
@@ -3986,6 +3999,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                accountProxyMode={
+                                  msg.account_proxy_mode ||
+                                  accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                                }
                                 bubbleMaxHeight={bubbleMaxHeight}
                                 collapseLongBubbles={collapseLongBubbles}
                                 transErr={transErr}

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   extractDistinctRecipientTarget,
+  extractEmailAddresses,
   formatParticipantLabel,
   resolveMailRouteDisplay,
 } from '../src/utils/mailRouteDisplay.ts';
@@ -238,5 +239,21 @@ assert.equal(
   inboundFromBot.modalSubtitle,
   'MailLite 官方反馈 Bot <feedback@maillite.dev> · 收件号: user@example.com'
 );
+
+// 10. extractEmailAddresses：基于 addressparser 处理引号内逗号/分号、Group、空 Group 与保序去重
+assert.deepEqual(
+  extractEmailAddresses(
+    '"Doe, John" <john@x.com>; Team: a@x.com, b@y.com;, "Ops; Team" <ops@z.com>, undisclosed-recipients:;'
+  ),
+  ['john@x.com', 'a@x.com', 'b@y.com', 'ops@z.com']
+);
+assert.deepEqual(
+  extractEmailAddresses(
+    'Support <A@X.com>, "a, b" <b@y.com>, a@x.com; Empty Group:;'
+  ),
+  ['A@X.com', 'b@y.com']
+);
+assert.deepEqual(extractEmailAddresses(''), []);
+assert.deepEqual(extractEmailAddresses('not-an-email'), []);
 
 console.log('mailRouteDisplay.test.ts: all assertions passed');

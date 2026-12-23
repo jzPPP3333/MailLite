@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"html"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -16,12 +15,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	stdunicode "unicode"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-message"
 	"github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
+	"github.com/saintfish/chardet"
+	xhtmlcharset "golang.org/x/net/html/charset"
+	"golang.org/x/net/idna"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/korean"
@@ -96,38 +99,30 @@ func NewWordDecoder() *mime.WordDecoder {
 
 // ParsedMessage 封装解析完成的单封邮件字段
 type ParsedMessage struct {
-	MessageID      string
-	Subject        string
-	FromName       string
-	FromAddress    string
-	ToAddress      string
-	CcAddress      string
-	ReplyTo        string
-	InReplyTo      string
-	References     string
-	ReceivedAt     time.Time
-	Snippet        string
-	TextBody       string
-	HTMLBody       string
-	OTPCode        string
-	VerifyURL      string
-	HasAttachments bool
-	Attachments    []store.Attachment
+	MessageID           string
+	Subject             string
+	FromName            string
+	FromAddress         string
+	ToAddress           string
+	CcAddress           string
+	ReplyTo             string
+	InReplyTo           string
+	References          string
+	ReceivedAt          time.Time
+	Snippet             string
+	TextBody            string
+	HTMLBody            string
+	OTPCode             string
+	VerifyURL           string
+	DeliveredTo         string
+	ListUnsubscribe     string
+	ListUnsubscribePost string
+	DKIMStatus          string
+	HasAttachments      bool
+	Attachments         []store.Attachment
 }
 
 var (
-	reStripScript     = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
-	reStripUnsafeTags = regexp.MustCompile(`(?is)(?:<base\b[^>]*>|</?form\b[^>]*>|<iframe\b[^>]*>.*?</iframe>|<iframe\b[^>]*>|<object\b[^>]*>.*?</object>|<object\b[^>]*>|<embed\b[^>]*>)`)
-	reMetaRefresh     = regexp.MustCompile(`(?is)<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
-	reEventAttrs      = regexp.MustCompile(`(?i)[\s/]on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)`)
-	reUnsafeHref      = regexp.MustCompile(`(?i)(\b(?:href|src|action|formaction)\s*=\s*["']?)\s*(?:javascript|vbscript|data:text/html)[^"'>\s]*`)
-	reRemoteLinkCSS   = regexp.MustCompile(`(?is)<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:)?//[^>]*>`)
-	reCSSImport       = regexp.MustCompile(`(?is)@import\s+(?:url\s*\([^)]*\)|["'][^"']*["'])[^;]*;`)
-	reRemoteFontFace  = regexp.MustCompile(`(?is)@font-face\s*\{[^}]*(?:https?:)?//[^}]*\}`)
-	reNestedDocShell  = regexp.MustCompile(`(?is)<!doctype\b[^>]*>|</?(?:html|head|body)\b[^>]*>|<title\b[^>]*>.*?</title>|<meta\b[^>]*>`)
-	reImgTag          = regexp.MustCompile(`(?is)<img\b(?:[^>"']|"[^"]*"|'[^']*')*>`)
-	reRemoteImgSrc    = regexp.MustCompile(`(?i)(\b(?:src|srcset|poster)\s*=\s*["'])\s*(?:https?:)?//[^"']+(["'])`)
-	reRemoteImgBare   = regexp.MustCompile(`(?i)(\b(?:src|poster)\s*=\s*)(?:https?:)?//[^\s>]+`)
 	reRemoteCSSURL    = regexp.MustCompile(`(?is)(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//[^)]*\)`)
 	reAttrBgColor     = regexp.MustCompile(`(?i)(\s+bgcolor\s*=\s*["']?)(#[0-9a-f]{3,8}|rgb\([^)]*\)|rgba\([^)]*\)|[a-z]+)(["']?)`)
 	reFontTagAttr     = regexp.MustCompile(`(?is)<font\b[^>]*>`)
@@ -153,10 +148,10 @@ func ParseMessageHeader(rawHeader []byte, fallbackDate time.Time, extraRecipient
 		buf = append(append([]byte(nil), buf...), '\r', '\n', '\r', '\n')
 	}
 	if mr, err := createTolerantMailReader(buf); err == nil && mr != nil {
-		populateMessageHeaderFields(out, mr.Header)
+		populateMessageHeaderFields(out, mr.Header, extraRecipientHints...)
 		return out
 	}
-	populateLooseHeaderLines(out, rawHeader)
+	populateLooseHeaderLines(out, rawHeader, extraRecipientHints...)
 	return out
 }
 
@@ -214,6 +209,9 @@ func parseRawMessageDepth(raw []byte, attachmentsDir string, accountID int64, ui
 		if parsed.References == "" {
 			parsed.References = fallback.References
 		}
+		if parsed.DeliveredTo == "" {
+			parsed.DeliveredTo = fallback.DeliveredTo
+		}
 		return parsed, nil
 	}
 	if len(bytes.TrimSpace(raw)) > 0 {
@@ -237,7 +235,7 @@ func isTolerableEntityError(err error) bool {
 	return message.IsUnknownCharset(err) || message.IsUnknownEncoding(err)
 }
 
-func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header) {
+func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header, extraRecipientHints ...string) {
 	fallbackDate := out.ReceivedAt
 	if msgID, err := hdr.MessageID(); err == nil {
 		out.MessageID = msgID
@@ -288,6 +286,20 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header) {
 	out.ReplyTo = extractUniqueHeaderEmails(hdr, "Reply-To")
 	out.InReplyTo = NormalizeMessageIDHeader(hdr.Values("In-Reply-To")...)
 	out.References = NormalizeMessageIDHeader(hdr.Values("References")...)
+	out.DeliveredTo = ExtractTrustedDeliveredTo(hdr, extraRecipientHints...)
+	for _, v := range hdr.Values("List-Unsubscribe") {
+		if s := strings.TrimSpace(v); s != "" {
+			out.ListUnsubscribe = s
+			break
+		}
+	}
+	for _, v := range hdr.Values("List-Unsubscribe-Post") {
+		if s := strings.TrimSpace(v); s != "" {
+			out.ListUnsubscribePost = s
+			break
+		}
+	}
+	out.DKIMStatus = ExtractTrustedDKIMStatus(hdr.Values("Authentication-Results"), nil, out.FromAddress, out.ListUnsubscribe)
 }
 
 const maxReferencesTokens = 25
@@ -576,7 +588,8 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 	out := &ParsedMessage{
 		ReceivedAt: fallbackDate,
 	}
-	populateMessageHeaderFields(out, mr.Header)
+	populateMessageHeaderFields(out, mr.Header, extraRecipientHints...)
+	out.DKIMStatus = ExtractTrustedDKIMStatus(mr.Header.Values("Authentication-Results"), raw, out.FromAddress, out.ListUnsubscribe)
 
 	var plainParts []string
 	var htmlParts []string
@@ -761,9 +774,12 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		out.TextBody = htmlToPlainSnippet(out.HTMLBody, 0)
 	}
 	out.Snippet = buildSnippet(out.TextBody, out.HTMLBody)
-	otpHints := make([]string, 0, len(extraRecipientHints)+2)
+	otpHints := make([]string, 0, len(extraRecipientHints)+3)
 	otpHints = append(otpHints, extraRecipientHints...)
 	otpHints = append(otpHints, out.ToAddress)
+	if out.DeliveredTo != "" {
+		otpHints = append(otpHints, out.DeliveredTo)
+	}
 	if envRecip := extractFallbackRecipient(mr.Header); envRecip != "" && envRecip != out.ToAddress {
 		otpHints = append(otpHints, envRecip)
 	}
@@ -1212,202 +1228,6 @@ func ParsePartPath(partID string) ([]int, error) {
 	return out, nil
 }
 
-// BuildSafeHTML 为沙箱 iframe 清洗邮件 HTML、重写 cid 内联图片地址并注入基础可读排版样式（默认浅色并加载外链图片）
-func BuildSafeHTML(detail *store.MessageDetail) string {
-	return BuildSafeHTMLWithOptions(detail, false, true)
-}
-
-// BuildSafeHTMLWithTheme 根据日间/夜间主题生成安全隔离的邮件 HTML 文档（默认允许外链图片，可通过 BuildSafeHTMLWithOptions 按需屏蔽）
-func BuildSafeHTMLWithTheme(detail *store.MessageDetail, darkMode bool) string {
-	return BuildSafeHTMLWithOptions(detail, darkMode, true)
-}
-
-// BuildSafeHTMLWithOptions 根据日夜主题与远程图片放行标志生成隔离渲染文档
-func BuildSafeHTMLWithOptions(detail *store.MessageDetail, darkMode bool, allowRemoteImages bool) string {
-	rawHTML := detail.HTMLBody
-	isPlainOnly := strings.TrimSpace(rawHTML) == ""
-	if isPlainOnly {
-		escaped := html.EscapeString(detail.TextBody)
-		rawHTML = `<pre style="white-space:pre-wrap;word-break:break-word;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif;font-size:14px;line-height:1.65;margin:0;">` + escaped + `</pre>`
-	} else {
-		rawHTML = reStripScript.ReplaceAllString(rawHTML, "")
-		rawHTML = reStripUnsafeTags.ReplaceAllString(rawHTML, "")
-		rawHTML = reMetaRefresh.ReplaceAllString(rawHTML, "")
-		rawHTML = reEventAttrs.ReplaceAllString(rawHTML, " ")
-		rawHTML = reUnsafeHref.ReplaceAllString(rawHTML, "${1}#")
-		// 无论是否放行外链图片，始终移除阻塞渲染的外链样式表、@import 与远程字体 @font-face（彻底根治 macOS WKWebView 3 秒 FOIT 黑屏）
-		rawHTML = reRemoteLinkCSS.ReplaceAllString(rawHTML, "")
-		rawHTML = reCSSImport.ReplaceAllString(rawHTML, "")
-		rawHTML = reRemoteFontFace.ReplaceAllString(rawHTML, "")
-		// 剥离内层多余文档壳标签，避免 html.Parse 合并内层 <body> 样式破坏外层布局
-		rawHTML = reNestedDocShell.ReplaceAllString(rawHTML, "")
-		rawHTML = store.RewriteCIDReferences(detail.ID, rawHTML, detail.Attachments)
-		rawHTML = normalizeHTMLStyleBlocksForLightBase(rawHTML)
-
-		if !allowRemoteImages {
-			rawHTML = reRemoteCSSURL.ReplaceAllString(rawHTML, "none")
-			rawHTML = reRemoteImgSrc.ReplaceAllString(rawHTML, "${1}"+blankPixelDataURI+"${2}")
-			rawHTML = reRemoteImgBare.ReplaceAllString(rawHTML, `${1}"`+blankPixelDataURI+`"`)
-		} else {
-			// 为图片补充异步解码与靠后图片懒加载，避免几十张外链图同步抢占 WKWebView 首帧合成线程
-			rawHTML = enhanceImgAsyncLoading(rawHTML)
-		}
-	}
-
-	if darkMode && isPlainOnly {
-		return `<!DOCTYPE html>
-<html style="color-scheme: dark; background: #1e1e20;">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<meta name="referrer" content="no-referrer">
-<base target="_blank">
-<style>
-  html {
-    margin: 0;
-    padding: 0;
-    height: auto !important;
-    background: #1e1e20;
-    overflow-x: auto;
-    overflow-y: auto;
-  }
-  body {
-    margin: 0;
-    padding: 16px 20px;
-    height: auto !important;
-    min-height: 100%;
-    box-sizing: border-box;
-    background: #1e1e20;
-    color: #f2f2f7;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
-    font-size: 14px;
-    line-height: 1.65;
-    word-wrap: break-word;
-    overflow: visible !important;
-  }
-  a { color: #4da3ff; }
-  pre, code { white-space: pre-wrap; word-break: break-word; }
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 9999px; }
-</style>
-</head>
-<body>` + rawHTML + `</body>
-</html>`
-	}
-
-	if darkMode {
-		// 使用零 GPU filter 的语义颜色亮度自适应，彻底根治 macOS WKWebView 大面积 filter:invert 超出离屏纹理上限导致的数秒黑屏/闪黑，同时保持图片与品牌色真实不反相
-		darkAdapted := adaptHTMLColorsForDarkMode(rawHTML)
-		return `<!DOCTYPE html>
-<html style="color-scheme: dark; background: #1e1e20;">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<meta name="referrer" content="no-referrer">
-<base target="_blank">
-<style>
-  html {
-    margin: 0;
-    padding: 0;
-    height: auto !important;
-    background: #1e1e20 !important;
-    color: #f2f2f7 !important;
-    overflow-x: auto;
-    overflow-y: auto;
-  }
-  body {
-    margin: 0;
-    padding: 0;
-    height: auto !important;
-    min-height: 100%;
-    background: #1e1e20 !important;
-    color: #f2f2f7 !important;
-    overflow: visible !important;
-  }
-  .mh-mail-canvas {
-    min-height: 100vh;
-    box-sizing: border-box;
-    padding: 16px 20px;
-    background: #1e1e20;
-    color: #f2f2f7;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
-    font-size: 14px;
-    line-height: 1.6;
-    word-wrap: break-word;
-  }
-  .mh-mail-canvas img,
-  .mh-mail-canvas video,
-  .mh-mail-canvas picture,
-  .mh-mail-canvas canvas {
-    max-width: 100%;
-    height: auto;
-  }
-  .mh-mail-canvas tr > td:not(:only-child) img,
-  .mh-mail-canvas tr > th:not(:only-child) img {
-    max-width: none;
-  }
-  .mh-mail-canvas img.mh-dark-logo { filter: url(#mh-dark-logo-lift); }
-  .mh-mail-canvas a { color: #4da3ff; }
-  .mh-mail-canvas hr { border-color: rgba(148, 163, 184, 0.25); }
-  .mh-mail-canvas blockquote { border-left: 3px solid rgba(148, 163, 184, 0.35); color: #d1d1d6; }
-  .mh-mail-canvas pre, .mh-mail-canvas code { white-space: pre-wrap; word-break: break-word; }
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.22); border-radius: 9999px; }
-</style>
-</head>
-<body><svg aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs><filter id="mh-dark-logo-lift" color-interpolation-filters="sRGB"><feColorMatrix in="SourceGraphic" type="matrix" values="1 -1 0 0 0 0 1 -1 0 0 -1 0 1 0 0 0 0 0 0 1" result="chromaParts"/><feColorMatrix in="chromaParts" type="matrix" values="5.5 5.5 5.5 0 -0.66 5.5 5.5 5.5 0 -0.66 5.5 5.5 5.5 0 -0.66 0 0 0 0 1" result="chromaGate"/><feColorMatrix in="SourceGraphic" type="matrix" values="-0.42 -0.42 -0.42 0 0.95 -0.42 -0.42 -0.42 0 0.96 -0.42 -0.42 -0.42 0 0.98 0 0 0 0 1" result="baseLift"/><feComposite in="baseLift" in2="chromaGate" operator="arithmetic" k1="0" k2="1" k3="-1" k4="0" result="darkLift"/><feComponentTransfer in="SourceGraphic" result="opaqueSrc"><feFuncA type="discrete" tableValues="1"/></feComponentTransfer><feComposite in="opaqueSrc" in2="darkLift" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="liftedRgb"/><feComposite in="liftedRgb" in2="SourceGraphic" operator="in"/></filter></defs></svg><div class="mh-mail-canvas">` + darkAdapted + `</div></body>
-</html>`
-	}
-
-	wrapper := `<!DOCTYPE html>
-<html style="color-scheme: light; background: #ffffff;">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<meta name="referrer" content="no-referrer">
-<base target="_blank">
-<style>
-  html {
-    margin: 0;
-    padding: 0;
-    height: auto !important;
-    background: #ffffff;
-    overflow-x: auto;
-    overflow-y: auto;
-  }
-  body {
-    margin: 0;
-    padding: 16px 20px;
-    height: auto !important;
-    min-height: 100%;
-    box-sizing: border-box;
-    background: #ffffff;
-    color: #1e293b;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
-    font-size: 14px;
-    line-height: 1.6;
-    word-wrap: break-word;
-    overflow: visible !important;
-  }
-  img { max-width: 100%; height: auto; }
-  tr > td:not(:only-child) img, tr > th:not(:only-child) img { max-width: none; }
-  a { color: #2563eb; }
-  pre, code { white-space: pre-wrap; word-break: break-word; }
-  ::-webkit-scrollbar { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.45); border-radius: 9999px; }
-</style>
-</head>
-<body>` + rawHTML + `</body>
-</html>`
-	return wrapper
-}
-
 func formatPartPath(path []int) string {
 	if len(path) == 0 {
 		return "1"
@@ -1425,13 +1245,21 @@ func decodeFallbackHeader(v string) string {
 	}
 	dec, err := NewWordDecoder().DecodeHeader(v)
 	if err == nil {
-		return strings.TrimSpace(dec)
+		if utf8.ValidString(dec) {
+			return strings.TrimSpace(dec)
+		}
+		// 裸 8-bit 邮件头（无 RFC 2047 编码词）经 DecodeHeader 会原样透传非法 UTF-8 字节，需走统一编码识别链路
+		return strings.TrimSpace(ensureUTF8([]byte(dec)))
 	}
 	return strings.TrimSpace(ensureUTF8([]byte(v)))
 }
 
 func decodeIfRFC2047(v string) string {
 	s := strings.TrimSpace(v)
+	if !utf8.ValidString(s) {
+		// 裸 8-bit 头部（无 RFC 2047 编码词）先经统一编码识别链路转为 UTF-8
+		s = strings.TrimSpace(ensureUTF8([]byte(s)))
+	}
 	if strings.Contains(s, "=?") && strings.Contains(s, "?=") {
 		if dec, err := NewWordDecoder().DecodeHeader(s); err == nil && strings.TrimSpace(dec) != "" {
 			return strings.TrimSpace(dec)
@@ -1458,35 +1286,150 @@ func decodeBytesWithCharsetHint(b []byte, csHint string) string {
 	return ensureUTF8(b)
 }
 
-func looksPlausibleGBK(b []byte) bool {
-	validPairs := 0
-	singleHigh := 0
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if c < 0x80 {
-			continue
-		}
-		if c >= 0x81 && c <= 0xFE && i+1 < len(b) {
-			c2 := b[i+1]
-			if c2 >= 0x40 && c2 <= 0xFE && c2 != 0x7F {
-				validPairs++
-				i++
-				continue
-			}
-		}
-		singleHigh++
+func looksLikeHTMLDocumentBytes(b []byte) bool {
+	n := len(b)
+	if n > 1024 {
+		n = 1024
 	}
-	return validPairs > 0 && singleHigh == 0
+	head := bytes.ToLower(b[:n])
+	return bytes.Contains(head, []byte("<meta")) || bytes.Contains(head, []byte("<html"))
 }
 
+// decodeHTMLDeclaredCharset 对缺失 Content-Type charset 的 HTML 文档优先依据 WHATWG 规则（<meta charset> / 前 1024 字节嗅探）确定编码并转码
+func decodeHTMLDeclaredCharset(b []byte) (string, bool) {
+	if !looksLikeHTMLDocumentBytes(b) {
+		return "", false
+	}
+	enc, name, certain := xhtmlcharset.DetermineEncoding(b, "text/html")
+	if enc == nil {
+		return "", false
+	}
+	normName := strings.ToLower(strings.TrimSpace(name))
+	if !certain && (normName == "" || normName == "windows-1252") {
+		return "", false
+	}
+	out, err := enc.NewDecoder().Bytes(b)
+	if err != nil || len(out) == 0 || !utf8.Valid(out) {
+		return "", false
+	}
+	return string(out), true
+}
+
+// strictDecodeChineseCandidate 仅在候选编码为中文多字节字符集时，以对应解码器严格无损转码：
+// 拒绝任何 U+FFFD ReplacementRune / 非法控制字符，并要求解码文本由高占比 CJK 与可打印 ASCII 构成
+func strictDecodeChineseCandidate(raw []byte, charsetLabel string) (string, bool) {
+	var decoded []byte
+	var err error
+	switch strings.ToLower(strings.TrimSpace(charsetLabel)) {
+	case "gb-18030", "gb18030", "gbk", "gb2312", "cp936", "gb_18030":
+		decoded, err = simplifiedchinese.GB18030.NewDecoder().Bytes(raw)
+	case "big5", "big5-hkscs", "cp950":
+		decoded, err = traditionalchinese.Big5.NewDecoder().Bytes(raw)
+	default:
+		return "", false
+	}
+	if err != nil || len(decoded) == 0 || !utf8.Valid(decoded) {
+		return "", false
+	}
+	s := string(decoded)
+	cjkCount, asciiCount, otherCount := 0, 0, 0
+	for _, r := range s {
+		if r == utf8.RuneError {
+			return "", false
+		}
+		switch {
+		case r < 0x80:
+			if r == '\t' || r == '\n' || r == '\r' || (r >= 0x20 && r != 0x7f) {
+				asciiCount++
+			} else {
+				return "", false
+			}
+		case stdunicode.Is(stdunicode.Han, r):
+			cjkCount++
+		default:
+			otherCount++
+		}
+	}
+	total := cjkCount + asciiCount + otherCount
+	if cjkCount == 0 || total == 0 {
+		return "", false
+	}
+	if float64(cjkCount+asciiCount)/float64(total) < 0.85 {
+		return "", false
+	}
+	return s, true
+}
+
+// detectAndDecodeChineseBytes 使用 saintfish/chardet 识别无 charset 声明的裸 8-bit 简繁中文（GB18030 / Big5）；
+// 极短裸头下 chardet 可能将中文误判为单字节拉丁编码，故结合 DetectAll 置信度与解码文本常用字合理性在中文候选间择优
+func detectAndDecodeChineseBytes(b []byte) (string, bool) {
+	det := chardet.NewTextDetector()
+	if best, err := det.DetectBest(b); err == nil && best != nil && best.Confidence >= 30 {
+		if decoded, ok := strictDecodeChineseCandidate(b, best.Charset); ok {
+			return decoded, true
+		}
+	}
+	all, err := det.DetectAll(b)
+	if err != nil || len(all) == 0 {
+		return "", false
+	}
+	topConfidence := all[0].Confidence
+	bestDecoded := ""
+	bestConfidence := -1
+	bestScore := -1
+	for _, cand := range all {
+		if cand.Confidence < topConfidence-10 {
+			continue
+		}
+		decoded, ok := strictDecodeChineseCandidate(b, cand.Charset)
+		if !ok {
+			continue
+		}
+		score := chinesePlausibilityScore(decoded)
+		if bestConfidence < 0 || cand.Confidence > bestConfidence || (cand.Confidence == bestConfidence && score > bestScore) {
+			bestDecoded = decoded
+			bestConfidence = cand.Confidence
+			bestScore = score
+		}
+	}
+	if bestConfidence < 0 {
+		return "", false
+	}
+	return bestDecoded, true
+}
+
+func chinesePlausibilityScore(s string) int {
+	score := 0
+	for _, r := range s {
+		if _, ok := cjkFrequentRunes[r]; ok {
+			score++
+		}
+	}
+	return score
+}
+
+// cjkFrequentRunes 为解码后文本的常用字合理性评分表（仅用于同置信度中文候选间择优，不参与原始字节嗅探）
+var cjkFrequentRunes = func() map[rune]struct{} {
+	const corpus = `的一是不了在人有我他这个们中来上大为和国地到以说时要就出会可也你对生能而子那得于着下自之年过发后作里用道行所然家种事成方多经么去法学如都同现当没动面起看定天分还进好小部其些主样理心她本前开但因只从想实日军者意无力它与长把机十民第公此已工使情明性知全三又关点正业外将两高间由问很最重并物手应战向头文体政美相见被利什二等产或新己制身果加西斯月话合回特代内信表化老给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口认条平系气题活尔更别打女变四神总何电数安少报才结反受目太量再感建务做接必场件计管期市直德资命山金指克许统区保至队形社便空决治展马科司五基眼书非则听白却界达光放强即像难且权思王象完设式色路记南品住告类求据程北边死张该交规万取拉格望觉术领共确传师观清今切院让识候带导争运笑飞风步改收根干造言联持组每济车亲极林服快办议往元英士证近失转夫令准布始怎呢存未远叫台单影具罗字爱击流备兵连调深商算质团集百需价花党华城石级整府离况亚请技际约示复病息究线似官火断精满支视消越器容照须九增研写称企八功吗包片史委乎查轻易早曾除农找装广显吧阿李标谈吃图念六引历首医局突专费号尽另周较注语仅考落青随选列武红响虽推势参希古众构房半节土投某案黑维革划敌致陈律足态护七兴派孩验责营星够章音跟志底站严巴例防族供效续施留讲型料终答紧黄绝奇察母京段依批群项故按河米围江织害斗双境客纪采举杀攻父苏密低朝友诉止细愿千值仍男钱破网热助倒育属坐帝限船脸职速刻乐否刚威毛状率甚独球般普怕弹校苦创假久错承印晚兰试股拿脑预谁益阳若哪微尼继送急血惊伤素药适波夜省初喜卫源食险待述陆习置居劳财环排福纳欢雷警获模充负云停木游龙树疑层冷洲冲射略范竟句室异激汉村哈策演简卡罪判担州静退既衣您宗积余痛检差富灵协角占配征修皮挥胜降阶审沉坚善妈刘读啊超免压银买皇养伊怀执副乱抗犯追帮宣佛岁航优怪香著田铁控税左右份穿艺背阵草脚概恶块顿敢守酒岛托央户烈洋哥索胡款靠评版宝座释景顾弟登货互付伯慢欧换闻危忙核暗姐介坏讨丽良序升监临亮露永呼味野架域沙掉括舰鱼杂误湾吉减编楚肯测败屋跑梦散温困剑渐封救贵枪缺楼县尚毫移娘朋画班智亦耳恩短掌恐遗固席松秘谢鲁遇康虑幸均销钟诗藏赶剧票损忽巨炮旧端探湖录叶春乡附吸予礼港雨呀板庭妇归睛饭额含顺输摇招婚脱补谓督毒油疗旅泽材灭逐莫笔亡鲜词圣择寻厂睡博勒烟授诺伦岸奥唐卖俄炸载洛健堂旁宫喝借君禁阴园谋宋避抓荣姑孙逃牙束跳顶玉镇雪午练迫爷篇肉嘴馆遍凡础洞卷坦牛宁纸诸训私庄祖丝翻暴森塔默握戏隐熟骨访弱蒙歌店鬼软典欲萨伙遭盘爸扩盖弄雄稳忘亿刺拥徒姆杨齐赛趣曲刀床迎冰虚玩析窗醒妻透购替塞努休虎扬途侵刑绿兄迅套贸毕唯谷轮库尤竞街促延震弃甲伟麻川申缓潜闪售灯针哲络抵朱埃抱鼓植纯夏忍页杰筑折郑贝尊吴秀混臣雅振染盛怒舞圆搞狂措姓残秋培迷诚宽宇猛摆梅毁伸摩盟末乃悲拍丁赵這們來為國說時會對後經麼學現當沒動還進樣開從實與證碼電帳單通記錄歡迎查處驗郵繁體測試電子訂貨運簽優惠積兌會員提醒戶密碼重置支付微信錢包扣款成功失敗安全風險異常分鐘輸入本次用途身份勿泄露他人歡迎查看最新及時處理開關閉發送接收`
+	m := make(map[rune]struct{}, len(corpus))
+	for _, r := range corpus {
+		m[r] = struct{}{}
+	}
+	return m
+}()
+
 func ensureUTF8(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
 	if utf8.Valid(b) {
 		return string(b)
 	}
-	if looksPlausibleGBK(b) {
-		if decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(b); err == nil && utf8.Valid(decoded) {
-			return string(decoded)
-		}
+	if decoded, ok := decodeHTMLDeclaredCharset(b); ok {
+		return decoded
+	}
+	if decoded, ok := detectAndDecodeChineseBytes(b); ok {
+		return decoded
 	}
 	// 对西欧单字节高字节邮件（如含 © / € / é 等未标 charset 的通知），回退 Windows-1252 无损解码避免转成生僻汉字或丢字符
 	if decoded, err := charmap.Windows1252.NewDecoder().Bytes(b); err == nil && utf8.Valid(decoded) {
@@ -1548,36 +1491,336 @@ func saveAttachmentFile(dir string, accountID int64, uid uint32, idx int, filena
 
 var reFallbackHeaderEmail = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 
-// extractFallbackRecipient 在标准 To 头缺失或含非标字符解析失败时，按优先级回退提取实际收件子地址（兼容 Catch-All / 密送转发头）
-func extractFallbackRecipient(h gomail.Header) string {
-	for _, key := range []string{"To", "X-Original-To", "Envelope-To", "X-Forwarded-To", "Delivered-To"} {
-		if list, err := h.AddressList(key); err == nil && len(list) > 0 {
-			addrs := make([]string, 0, len(list))
-			for _, addr := range list {
-				if a := strings.TrimSpace(addr.Address); a != "" {
-					addrs = append(addrs, a)
-				}
+// deliveredToHeaderPriority 信封收件头信任优先级：栈顶最终投递 MTA 写入的 Delivered-To 高于转发链头部
+var deliveredToHeaderPriority = []string{"Delivered-To", "Envelope-To", "X-Forwarded-To", "X-Original-To"}
+
+// publicMailboxDomains 公共大邮局域名集合：此类域名不支持跨账号域名归属，仅允许 user+tag 加号子地址匹配同一 local-part 前缀
+var publicMailboxDomains = map[string]struct{}{
+	"gmail.com":      {},
+	"googlemail.com": {},
+	"outlook.com":    {},
+	"hotmail.com":    {},
+	"live.com":       {},
+	"msn.com":        {},
+	"qq.com":         {},
+	"foxmail.com":    {},
+	"163.com":        {},
+	"126.com":        {},
+	"yeah.net":       {},
+	"icloud.com":     {},
+	"me.com":         {},
+	"mac.com":        {},
+	"yahoo.com":      {},
+	"yahoo.co.uk":    {},
+	"yahoo.co.jp":    {},
+	"yahoo.com.tw":   {},
+	"yahoo.com.hk":   {},
+	"yandex.com":     {},
+	"yandex.ru":      {},
+	"mail.ru":        {},
+	"sina.com":       {},
+	"sina.cn":        {},
+	"sohu.com":       {},
+	"189.cn":         {},
+	"139.com":        {},
+	"vip.qq.com":     {},
+	"vip.163.com":    {},
+	"vip.126.com":    {},
+	"188.com":        {},
+	"proton.me":      {},
+	"protonmail.com": {},
+	"protonmail.ch":  {},
+	"pm.me":          {},
+	"fastmail.com":   {},
+	"fastmail.fm":    {},
+	"zohomail.com":   {},
+	"zohomail.cn":    {},
+	"zohomail.eu":    {},
+	"zoho.com":       {},
+	"zoho.com.cn":    {},
+	"zoho.eu":        {},
+	"aol.com":        {},
+	"aim.com":        {},
+	"ymail.com":      {},
+	"rocketmail.com": {},
+	"ymail.ne.jp":    {},
+	"aliyun.com":     {},
+	"web.de":         {},
+	"gmx.com":        {},
+	"gmx.de":         {},
+	"gmx.net":        {},
+}
+
+func isPublicMailboxDomain(domain string) bool {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	if d == "" {
+		return false
+	}
+	if _, ok := publicMailboxDomains[d]; ok {
+		return true
+	}
+	if IsPersonalMicrosoftDomain(d) || mailComDomains[d] {
+		return true
+	}
+	return false
+}
+
+type structuredEmailAddr struct {
+	local  string
+	domain string
+	full   string
+	lower  string
+}
+
+func normalizeEmailDomain(domain string) (string, bool) {
+	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	if d == "" {
+		return "", false
+	}
+	for _, r := range d {
+		if r > 0x7f {
+			ascii, err := idna.Lookup.ToASCII(d)
+			if err != nil || ascii == "" {
+				return "", false
 			}
-			if len(addrs) > 0 {
-				return strings.Join(addrs, ", ")
-			}
+			d = strings.ToLower(ascii)
+			break
 		}
-		if raw := strings.TrimSpace(h.Get(key)); raw != "" {
-			decoded := decodeFallbackHeader(raw)
-			matches := reFallbackHeaderEmail.FindAllString(decoded, -1)
-			if len(matches) > 0 {
-				seen := make(map[string]struct{}, len(matches))
-				uniq := make([]string, 0, len(matches))
-				for _, m := range matches {
-					lower := strings.ToLower(m)
-					if _, exists := seen[lower]; !exists {
-						seen[lower] = struct{}{}
-						uniq = append(uniq, m)
+	}
+	if d == "" || strings.ContainsAny(d, " \t\r\n<>()@,;:\"/\\") {
+		return "", false
+	}
+	return d, true
+}
+
+func normalizeStructuredEmailAddress(raw string) (structuredEmailAddr, bool) {
+	s := strings.TrimSpace(raw)
+	at := strings.LastIndexByte(s, '@')
+	if at <= 0 || at >= len(s)-1 {
+		return structuredEmailAddr{}, false
+	}
+	local := strings.TrimSpace(s[:at])
+	domain, ok := normalizeEmailDomain(s[at+1:])
+	if !ok || local == "" || strings.ContainsAny(local, " \t\r\n<>()@,;:\"/\\") {
+		return structuredEmailAddr{}, false
+	}
+	full := local + "@" + domain
+	return structuredEmailAddr{local: local, domain: domain, full: full, lower: strings.ToLower(full)}, true
+}
+
+// parseStructuredAddressesStrict 强制仅用标准库 net/mail 结构化解析收件头，绝不回退正则提取裸文本
+func parseStructuredAddressesStrict(value string) []structuredEmailAddr {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return nil
+	}
+	var parsed []*netmail.Address
+	if list, err := netmail.ParseAddressList(trimmed); err == nil && len(list) > 0 {
+		parsed = list
+	} else if addr, err := netmail.ParseAddress(trimmed); err == nil && addr != nil {
+		parsed = []*netmail.Address{addr}
+	} else {
+		return nil
+	}
+	out := make([]structuredEmailAddr, 0, len(parsed))
+	for _, a := range parsed {
+		if a == nil {
+			continue
+		}
+		if se, ok := normalizeStructuredEmailAddress(a.Address); ok {
+			out = append(out, se)
+		}
+	}
+	return out
+}
+
+// firstTopHeaderFieldValue 通过 FieldsByKey 仅返回同名头在最顶部（第 1 次迭代命中）的栈顶字段值，
+// 忽略攻击者在邮件底部预塞的伪造信封头
+func firstTopHeaderFieldValue(hdr gomail.Header, key string) string {
+	fields := hdr.FieldsByKey(key)
+	if !fields.Next() {
+		return ""
+	}
+	return strings.TrimSpace(fields.Value())
+}
+
+type deliveredToTrust struct {
+	emails          []string
+	primaryDomains  []string
+	catchallDomains []string
+}
+
+func appendUniqueString(list []string, v string) []string {
+	for _, exist := range list {
+		if exist == v {
+			return list
+		}
+	}
+	return append(list, v)
+}
+
+func (t deliveredToTrust) empty() bool {
+	return len(t.emails) == 0 && len(t.primaryDomains) == 0 && len(t.catchallDomains) == 0
+}
+
+func addTrustedEmailAddress(t *deliveredToTrust, se structuredEmailAddr) {
+	t.emails = appendUniqueString(t.emails, se.lower)
+	if !isPublicMailboxDomain(se.domain) {
+		t.primaryDomains = appendUniqueString(t.primaryDomains, se.domain)
+	}
+}
+
+func parseDeliveredToTrustHints(hints []string) deliveredToTrust {
+	var trust deliveredToTrust
+	for _, raw := range hints {
+		hint := strings.TrimSpace(raw)
+		if hint == "" {
+			continue
+		}
+		if strings.HasPrefix(hint, "@") {
+			if d, ok := normalizeEmailDomain(hint[1:]); ok {
+				trust.catchallDomains = appendUniqueString(trust.catchallDomains, d)
+			}
+			continue
+		}
+		if strings.Contains(hint, "@") {
+			if list, err := netmail.ParseAddressList(hint); err == nil && len(list) > 0 {
+				for _, a := range list {
+					if a == nil {
+						continue
+					}
+					if se, ok := normalizeStructuredEmailAddress(a.Address); ok {
+						addTrustedEmailAddress(&trust, se)
 					}
 				}
-				return strings.Join(uniq, ", ")
+				continue
+			}
+			if se, ok := normalizeStructuredEmailAddress(hint); ok {
+				addTrustedEmailAddress(&trust, se)
+			}
+			continue
+		}
+		// 裸域名：视为显式配置的 catchall_domain
+		if d, ok := normalizeEmailDomain(hint); ok {
+			trust.catchallDomains = appendUniqueString(trust.catchallDomains, d)
+		}
+	}
+	return trust
+}
+
+func splitLocalPart(local string) (base string, hasPlusTag bool) {
+	if idx := strings.IndexByte(local, '+'); idx >= 0 {
+		return local[:idx], true
+	}
+	return local, false
+}
+
+func (t deliveredToTrust) allows(addr structuredEmailAddr) bool {
+	if t.empty() {
+		return true
+	}
+	for _, e := range t.emails {
+		if addr.lower == e {
+			return true
+		}
+	}
+	// 自定义域名/企业邮/Catch-All 账号：同主域名任意收件 local-part 均归属本账号
+	for _, d := range t.primaryDomains {
+		if addr.domain == d {
+			return true
+		}
+	}
+	// 显式配置的 catchall_domain 及其子域
+	for _, d := range t.catchallDomains {
+		if addr.domain == d || strings.HasSuffix(addr.domain, "."+d) {
+			return true
+		}
+	}
+	// 公共大邮局：仅允许 user+tag@domain 加号子地址匹配同一 local-part 前缀，拒绝跨他人同邮局账号
+	if isPublicMailboxDomain(addr.domain) {
+		candBase, hasTag := splitLocalPart(strings.ToLower(addr.local))
+		if !hasTag || candBase == "" {
+			return false
+		}
+		for _, e := range t.emails {
+			at := strings.LastIndexByte(e, '@')
+			if at <= 0 {
+				continue
+			}
+			if e[at+1:] != addr.domain {
+				continue
+			}
+			trustedBase, _ := splitLocalPart(e[:at])
+			if trustedBase != "" && candBase == trustedBase {
+				return true
 			}
 		}
+	}
+	return false
+}
+
+// ExtractTrustedDeliveredTo 按 RFC 5322 栈顶优先规则提取可信的投递收件地址：
+// Delivered-To > Envelope-To > X-Forwarded-To > X-Original-To，仅取每个头最顶部的第 1 个字段，
+// 强制使用 net/mail 结构化解析地址（绝不回退正则），并在传入 trustedHints 时做归属防伪造校验
+func ExtractTrustedDeliveredTo(hdr gomail.Header, trustedHints ...string) string {
+	trust := parseDeliveredToTrustHints(trustedHints)
+	for _, key := range deliveredToHeaderPriority {
+		value := firstTopHeaderFieldValue(hdr, key)
+		if value == "" {
+			continue
+		}
+		for _, addr := range parseStructuredAddressesStrict(value) {
+			if trust.allows(addr) {
+				return addr.full
+			}
+		}
+	}
+	return ""
+}
+
+// extractFallbackRecipient 在标准 To 头缺失或含非标字符解析失败时，按优先级回退提取实际收件子地址（兼容 Catch-All / 密送转发头）
+func extractFallbackRecipient(h gomail.Header) string {
+	for _, key := range []string{"To", "Delivered-To", "Envelope-To", "X-Forwarded-To", "X-Original-To"} {
+		if strings.EqualFold(key, "To") {
+			if list, err := h.AddressList(key); err == nil && len(list) > 0 {
+				addrs := make([]string, 0, len(list))
+				for _, addr := range list {
+					if a := strings.TrimSpace(addr.Address); a != "" {
+						addrs = append(addrs, a)
+					}
+				}
+				if len(addrs) > 0 {
+					return strings.Join(addrs, ", ")
+				}
+			}
+			if raw := strings.TrimSpace(h.Get(key)); raw != "" {
+				decoded := decodeFallbackHeader(raw)
+				matches := reFallbackHeaderEmail.FindAllString(decoded, -1)
+				if len(matches) > 0 {
+					seen := make(map[string]struct{}, len(matches))
+					uniq := make([]string, 0, len(matches))
+					for _, m := range matches {
+						lower := strings.ToLower(m)
+						if _, exists := seen[lower]; !exists {
+							seen[lower] = struct{}{}
+							uniq = append(uniq, m)
+						}
+					}
+					return strings.Join(uniq, ", ")
+				}
+			}
+			continue
+		}
+		// 信封收件头仅走 net/mail 结构化解析，且仅取栈顶第 1 条字段，不走正则回退
+		addrs := parseStructuredAddressesStrict(firstTopHeaderFieldValue(h, key))
+		if len(addrs) == 0 {
+			continue
+		}
+		uniq := make([]string, 0, len(addrs))
+		for _, a := range addrs {
+			uniq = appendUniqueString(uniq, a.full)
+		}
+		return strings.Join(uniq, ", ")
 	}
 	return ""
 }
@@ -1613,9 +1856,11 @@ func normalizeRawTransferEncoding(raw []byte) []byte {
 	})
 }
 
-func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte) (transferEnc string, charsetHint string) {
+func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte, extraRecipientHints ...string) (transferEnc string, charsetHint string) {
 	lines := strings.Split(strings.ReplaceAll(string(rawHeader), "\r\n", "\n"), "\n")
 	var unfolded []string
+	var rawTo, rawDeliveredTo, rawEnvelopeTo, rawXForwardedTo, rawXOriginalTo string
+	var authResultsHeaders []string
 	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			break
@@ -1648,12 +1893,25 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte) (transferEnc
 					out.FromAddress = dec
 				}
 			}
-		case "to", "x-original-to", "envelope-to", "delivered-to":
-			if out.ToAddress == "" {
-				dec := decodeFallbackHeader(v)
-				if matches := reFallbackHeaderEmail.FindAllString(dec, -1); len(matches) > 0 {
-					out.ToAddress = strings.Join(matches, ", ")
-				}
+		case "to":
+			if rawTo == "" {
+				rawTo = v
+			}
+		case "delivered-to":
+			if rawDeliveredTo == "" {
+				rawDeliveredTo = v
+			}
+		case "envelope-to":
+			if rawEnvelopeTo == "" {
+				rawEnvelopeTo = v
+			}
+		case "x-forwarded-to":
+			if rawXForwardedTo == "" {
+				rawXForwardedTo = v
+			}
+		case "x-original-to":
+			if rawXOriginalTo == "" {
+				rawXOriginalTo = v
 			}
 		case "cc":
 			if out.CcAddress == "" {
@@ -1695,9 +1953,67 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte) (transferEnc
 					charsetHint = m[1]
 				}
 			}
+		case "list-unsubscribe":
+			if out.ListUnsubscribe == "" {
+				out.ListUnsubscribe = v
+			}
+		case "list-unsubscribe-post":
+			if out.ListUnsubscribePost == "" {
+				out.ListUnsubscribePost = v
+			}
+		case "authentication-results":
+			authResultsHeaders = append(authResultsHeaders, v)
 		}
 	}
+	out.DKIMStatus = ExtractTrustedDKIMStatus(authResultsHeaders, nil, out.FromAddress, out.ListUnsubscribe)
+	if out.DeliveredTo == "" {
+		out.DeliveredTo = extractTrustedDeliveredToFromRawValues(extraRecipientHints, rawDeliveredTo, rawEnvelopeTo, rawXForwardedTo, rawXOriginalTo)
+	}
+	if out.ToAddress == "" && rawTo != "" {
+		dec := decodeFallbackHeader(rawTo)
+		if matches := dedupeEmailsPreserveCase(reFallbackHeaderEmail.FindAllString(dec, -1)); len(matches) > 0 {
+			out.ToAddress = strings.Join(matches, ", ")
+		}
+	}
+	if out.ToAddress == "" {
+		out.ToAddress = extractStructuredRecipientFromRawValues(rawDeliveredTo, rawEnvelopeTo, rawXForwardedTo, rawXOriginalTo)
+	}
 	return transferEnc, charsetHint
+}
+
+func extractStructuredRecipientFromRawValues(values ...string) string {
+	for _, raw := range values {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		addrs := parseStructuredAddressesStrict(decodeIfRFC2047(s))
+		if len(addrs) == 0 {
+			continue
+		}
+		uniq := make([]string, 0, len(addrs))
+		for _, a := range addrs {
+			uniq = appendUniqueString(uniq, a.full)
+		}
+		return strings.Join(uniq, ", ")
+	}
+	return ""
+}
+
+func extractTrustedDeliveredToFromRawValues(hints []string, values ...string) string {
+	trust := parseDeliveredToTrustHints(hints)
+	for _, raw := range values {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		for _, addr := range parseStructuredAddressesStrict(decodeIfRFC2047(s)) {
+			if trust.allows(addr) {
+				return addr.full
+			}
+		}
+	}
+	return ""
 }
 
 func parseFallbackRawMessage(raw []byte, fallbackDate time.Time, extraRecipientHints ...string) *ParsedMessage {
@@ -1713,7 +2029,10 @@ func parseFallbackRawMessage(raw []byte, fallbackDate time.Time, extraRecipientH
 		headerPart = raw[:idx]
 		bodyPart = raw[idx+2:]
 	}
-	transferEnc, charsetHint := populateLooseHeaderLines(out, headerPart)
+	transferEnc, charsetHint := populateLooseHeaderLines(out, headerPart, extraRecipientHints...)
+	if out.DKIMStatus == "" && len(bodyPart) > 0 {
+		out.DKIMStatus = ExtractTrustedDKIMStatus(nil, raw, out.FromAddress, out.ListUnsubscribe)
+	}
 
 	decodedBody := bodyPart
 	if len(bodyPart) > 0 && transferEnc != "" {
@@ -1731,35 +2050,15 @@ func parseFallbackRawMessage(raw []byte, fallbackDate time.Time, extraRecipientH
 		out.TextBody = bodyStr
 	}
 	out.Snippet = buildSnippet(out.TextBody, out.HTMLBody)
-	otpHints := make([]string, 0, len(extraRecipientHints)+1)
+	otpHints := make([]string, 0, len(extraRecipientHints)+2)
 	otpHints = append(otpHints, extraRecipientHints...)
 	otpHints = append(otpHints, out.ToAddress)
+	if out.DeliveredTo != "" {
+		otpHints = append(otpHints, out.DeliveredTo)
+	}
 	out.OTPCode = otp.ExtractWithHints(out.Subject, out.TextBody, out.HTMLBody, otpHints...)
 	out.VerifyURL = otp.ExtractVerifyURL(out.Subject, out.TextBody, out.HTMLBody)
 	return out
-}
-
-// enhanceImgAsyncLoading 为邮件正文图片补齐 decoding="async" 与靠后图片 loading="lazy"，防止数十张海外外链图阻塞 WKWebView 首帧绘制
-func enhanceImgAsyncLoading(rawHTML string) string {
-	idx := 0
-	return reImgTag.ReplaceAllStringFunc(rawHTML, func(tag string) string {
-		idx++
-		lower := strings.ToLower(tag)
-		var extra strings.Builder
-		if !strings.Contains(lower, "decoding=") {
-			extra.WriteString(` decoding="async"`)
-		}
-		if idx > 4 && !strings.Contains(lower, "loading=") {
-			extra.WriteString(` loading="lazy"`)
-		}
-		if extra.Len() == 0 {
-			return tag
-		}
-		if strings.HasSuffix(tag, "/>") {
-			return tag[:len(tag)-2] + extra.String() + "/>"
-		}
-		return tag[:len(tag)-1] + extra.String() + ">"
-	})
 }
 
 // adaptHTMLColorsForDarkMode 在不引入 GPU filter:invert 的前提下，仅对 <style>、内联 style 与 bgcolor 做语义亮度重映射，

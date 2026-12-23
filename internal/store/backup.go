@@ -27,21 +27,41 @@ type BackupOAuthPayload struct {
 
 // BackupAccountEntry 保存加密备份包内的单个邮箱完整配置与凭证
 type BackupAccountEntry struct {
-	Email             string              `json:"email"`
-	DisplayName       string              `json:"display_name,omitempty"`
-	Provider          string              `json:"provider"`
-	IMAPHost          string              `json:"imap_host"`
-	IMAPPort          int                 `json:"imap_port"`
-	SMTPHost          string              `json:"smtp_host,omitempty"`
-	SMTPPort          int                 `json:"smtp_port,omitempty"`
-	AuthType          string              `json:"auth_type"`
-	Password          string              `json:"password,omitempty"`
-	OAuth             *BackupOAuthPayload `json:"oauth,omitempty"`
-	ProxyMode         string              `json:"proxy_mode"`
-	CustomProxy       string              `json:"custom_proxy,omitempty"`
-	InitialFetchLimit int                 `json:"initial_fetch_limit"`
-	SortOrder         int                 `json:"sort_order"`
-	Enabled           bool                `json:"enabled"`
+	Email               string                `json:"email"`
+	DisplayName         string                `json:"display_name,omitempty"`
+	Provider            string                `json:"provider"`
+	IMAPHost            string                `json:"imap_host"`
+	IMAPPort            int                   `json:"imap_port"`
+	SMTPHost            string                `json:"smtp_host,omitempty"`
+	SMTPPort            int                   `json:"smtp_port,omitempty"`
+	SMTPUsername        string                `json:"smtp_username,omitempty"`
+	Identities          []BackupIdentityEntry `json:"identities,omitempty"`
+	AuthType            string                `json:"auth_type"`
+	Password            string                `json:"password,omitempty"`
+	OAuth               *BackupOAuthPayload   `json:"oauth,omitempty"`
+	ProxyMode           string                `json:"proxy_mode"`
+	CustomProxy         string                `json:"custom_proxy,omitempty"`
+	InitialFetchLimit   int                   `json:"initial_fetch_limit"`
+	SortOrder           int                   `json:"sort_order"`
+	Enabled             bool                  `json:"enabled"`
+	PreferredTransport  string                `json:"preferred_transport,omitempty"`
+	SyncDaysLimit       int                   `json:"sync_days_limit,omitempty"`
+	ExcludeFromUnified  bool                  `json:"exclude_from_unified,omitempty"`
+	PauseBackgroundPoll bool                  `json:"pause_background_poll,omitempty"`
+	GroupName           string                `json:"group_name,omitempty"`
+	AccentColor         string                `json:"accent_color,omitempty"`
+	CatchallDomain      string                `json:"catchall_domain,omitempty"`
+	DefaultSignature    string                `json:"default_signature,omitempty"`
+}
+
+// BackupIdentityEntry 保存加密备份包内的账号发件别名身份
+type BackupIdentityEntry struct {
+	Email       string `json:"email"`
+	DisplayName string `json:"display_name,omitempty"`
+	ReplyTo     string `json:"reply_to,omitempty"`
+	Signature   string `json:"signature,omitempty"`
+	IsDefault   bool   `json:"is_default,omitempty"`
+	SortOrder   int    `json:"sort_order,omitempty"`
 }
 
 // BackupTGFolderEntry 保存加密备份包内的 /tg 自定义会话分组（以邮箱地址跨实例映射）
@@ -55,12 +75,24 @@ type BackupTGFolderEntry struct {
 	Patterns      []string `json:"patterns,omitempty"`
 }
 
-// BackupPayload 为加密前/解密后的完整备份载荷
+// BackupPayload 为加密前/解密后的完整备份载荷。
+//
+// Zero-Trust 防覆盖守卫：备份包仅允许承载邮箱账号与 /tg 分组。
+// 即使外部导入的 .mlbak 解密 JSON 恶意夹带 settings / custom_update_sources / auto_update /
+// access_pin / totp_secret 等敏感系统配置字段，这些字段也只会被显式解码到下方 Ignored* 隔离槽并丢弃，
+// 导入流程绝不调用 SaveSettings，任何后续改动都不得将备份文件用于篡改更新镜像源、门锁口令或 2FA 密钥。
 type BackupPayload struct {
 	AppVersion string                `json:"app_version,omitempty"`
 	ExportedAt string                `json:"exported_at"`
 	Accounts   []BackupAccountEntry  `json:"accounts"`
 	TGFolders  []BackupTGFolderEntry `json:"tg_folders,omitempty"`
+
+	// 以下为显式隔离槽：只用于承接并丢弃恶意/历史备份包中的敏感系统字段，严禁写入 settings 表。
+	IgnoredSettings            json.RawMessage `json:"settings,omitempty"`
+	IgnoredCustomUpdateSources json.RawMessage `json:"custom_update_sources,omitempty"`
+	IgnoredAutoUpdate          json.RawMessage `json:"auto_update,omitempty"`
+	IgnoredAccessPIN           json.RawMessage `json:"access_pin,omitempty"`
+	IgnoredTOTPSecret          json.RawMessage `json:"totp_secret,omitempty"`
 }
 
 // BackupExportSummary 描述一次加密备份导出的统计摘要
@@ -214,22 +246,43 @@ func (s *Store) exportEncryptedBackupWithIter(passphrase, appVersion string, fil
 			}
 		}
 
+		identityEntries := make([]BackupIdentityEntry, 0, len(acc.Identities))
+		for _, it := range acc.Identities {
+			identityEntries = append(identityEntries, BackupIdentityEntry{
+				Email:       it.Email,
+				DisplayName: it.DisplayName,
+				ReplyTo:     it.ReplyTo,
+				Signature:   it.Signature,
+				IsDefault:   it.IsDefault,
+				SortOrder:   it.SortOrder,
+			})
+		}
 		entries = append(entries, BackupAccountEntry{
-			Email:             emailNorm,
-			DisplayName:       strings.TrimSpace(acc.DisplayName),
-			Provider:          strings.ToLower(strings.TrimSpace(acc.Provider)),
-			IMAPHost:          strings.TrimSpace(acc.IMAPHost),
-			IMAPPort:          acc.IMAPPort,
-			SMTPHost:          strings.TrimSpace(acc.SMTPHost),
-			SMTPPort:          acc.SMTPPort,
-			AuthType:          authType,
-			Password:          plainPwd,
-			OAuth:             oauthPayload,
-			ProxyMode:         strings.ToLower(strings.TrimSpace(acc.ProxyMode)),
-			CustomProxy:       strings.TrimSpace(acc.CustomProxy),
-			InitialFetchLimit: acc.InitialFetchLimit,
-			SortOrder:         i + 1,
-			Enabled:           acc.Enabled,
+			Email:               emailNorm,
+			DisplayName:         strings.TrimSpace(acc.DisplayName),
+			Provider:            strings.ToLower(strings.TrimSpace(acc.Provider)),
+			IMAPHost:            strings.TrimSpace(acc.IMAPHost),
+			IMAPPort:            acc.IMAPPort,
+			SMTPHost:            strings.TrimSpace(acc.SMTPHost),
+			SMTPPort:            acc.SMTPPort,
+			SMTPUsername:        strings.TrimSpace(acc.SMTPUsername),
+			Identities:          identityEntries,
+			AuthType:            authType,
+			Password:            plainPwd,
+			OAuth:               oauthPayload,
+			ProxyMode:           strings.ToLower(strings.TrimSpace(acc.ProxyMode)),
+			CustomProxy:         strings.TrimSpace(acc.CustomProxy),
+			InitialFetchLimit:   acc.InitialFetchLimit,
+			SortOrder:           i + 1,
+			Enabled:             acc.Enabled,
+			PreferredTransport:  acc.PreferredTransport,
+			SyncDaysLimit:       acc.SyncDaysLimit,
+			ExcludeFromUnified:  acc.ExcludeFromUnified,
+			PauseBackgroundPoll: acc.PauseBackgroundPoll,
+			GroupName:           acc.GroupName,
+			AccentColor:         acc.AccentColor,
+			CatchallDomain:      acc.CatchallDomain,
+			DefaultSignature:    acc.DefaultSignature,
 		})
 	}
 
@@ -312,6 +365,12 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 	if err := json.Unmarshal(plainBytes, &payload); err != nil {
 		return nil, crypto.ErrInvalidBackupFormat
 	}
+	// 零信任契约：显式丢弃备份包中可能夹带的敏感系统配置，导入只处理 accounts 与 tg_folders。
+	payload.IgnoredSettings = nil
+	payload.IgnoredCustomUpdateSources = nil
+	payload.IgnoredAutoUpdate = nil
+	payload.IgnoredAccessPIN = nil
+	payload.IgnoredTOTPSecret = nil
 	if len(payload.Accounts) == 0 && len(payload.TGFolders) == 0 {
 		return nil, errors.New("备份包中未包含任何邮箱账号或分组数据")
 	}
@@ -415,20 +474,37 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 		}
 
 		enabledVal := entry.Enabled
+		preferredTransport := entry.PreferredTransport
+		syncDaysLimit := entry.SyncDaysLimit
+		excludeFromUnified := entry.ExcludeFromUnified
+		pauseBackgroundPoll := entry.PauseBackgroundPoll
+		groupName := entry.GroupName
+		accentColor := entry.AccentColor
+		catchallDomain := entry.CatchallDomain
+		defaultSignature := entry.DefaultSignature
 		in := AccountInput{
-			Email:             emailNorm,
-			DisplayName:       entry.DisplayName,
-			Provider:          entry.Provider,
-			IMAPHost:          entry.IMAPHost,
-			IMAPPort:          entry.IMAPPort,
-			SMTPHost:          entry.SMTPHost,
-			SMTPPort:          entry.SMTPPort,
-			AuthType:          authType,
-			Password:          entry.Password,
-			ProxyMode:         entry.ProxyMode,
-			CustomProxy:       entry.CustomProxy,
-			InitialFetchLimit: entry.InitialFetchLimit,
-			Enabled:           &enabledVal,
+			Email:               emailNorm,
+			DisplayName:         entry.DisplayName,
+			Provider:            entry.Provider,
+			IMAPHost:            entry.IMAPHost,
+			IMAPPort:            entry.IMAPPort,
+			SMTPHost:            entry.SMTPHost,
+			SMTPPort:            entry.SMTPPort,
+			SMTPUsername:        entry.SMTPUsername,
+			AuthType:            authType,
+			Password:            entry.Password,
+			ProxyMode:           entry.ProxyMode,
+			CustomProxy:         entry.CustomProxy,
+			InitialFetchLimit:   entry.InitialFetchLimit,
+			Enabled:             &enabledVal,
+			PreferredTransport:  &preferredTransport,
+			SyncDaysLimit:       &syncDaysLimit,
+			ExcludeFromUnified:  &excludeFromUnified,
+			PauseBackgroundPoll: &pauseBackgroundPoll,
+			GroupName:           &groupName,
+			AccentColor:         &accentColor,
+			CatchallDomain:      &catchallDomain,
+			DefaultSignature:    &defaultSignature,
 		}
 		if entry.OAuth != nil {
 			in.OAuthProvider = entry.OAuth.Provider
@@ -448,6 +524,9 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 					Error: cErr.Error(),
 				})
 				continue
+			}
+			if len(entry.Identities) > 0 {
+				s.restoreBackupIdentities(created.ID, entry.Identities, false)
 			}
 			existingByEmail[emailNorm] = *created
 			res.CreatedCount++
@@ -482,11 +561,34 @@ func (s *Store) ImportEncryptedBackup(envelopeBytes []byte, passphrase string, o
 	return res, nil
 }
 
+func (s *Store) restoreBackupIdentities(accountID int64, list []BackupIdentityEntry, replace bool) {
+	if replace {
+		s.writeMu.Lock()
+		_, _ = s.writeDB.Exec(`DELETE FROM account_identities WHERE account_id = ?`, accountID)
+		s.writeMu.Unlock()
+	}
+	for idx, bi := range list {
+		sortOrder := bi.SortOrder
+		if sortOrder <= 0 {
+			sortOrder = idx + 1
+		}
+		_, _ = s.CreateAccountIdentity(accountID, AccountIdentityInput{
+			Email:       bi.Email,
+			DisplayName: bi.DisplayName,
+			ReplyTo:     bi.ReplyTo,
+			Signature:   bi.Signature,
+			IsDefault:   bi.IsDefault,
+			SortOrder:   &sortOrder,
+		})
+	}
+}
+
 func (s *Store) overwriteAccountFromBackup(existingID int64, in AccountInput, entry BackupAccountEntry) (*Account, error) {
 	updated, err := s.UpdateAccount(existingID, in)
 	if err != nil {
 		return nil, err
 	}
+	s.restoreBackupIdentities(existingID, entry.Identities, true)
 	// 当覆盖导入切换了认证类型且新备份未携带另一模式的冗余凭据时，清理旧模式残留密文，保持账号状态纯净
 	clearOldOAuth := updated.AuthType == AuthTypePassword && (entry.OAuth == nil || strings.TrimSpace(entry.OAuth.RefreshToken) == "")
 	clearOldPwd := updated.AuthType == AuthTypeOAuth2 && strings.TrimSpace(entry.Password) == ""
@@ -505,7 +607,7 @@ func (s *Store) overwriteAccountFromBackup(existingID int64, in AccountInput, en
 		}
 		return s.GetAccount(existingID)
 	}
-	return updated, nil
+	return s.GetAccount(existingID)
 }
 
 func (s *Store) importTGFoldersFromBackup(folders []BackupTGFolderEntry, conflictMode string, dryRun bool) (createdCount int, mergedCount int, err error) {

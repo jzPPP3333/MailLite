@@ -245,10 +245,14 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		if latestOTP != "" {
 			title = fmt.Sprintf("验证码 %s（及另外 %d 封新邮件）", latestOTP, len(filtered)-1)
 		}
+		batchSubtitle := fmt.Sprintf("收件号: %s", effectiveRecipient(latestMsg))
+		if tag := FormatAccountShortTag(latestMsg.AccountEmail, latestMsg.AccountName); tag != "" {
+			batchSubtitle = tag + " " + batchSubtitle
+		}
 		payload := barkPushPayload{
 			DeviceKey: deviceKey,
 			Title:     title,
-			Subtitle:  fmt.Sprintf("收件号: %s", effectiveRecipient(latestMsg)),
+			Subtitle:  batchSubtitle,
 			Body:      nonEmpty(latestMsg.Subject, latestMsg.Snippet, "点击查看聚合收件箱"),
 			Group:     "MailLite",
 			Copy:      latestOTP,
@@ -277,6 +281,9 @@ func SendBarkNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 		if m.OTPCode != "" {
 			title = fmt.Sprintf("验证码 %s · %s", m.OTPCode, sender)
 			subtitle = fmt.Sprintf("%s（长按或点击复制验证码）", recipient)
+		}
+		if tag := FormatAccountShortTag(m.AccountEmail, m.AccountName); tag != "" {
+			subtitle = tag + " " + subtitle
 		}
 
 		bodyText := strings.TrimSpace(m.Subject)

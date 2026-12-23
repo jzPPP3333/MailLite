@@ -44,16 +44,17 @@
 
 </div>
 
-MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务端编译后为约 14～15 MB 的纯 Go 单文件（内置 React 前端与 SQLite FTS5 全文检索），同时挂几十个 IMAP 邮箱通常占 30～50 MB 内存；另提供 Wails v3 三端桌面客户端与 Docker 镜像，所有凭据与邮件均加密保存在本地。
+MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务端编译后为约 16～17 MB 的纯 Go 单文件（内嵌预压缩 React 前端与 SQLite FTS5 索引），支持 `IMAP` 与 `Microsoft Graph` 增量同步，另提供 Wails v3 三端桌面客户端与 Docker 镜像，所有凭据与邮件均加密保存在本地。
 
 ---
 
 ## 功能
 
-- **双视图收发（`/` 与 `/tg`）**：三栏收件列表与按发件人归并的 `TeleMail` 对话视图随时切换，支持收件/已发/垃圾分箱、一键已读、批量多选、写信回复、附件灯箱与 5 秒撤销删除。
-- **跨平台桌面端（Wails v3）**：支持 `Local`（内置内核）、`Attach`（接管本机 CLI）与 `Remote`（连接 NAS/Docker）实时切换，内置托盘未读提示、一键拷码与系统通知。
-- **本地隐私与防追踪**：纯本地正则提取 4～8 位验证码与确认链接，不接入大模型 SDK；HTML 正文隔离渲染并拦截追踪像素，翻译前本地打码，支持 `AES-256-GCM` 凭据加密与 `.mlbak` 备份导出。
-- **分流代理与多端接码**：海外邮局默认走代理、国内直连，支持单账号独立代理失败即阻断；使用 `BODY.PEEK[]` 保留原未读状态，支持扫码 PWA、Bark、Telegram Bot 与脱敏接码 API。
+- **双视图与发信控制**：`/` 三栏与 `/tg` 对话视图随时切换，双视图顶栏均常驻当前范围一键已读；支持收件/已发/垃圾分箱、多发件别名与独立外部 SMTP、5 秒撤回发信、定时发送及 5 秒撤销删除。
+- **多协议与百号治理**：支持 `IMAP`、`Microsoft Graph` 及 Google / Microsoft 原生 OAuth2 自动续期；提供多元组粘贴拆列、错峰批量验活、零落盘无痕快查与百号内联筛选。
+- **全文、算子与正则检索**：内置邮件与附件名 FTS5 检索，支持 `from:` / `to:` / `has:` / `is:` / `filename:` 等搜索算子、RE2 正则匹配、常用搜索保存与 `?` 速查面板。
+- **本地隐私与反追踪**：纯本地正则提取 4～8 位验证码与确认链接，不接入大模型 SDK；HTML 隔离清洗、单账号代理拉取外链图并剥离追踪参数，支持 DKIM 校验一键退订、`/s#token` 免密只读分享与 `.mlbak` 加密备份。
+- **桌面端与多渠道通知**：桌面端支持 `Local`、`Attach` 与 `Remote`（连接 NAS/Docker）实时切换及托盘拷码；支持扫码 PWA、NTFY、HMAC Webhook、Bark、Telegram Bot、免打扰时段与脱敏接码 API。
 
 ---
 
@@ -107,10 +108,10 @@ MAILBOX_ACCESS_PIN="你的口令" docker compose up -d
 ```
 
 <details>
-<summary>反向代理配置</summary>
+<summary>反向代理与 SSO</summary>
 
 1. 仅监听本机回环并开启口令验证（Docker 用 `-p 127.0.0.1:18888:18888`；CLI 加 `--host 127.0.0.1 --require-auth` 并设 `MAILBOX_ACCESS_PIN`），公网暴露建议启用 TOTP 两步验证。
-2. 服务端自动校验 Cloudflare 边缘网段与可信转发头（`CF-Connecting-IP`、`X-Forwarded-For`、`X-Real-IP`），连续输错 5 次仅冷却对应公网 IP 10 分钟。
+2. 服务端自动校验 Cloudflare 边缘网段与可信转发头，连续输错 5 次仅冷却对应公网 IP 10 分钟；也可配置 `MAILLITE_TRUSTED_PROXY_CIDRS` 与 `MAILLITE_PROXY_SECRET` 接入 Authelia / Authentik 等 ForwardAuth 免密登录。
 3. `/api/events` 内置 20 秒心跳；若外层套了 Cloudflare Access，请将 `/manifest.webmanifest`、`/tg-manifest.webmanifest`、`/icon*`、`/tg-icon*` 设为 `Bypass`。
 
 </details>
@@ -149,7 +150,7 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 
 | 参数 | 说明 |
 | --- | --- |
-| `to`（或 `email`） | 精确匹配收件地址，支持 Catch-All 子地址与 `+` 别名隔离 |
+| `to`（或 `email`） | 精确匹配收件地址，支持 Catch-All 子地址与 `+` 别名隔离（校验栈顶投递头） |
 | `sender`（或 `from`） | 按发件人地址或名称关键字匹配（如 `github`、`openai`） |
 | `after_id` | 仅匹配 `id > after_id` 的新邮件，避免并发脚本读到旧码 |
 | `within` | 查找时间范围（默认 `30m`，传 `0` 或 `all` 不限时间） |
@@ -172,31 +173,35 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 ## 参考
 
 <details>
-<summary>快捷键</summary>
+<summary>快捷键与搜索算子</summary>
 
 焦点在输入框或输入法组词时自动避让：
 
 | 按键 | 适用范围 | 作用 |
 | --- | --- | --- |
-| `⌘K` / `Ctrl + K` | `/` & `/tg` | 搜索与命令面板（FTS5 全文搜索、复制验证码、切换排版与外链图） |
+| `⌘K` / `Ctrl + K` | `/` & `/tg` | 打开搜索与命令面板 |
+| `?` | `/` & `/tg` | 打开快捷键与搜索算子速查面板 |
+| `Alt + C` / `Option + C` | `/` & `/tg` | 复制当前或最新一封邮件的验证码 |
+| `Alt + F` / `Option + F` | `/` & `/tg` | 折叠或展开侧栏（宽屏阅读） |
 | `J` / `K` | `/` & `/tg` | 切换下一封 / 上一封邮件或会话 |
-| `C` | `/` & `/tg` | 打开写信窗口 |
-| `R` / `A` / `F` | `/` | 回复 / 全部回复 / 转发当前邮件 |
+| `C` / `R` / `A` / `F` | `/`（`C` 通用） | 写信 / 回复 / 全部回复 / 转发 |
 | `S` / `U` / `#` | `/` | 星标 / 已读未读 / 删除（5 秒撤销） |
 | `Alt + I` / `Alt + B` | `/tg` | 切换右侧抽屉 / 切换左侧会话栏 |
+
+常用搜索算子：`from:`、`to:`、`subject:"..."`、`has:attachment`、`has:otp`、`is:unread`、`-is:read`、`after:2026-01-01`、`filename:invoice`、`re:(?i)order-[0-9]{4}`。
 
 </details>
 
 <details>
 <summary>邮局预设与导入</summary>
 
-批量导入支持 `邮箱----授权码` 或 `邮箱----授权码----代理地址`（兼容 `ip:port:user:pass`）：
+支持多元组文本粘贴拆列（如 `邮箱----授权码` 或附带代理/令牌列）与错峰并发验活：
 
 | 默认策略 | 内置预设 |
 | --- | --- |
-| **默认走代理** | `Gmail`、`Outlook / Hotmail / Microsoft 365`（原生 OAuth2 自动续期）、`iCloud Mail`、`Fastmail`、`Yahoo Mail`、`Yandex Mail`、`Zoho Mail` |
+| **默认走代理** | `Gmail`（密码或原生 OAuth2）、`Outlook / Hotmail / Microsoft 365`（OAuth2 + `IMAP` / `Microsoft Graph`）、`iCloud Mail`、`Fastmail`、`Yahoo Mail`、`Yandex Mail`、`Zoho Mail` |
 | **默认直连** | `QQ 邮箱 / Foxmail`、`网易 163 / 126 / yeah.net / 188.com / vip`、`Zoho 中国区`、`腾讯企业邮`、`阿里企业邮`、`飞书企业邮` |
-| **自定义服务** | 支持任意标准 `SSL/TLS` IMAP / SMTP，可按账号单独覆盖代理与服务器 |
+| **自定义服务** | 支持任意 `SSL/TLS` IMAP 与独立外部事务型 SMTP，可按账号单独指定代理 |
 
 </details>
 
@@ -217,6 +222,7 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 | `MAILBOX_ACCESS_PIN` | 初始访问口令（`--require-auth` 与 Docker 必填） |
 | `MAILBOX_MASTER_KEY` | 自定义 AES-256-GCM 主密钥 |
 | `MAILBOX_TRUSTED_PROXIES` | 可信反代网段列表（用于提取真实客户端 IP） |
+| `MAILLITE_TRUSTED_PROXY_CIDRS` | ForwardAuth SSO 可信反代 CIDR（配合 `MAILLITE_PROXY_SECRET` 与 `MAILLITE_SSO_USER_HEADER`） |
 | `HTTP_PROXY` / `ALL_PROXY` | 默认代理地址（也可在界面设置单独配置海外邮箱代理） |
 | `PUID` / `PGID` | Docker 容器运行 UID/GID（未设时自动匹配 `/data` 属主） |
 

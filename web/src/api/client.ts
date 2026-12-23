@@ -46,6 +46,8 @@ export interface Account {
   imap_port: number;
   smtp_host?: string;
   smtp_port?: number;
+  smtp_username?: string;
+  identities?: AccountIdentity[];
   auth_type?: 'password' | 'oauth2' | string;
   proxy_mode: 'auto_proxy' | 'direct' | 'custom' | string;
   custom_proxy: string;
@@ -67,11 +69,70 @@ export interface Account {
   oauth_tenant?: string;
   oauth_scope?: string;
   oauth_expires_at?: string;
+  preferred_transport?: 'auto' | 'imap' | 'graph';
+  sync_days_limit?: number;
+  exclude_from_unified?: boolean;
+  pause_background_poll?: boolean;
+  group_name?: string;
+  accent_color?: string;
+  catchall_domain?: string;
+  default_signature?: string;
   full_sync_done?: boolean;
   syncing_full?: boolean;
   sync_queued?: boolean;
   sync_synced?: number;
   sync_total?: number;
+}
+
+export interface AccountIdentity {
+  id: number;
+  account_id: number;
+  email: string;
+  display_name: string;
+  reply_to: string;
+  signature: string;
+  is_default: boolean;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface AccountIdentityInput {
+  email: string;
+  display_name?: string;
+  reply_to?: string;
+  signature?: string;
+  is_default?: boolean;
+  sort_order?: number;
+}
+
+export interface AccountShare {
+  id: number;
+  token_prefix: string;
+  label: string;
+  account_id: number;
+  allowed_recipients: string[];
+  otp_only: boolean;
+  min_message_id: number;
+  created_at: string;
+  expires_at: string;
+  revoked_at?: string | null;
+  access_count: number;
+  last_accessed_at?: string | null;
+  status?: 'active' | 'expired' | 'revoked' | string;
+}
+
+export interface CreateAccountShareInput {
+  account_id: number;
+  label?: string;
+  allowed_recipients: string[];
+  otp_only?: boolean;
+  ttl_seconds?: number;
+}
+
+export interface CreateAccountShareResponse {
+  share: AccountShare;
+  token: string;
+  share_path: string;
 }
 
 export interface AccountInput {
@@ -82,6 +143,7 @@ export interface AccountInput {
   imap_port?: number;
   smtp_host?: string;
   smtp_port?: number;
+  smtp_username?: string;
   auth_type?: 'password' | 'oauth2' | string;
   password?: string;
   oauth_ticket?: string;
@@ -94,6 +156,14 @@ export interface AccountInput {
   custom_proxy?: string;
   initial_fetch_limit?: number;
   enabled?: boolean;
+  preferred_transport?: 'auto' | 'imap' | 'graph';
+  sync_days_limit?: number;
+  exclude_from_unified?: boolean;
+  pause_background_poll?: boolean;
+  group_name?: string;
+  accent_color?: string;
+  catchall_domain?: string;
+  default_signature?: string;
 }
 
 export interface OutlookAuthFlowSnapshot {
@@ -113,6 +183,18 @@ export interface OutlookAuthFlowSnapshot {
   expires_at?: string;
   scope?: string;
   error?: string;
+}
+
+export type GoogleAuthFlowSnapshot = OutlookAuthFlowSnapshot;
+
+export interface StartGoogleOAuthInput {
+  account_id?: number;
+  email?: string;
+  client_id?: string;
+  client_secret?: string;
+  redirect_uri?: string;
+  proxy_mode?: string;
+  custom_proxy?: string;
 }
 
 export interface StartOutlookOAuthInput {
@@ -243,6 +325,11 @@ export interface MessageSummary {
   is_starred: boolean;
   has_attachments: boolean;
   raw_size: number;
+  transport?: string;
+  remote_id?: string;
+  delivered_to?: string;
+  exclude_from_unified?: boolean;
+  account_proxy_mode?: string;
 }
 
 export interface MessageDetail extends MessageSummary {
@@ -255,6 +342,9 @@ export interface MessageDetail extends MessageSummary {
   translated_body: string;
   translated_html?: string;
   has_translated_html: boolean;
+  list_unsubscribe?: string;
+  list_unsubscribe_post?: string;
+  dkim_status?: string;
   attachments: Attachment[];
 }
 
@@ -463,6 +553,11 @@ export interface OutgoingAttachmentInput {
 
 export interface SendMailPayload {
   account_id: number;
+  identity_id?: number;
+  from_email?: string;
+  from_name?: string;
+  reply_to?: string;
+  exclude_self?: boolean;
   to: string;
   cc?: string;
   bcc?: string;
@@ -471,6 +566,29 @@ export interface SendMailPayload {
   reply_to_msg_id?: number;
   forward_from_msg_id?: number;
   attachments?: OutgoingAttachmentInput[];
+}
+
+export interface OutboxItemSummary {
+  id: number;
+  account_id: number;
+  status: string;
+  deliver_at: string;
+  from_email: string;
+  to: string;
+  cc?: string;
+  bcc?: string;
+  subject: string;
+  attachment_count: number;
+  sent_message_id: number;
+  last_error?: string;
+  error?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EnqueueOutboxPayload extends SendMailPayload {
+  undo_window_sec?: number;
+  deliver_at?: string;
 }
 
 export interface SystemSettings {
@@ -496,6 +614,22 @@ export interface SystemSettings {
   totp_enabled?: boolean;
   outlook_client_id?: string;
   outlook_tenant?: string;
+  google_client_id?: string;
+  google_client_secret?: string;
+  has_google_client_secret?: boolean;
+  ntfy_enabled?: boolean;
+  ntfy_url?: string;
+  ntfy_only_otp?: boolean;
+  ntfy_token?: string;
+  has_ntfy_token?: boolean;
+  webhook_enabled?: boolean;
+  webhook_url?: string;
+  webhook_only_otp?: boolean;
+  webhook_secret?: string;
+  has_webhook_secret?: boolean;
+  dnd_enabled?: boolean;
+  dnd_start?: string;
+  dnd_end?: string;
 }
 
 export interface ProxyCandidate {
@@ -515,12 +649,68 @@ export interface ServiceStatus {
 
 export interface TestConnectionResult {
   success: boolean;
+  transport_used?: string;
   message_count: number;
   latency_ms: number;
   effective_route: string;
   supports_idle: boolean;
   auth_type?: string;
   error?: string;
+}
+
+export interface BatchTestItemResult {
+  index: number;
+  account_id?: number;
+  email: string;
+  line?: string;
+  success: boolean;
+  transport_used?: string;
+  message_count: number;
+  latency_ms: number;
+  effective_route?: string;
+  error?: string;
+}
+
+export interface BatchTestResponse {
+  total: number;
+  success_count: number;
+  failed_count: number;
+  results: BatchTestItemResult[];
+}
+
+export interface EphemeralMessageItem {
+  remote_id: string;
+  subject: string;
+  from_name: string;
+  from_address: string;
+  to_address: string;
+  received_at: string;
+  is_read: boolean;
+  snippet: string;
+  text_body: string;
+  otp_code?: string;
+  verify_url?: string;
+  has_attachments: boolean;
+  attachment_names?: string[];
+}
+
+export interface EphemeralAccountResult {
+  index: number;
+  email: string;
+  success: boolean;
+  transport_used?: string;
+  effective_route?: string;
+  latency_ms: number;
+  inbox_total: number;
+  messages: EphemeralMessageItem[];
+  error?: string;
+}
+
+export interface EphemeralPreviewResponse {
+  total: number;
+  success_count: number;
+  failed_count: number;
+  results: EphemeralAccountResult[];
 }
 
 export class ApiRequestError extends Error {
@@ -555,6 +745,27 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     );
   }
   return data as T;
+}
+
+export interface SavedSearch {
+  id: number;
+  name: string;
+  query: string;
+  account_id: number;
+  filter: MailFilter;
+  pinned: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavedSearchInput {
+  name: string;
+  query: string;
+  account_id?: number;
+  filter?: MailFilter;
+  pinned?: boolean;
+  sort_order?: number;
 }
 
 export const api = {
@@ -628,6 +839,32 @@ export const api = {
     request<MessageDetail>(`/api/messages/${id}?mark_read=${markRead ? '1' : '0'}`),
 
   getRawMessageUrl: (id: number) => `/api/messages/${id}/raw`,
+
+  unsubscribeMessage: (id: number, confirmUnverified = false) =>
+    request<{ ok: boolean; message_id?: number; outbound_status?: number }>(
+      `/api/messages/${id}/unsubscribe`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirm_unverified: confirmUnverified }),
+      }
+    ),
+
+  unsubscribeMessagesBatch: (ids: number[]) =>
+    request<{
+      ok: boolean;
+      succeeded: number;
+      failed: number;
+      skipped_unverified: number;
+      results: Array<{
+        id: number;
+        status: 'unsubscribed' | 'failed' | 'skipped_unverified' | string;
+        outbound_status?: number;
+        error?: string;
+      }>;
+    }>('/api/messages/unsubscribe-batch', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
 
   getAttachmentUrl: (messageId: number, attId: number, inline = false) =>
     `/api/messages/${messageId}/attachments/${attId}${inline ? '?inline=1' : ''}`,
@@ -867,6 +1104,22 @@ export const api = {
           return res;
         }),
 
+  enqueueOutbox: (payload: EnqueueOutboxPayload) =>
+    request<OutboxItemSummary>('/api/outbox', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelOutbox: (id: number) =>
+    request<{ ok: boolean; status: string }>(`/api/outbox/${id}/cancel`, {
+      method: 'POST',
+    }),
+
+  listOutbox: (status = 'pending') =>
+    request<OutboxItemSummary[]>(
+      `/api/outbox?status=${encodeURIComponent(status)}`
+    ),
+
   listTGMessages: (params: {
     sender_key?: string;
     account_id?: number;
@@ -956,6 +1209,88 @@ export const api = {
       return res;
     }),
 
+  listAccountIdentities: (accountId: number) =>
+    request<AccountIdentity[]>(`/api/accounts/${accountId}/identities`),
+
+  createAccountIdentity: (accountId: number, input: AccountIdentityInput) =>
+    request<AccountIdentity>(`/api/accounts/${accountId}/identities`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
+    }),
+
+  updateAccountIdentity: (
+    accountId: number,
+    identityId: number,
+    input: AccountIdentityInput
+  ) =>
+    request<AccountIdentity>(
+      `/api/accounts/${accountId}/identities/${identityId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }
+    ).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
+    }),
+
+  deleteAccountIdentity: (accountId: number, identityId: number) =>
+    request<{ ok: boolean }>(
+      `/api/accounts/${accountId}/identities/${identityId}`,
+      {
+        method: 'DELETE',
+      }
+    ).then((res) => {
+      clearWarmWorkbenchCache();
+      return res;
+    }),
+
+  listShares: (accountId?: number) => {
+    const query =
+      accountId && accountId > 0
+        ? `?account_id=${encodeURIComponent(String(accountId))}`
+        : '';
+    return request<AccountShare[]>(`/api/shares${query}`);
+  },
+
+  createShare: (input: CreateAccountShareInput) =>
+    request<CreateAccountShareResponse>('/api/shares', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  revokeShare: (id: number) =>
+    request<{ ok: boolean }>(`/api/shares/${id}/revoke`, {
+      method: 'POST',
+    }),
+
+  deleteShare: (id: number) =>
+    request<{ ok: boolean }>(`/api/shares/${id}`, {
+      method: 'DELETE',
+    }),
+
+  listSavedSearches: () => request<SavedSearch[]>('/api/saved-searches'),
+
+  createSavedSearch: (input: SavedSearchInput) =>
+    request<SavedSearch>('/api/saved-searches', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateSavedSearch: (id: number, input: SavedSearchInput) =>
+    request<SavedSearch>(`/api/saved-searches/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+
+  deleteSavedSearch: (id: number) =>
+    request<{ ok: boolean }>(`/api/saved-searches/${id}`, {
+      method: 'DELETE',
+    }),
+
   reorderAccounts: (orderedIds: number[]) =>
     request<Account[]>('/api/accounts/reorder', {
       method: 'PUT',
@@ -969,6 +1304,18 @@ export const api = {
     request<TestConnectionResult>('/api/accounts/test', {
       method: 'POST',
       body: JSON.stringify(input),
+    }),
+
+  batchTestAccounts: (payload: { account_ids?: number[]; lines?: string }) =>
+    request<BatchTestResponse>('/api/accounts/batch-test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  ephemeralPreview: (payload: { lines: string; per_account_limit?: number }) =>
+    request<EphemeralPreviewResponse>('/api/ephemeral/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   syncAccount: (id: number) =>
@@ -1008,12 +1355,43 @@ export const api = {
       }
     ),
 
+  startGoogleOAuth: (input: StartGoogleOAuthInput) =>
+    request<GoogleAuthFlowSnapshot>('/api/oauth/google/start', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  getGoogleOAuthFlow: (flowId: string) =>
+    request<GoogleAuthFlowSnapshot>(
+      `/api/oauth/google/flows/${encodeURIComponent(flowId)}`
+    ),
+
+  completeGoogleOAuthCallback: (flowId: string, callbackUrlOrCode: string) =>
+    request<GoogleAuthFlowSnapshot>(
+      `/api/oauth/google/flows/${encodeURIComponent(flowId)}/callback`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ callback_url_or_code: callbackUrlOrCode }),
+      }
+    ),
+
+  cancelGoogleOAuthFlow: (flowId: string) =>
+    request<{ ok: boolean }>(
+      `/api/oauth/google/flows/${encodeURIComponent(flowId)}/cancel`,
+      {
+        method: 'POST',
+        body: '{}',
+      }
+    ),
+
   getSettings: () =>
     request<{
       settings: SystemSettings;
       bark_url_masked?: string;
       tg_bot_token_masked?: string;
       api_token_masked?: string;
+      ntfy_token_masked?: string;
+      webhook_secret_masked?: string;
       system_proxy: string;
       data_dir: string;
       lan_urls: string[];
@@ -1029,6 +1407,8 @@ export const api = {
       bark_url_masked?: string;
       tg_bot_token_masked?: string;
       api_token_masked?: string;
+      ntfy_token_masked?: string;
+      webhook_secret_masked?: string;
       require_auth?: boolean;
       locked_auth_ips?: number;
       lan_urls?: string[];

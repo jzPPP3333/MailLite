@@ -1,3 +1,4 @@
+import addressparser from 'addressparser';
 import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
@@ -36,29 +37,45 @@ export interface MailRouteDisplay {
 
 type TranslateFn = (zh: string, en: string) => string;
 
-const EMAIL_ADDR_RE = /[^<>@\s,;]+@[^<>@\s,;]+/g;
+interface ParsedMailboxEntry {
+  address?: string;
+  name?: string;
+  group?: ParsedMailboxEntry[];
+}
 
-// 提取逗号/分号分隔列表中的有效邮箱地址（兼容 "Name <addr@domain>" 并按小写保序去重）
-export function extractEmailAddresses(raw?: string): string[] {
-  if (!raw) return [];
-  const parts = raw.split(/[,;]+/);
-  const result: string[] = [];
-  const seen = new Set<string>();
-  for (const part of parts) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const angleMatch = trimmed.match(/<([^<>@\s]+@[^<>@\s]+)>/);
-    const candidate = angleMatch
-      ? angleMatch[1].trim()
-      : trimmed.replace(/^["']+|["']+$/g, '').trim();
-    if (candidate.includes('@')) {
-      const lower = candidate.toLowerCase();
-      if (!seen.has(lower)) {
-        seen.add(lower);
-        result.push(candidate);
-      }
+function collectParsedMailboxAddresses(
+  entries: ParsedMailboxEntry[],
+  result: string[],
+  seen: Set<string>
+): void {
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (Array.isArray(entry.group)) {
+      collectParsedMailboxAddresses(entry.group, result, seen);
+      continue;
+    }
+    const candidate = (entry.address || '').trim();
+    if (!candidate || !candidate.includes('@') || /\s/.test(candidate)) continue;
+    const lower = candidate.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      result.push(candidate);
     }
   }
+}
+
+// 使用 addressparser 解析 RFC 5322 地址列表（兼容引号内逗号/分号、Group 与空 Group），按小写保序去重
+export function extractEmailAddresses(raw?: string): string[] {
+  if (!raw) return [];
+  const result: string[] = [];
+  const seen = new Set<string>();
+  let parsed: ParsedMailboxEntry[] = [];
+  try {
+    parsed = addressparser(raw) as ParsedMailboxEntry[];
+  } catch {
+    return [];
+  }
+  collectParsedMailboxAddresses(parsed, result, seen);
   return result;
 }
 
@@ -70,19 +87,7 @@ function normalizeEmail(raw?: string | null): string {
 }
 
 function extractAddressList(raw?: string | null): string[] {
-  const s = (raw || '').trim();
-  if (!s) return [];
-  const matches = s.match(EMAIL_ADDR_RE) || [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const m of matches) {
-    const cleaned = m.trim().replace(/^["'<]+|["'>]+$/g, '');
-    const key = cleaned.toLowerCase();
-    if (!cleaned || seen.has(key)) continue;
-    seen.add(key);
-    out.push(cleaned);
-  }
-  return out;
+  return extractEmailAddresses(raw || '');
 }
 
 /**

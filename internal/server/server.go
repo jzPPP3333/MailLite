@@ -1,22 +1,28 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/mail"
@@ -61,6 +67,12 @@ type Server struct {
 	botPollMu        sync.Mutex
 	botActivePolls   map[int64]int
 	lastBotSyncAllNs atomic.Int64
+
+	ephemeralSem *semaphore.Weighted
+
+	shareLimitMu  sync.Mutex
+	shareLimiters map[string]*shareIPBucket
+	sharePollSem  *semaphore.Weighted
 }
 
 // New 创建并注册全部 HTTP 路由
@@ -75,6 +87,7 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 		pairTickets:    make(map[string]pairTicket),
 		redirectSigner: NewRedirectSigner(),
 		botActivePolls: make(map[int64]int),
+		ephemeralSem:   semaphore.NewWeighted(1),
 	}
 	if cfg != nil {
 		var iconBytes []byte
@@ -89,6 +102,8 @@ func New(cfg *config.Config, st *store.Store, mgr *mail.Manager, hub *notify.Hub
 		}
 	}
 	s.registerRoutes()
+	s.initShareGate()
+	s.registerShareRoutes()
 	return s
 }
 
@@ -169,6 +184,11 @@ func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
 					}
 					return
 				}
+				if strings.HasPrefix(targetPath, "assets/") && !strings.HasSuffix(targetPath, ".gz") {
+					if servePrecompressedAsset(w, r, distFS, targetPath) {
+						return
+					}
+				}
 			}
 			if isPublicPWAAsset(r.URL.Path) || strings.HasPrefix(cleanPath, "assets/") {
 				http.NotFound(w, r)
@@ -189,6 +209,72 @@ func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
 		r2.URL.RawPath = ""
 		fileServer.ServeHTTP(w, r2)
 	})
+}
+
+func servePrecompressedAsset(w http.ResponseWriter, r *http.Request, distFS fs.FS, targetPath string) bool {
+	gzPath := targetPath + ".gz"
+	gzInfo, err := fs.Stat(distFS, gzPath)
+	if err != nil || gzInfo.IsDir() {
+		return false
+	}
+	f, err := distFS.Open(gzPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	ext := strings.ToLower(filepath.Ext(targetPath))
+	contentType := mime.TypeByExtension(ext)
+	switch ext {
+	case ".js", ".mjs":
+		contentType = "text/javascript; charset=utf-8"
+	case ".css":
+		contentType = "text/css; charset=utf-8"
+	}
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Vary", "Accept-Encoding")
+
+	if requestAcceptsGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.FormatInt(gzInfo.Size(), 10))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = io.Copy(w, f)
+		}
+		return true
+	}
+
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return false
+	}
+	defer zr.Close()
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, zr)
+	}
+	return true
+}
+
+func requestAcceptsGzip(r *http.Request) bool {
+	for _, hdr := range r.Header.Values("Accept-Encoding") {
+		for _, part := range strings.Split(hdr, ",") {
+			token := strings.ToLower(strings.TrimSpace(part))
+			if token == "gzip" {
+				return true
+			}
+			if strings.HasPrefix(token, "gzip;") && !strings.Contains(strings.ReplaceAll(token, " ", ""), "q=0") &&
+				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.0") &&
+				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.00") &&
+				!strings.HasSuffix(strings.ReplaceAll(token, " ", ""), "q=0.000") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isPublicPWAAsset(path string) bool {
@@ -239,6 +325,22 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 
+		// 免密只读临时分享单页与公开只读 Feed 走独立 Bearer 令牌校验，豁免主站 RequireAuth / AllowLAN / AccessPIN
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(r.URL.Path == "/s" || strings.HasPrefix(r.URL.Path, "/s/") || r.URL.Path == "/api/share/v1/feed") {
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+
+		// 沙箱 iframe（opaque origin 无 Cookie）内的短期 HMAC 签名图片代理由 handleProxyImage 独立验签与校验过期
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/messages/") && strings.HasSuffix(r.URL.Path, "/proxy-image") {
+			q := r.URL.Query()
+			if q.Get("u") != "" && q.Get("exp") != "" && q.Get("sig") != "" {
+				s.mux.ServeHTTP(w, r)
+				return
+			}
+		}
+
 		// 外部自动化接码只读接口与零正文子 Bot 隔离舱接口走独立的 Bearer / Query Token 校验
 		if strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/api/bot/v1/") {
 			s.mux.ServeHTTP(w, r)
@@ -255,6 +357,10 @@ func (s *Server) Handler() http.Handler {
 		if s.cfg.RequireAuth {
 			isLocalNotifyOpen := r.Method == http.MethodGet && r.URL.Path == "/api/notify/open" && isLoopbackRequest(r) && notify.VerifyLocalNotifyOpenToken(r.URL.Query().Get("token"))
 			if r.URL.Path != "/api/health" && r.URL.Path != "/api/lan-auth" && r.URL.Path != "/api/pairing/claim" && !isLocalNotifyOpen {
+				if s.isForwardAuthAuthenticated(r) {
+					s.mux.ServeHTTP(w, r)
+					return
+				}
 				cfg, err := s.store.GetSettings()
 				if err != nil {
 					writeError(w, http.StatusServiceUnavailable, "读取安全配置失败，拒绝访问")
@@ -285,6 +391,10 @@ func (s *Server) Handler() http.Handler {
 
 		if !isLoopbackRequest(r) {
 			if r.URL.Path == "/api/health" {
+				s.mux.ServeHTTP(w, r)
+				return
+			}
+			if s.isForwardAuthAuthenticated(r) {
 				s.mux.ServeHTTP(w, r)
 				return
 			}
@@ -322,8 +432,8 @@ func (s *Server) Handler() http.Handler {
 					return
 				}
 			}
-		} else if !isAllowedLoopbackHost(r.Host) {
-			// DNS Rebinding 防护：本机回环免密通道仅放行 localhost / 127.0.0.1 / [::1] 主机头
+		} else if !isAllowedLoopbackHost(r.Host) && !s.isForwardAuthAuthenticated(r) {
+			// DNS Rebinding 防护：本机回环免密通道仅放行 localhost / 127.0.0.1 / [::1] 主机头（显式配置的同机反代 ForwardAuth 除外）
 			writeError(w, http.StatusForbidden, "非法 Host 请求头，拒绝回环免密访问")
 			return
 		}
@@ -627,6 +737,9 @@ func isSameOriginMutation(r *http.Request) bool {
 
 // isAdminAuthorizedRequest 判断请求是否来自本机回环或已通过访问口令/2FA 鉴权的管理会话（拦截 AllowLAN 免密访客及未携带有效会话 Cookie 的非本机请求）
 func (s *Server) isAdminAuthorizedRequest(r *http.Request) bool {
+	if s.isForwardAuthAuthenticated(r) {
+		return true
+	}
 	if (s.cfg == nil || !s.cfg.RequireAuth) && isLoopbackRequest(r) {
 		return r.Host == "" || isAllowedLoopbackHost(r.Host)
 	}
@@ -938,9 +1051,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/accounts/backup/export", s.handleExportAccountsBackup)
 	s.mux.HandleFunc("POST /api/accounts/backup/import", s.handleImportAccountsBackup)
 	s.mux.HandleFunc("POST /api/accounts/test", s.handleTestAccount)
+	s.mux.HandleFunc("POST /api/accounts/batch-test", s.handleBatchTestAccounts)
+	s.mux.HandleFunc("POST /api/ephemeral/preview", s.handleEphemeralPreview)
 	s.mux.HandleFunc("PUT /api/accounts/reorder", s.handleReorderAccounts)
 	s.mux.HandleFunc("PUT /api/accounts/{id}", s.handleUpdateAccount)
 	s.mux.HandleFunc("DELETE /api/accounts/{id}", s.handleDeleteAccount)
+	s.mux.HandleFunc("GET /api/accounts/{id}/identities", s.handleListAccountIdentities)
+	s.mux.HandleFunc("POST /api/accounts/{id}/identities", s.handleCreateAccountIdentity)
+	s.mux.HandleFunc("PUT /api/accounts/{id}/identities/{identId}", s.handleUpdateAccountIdentity)
+	s.mux.HandleFunc("DELETE /api/accounts/{id}/identities/{identId}", s.handleDeleteAccountIdentity)
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync", s.handleSyncAccount)
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync-full", s.handleFullSyncAccount)
 	s.mux.HandleFunc("POST /api/accounts/sync-all", s.handleSyncAll)
@@ -948,9 +1067,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/oauth/outlook/flow/{id}", s.handleGetOutlookOAuthFlow)
 	s.mux.HandleFunc("POST /api/oauth/outlook/flow/{id}/callback", s.handleCompleteOutlookOAuthCallback)
 	s.mux.HandleFunc("POST /api/oauth/outlook/flow/{id}/cancel", s.handleCancelOutlookOAuthFlow)
+	s.mux.HandleFunc("POST /api/oauth/google/start", s.handleStartGoogleOAuth)
+	s.mux.HandleFunc("GET /api/oauth/google/flows/{id}", s.handleGetGoogleOAuthFlow)
+	s.mux.HandleFunc("POST /api/oauth/google/flows/{id}/callback", s.handleCompleteGoogleOAuthCallback)
+	s.mux.HandleFunc("POST /api/oauth/google/flows/{id}/cancel", s.handleCancelGoogleOAuthFlow)
 
 	s.mux.HandleFunc("GET /api/messages", s.handleListMessages)
 	s.mux.HandleFunc("POST /api/messages/actions", s.handleMessageActions)
+	s.mux.HandleFunc("POST /api/messages/unsubscribe-batch", s.handleUnsubscribeBatch)
+	s.mux.HandleFunc("POST /api/messages/{id}/unsubscribe", s.handleUnsubscribeMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
 	s.mux.HandleFunc("GET /api/messages/{id}/raw", s.handleExportMessageEML)
@@ -972,6 +1097,10 @@ func (s *Server) registerRoutes() {
 
 	s.registerFullEditionRoutes()
 
+	s.mux.HandleFunc("POST /api/outbox", s.handleEnqueueOutbox)
+	s.mux.HandleFunc("GET /api/outbox", s.handleListOutbox)
+	s.mux.HandleFunc("POST /api/outbox/{id}/cancel", s.handleCancelOutbox)
+
 	s.mux.HandleFunc("GET /api/v1/otp/latest", s.handleAutomationLatestOTP)
 	s.mux.HandleFunc("GET /api/v1/messages", s.handleAutomationListMessages)
 	s.mux.HandleFunc("GET /api/tg/otp-bot/audit", s.handleOTPBotAudit)
@@ -989,7 +1118,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/tg/bots/{id}", s.handleDeleteAgentBot)
 	s.mux.HandleFunc("GET /api/tg/bots/audit", s.handleListAgentBotAudit)
 
+	s.registerMediaProxyRoutes()
+
 	// 原生宿主极薄桥接路由（动态读取 s.hostBridge，普通 Web/Docker 模式下安全降级且严格限本机回环）
+	s.registerSavedSearchRoutes()
 	ServeHostBridgeRoutes(s.mux, &dynamicHostBridgeProxy{srv: s}, s.redirectSigner, s.fetchAttachmentBytes)
 
 	if embeddedUI := NewEmbeddedFrontendHandler(); embeddedUI != nil {

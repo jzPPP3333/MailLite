@@ -21,6 +21,7 @@ import {
 import {
   api,
   copyText,
+  type Account,
   type ChatBubbleMessage,
   type MessageSummary,
 } from '../api/client';
@@ -43,7 +44,10 @@ import {
   handleRawMessageExportClick,
   useIsHostApp,
 } from '../platform/bridge';
-import { useMailDisplayPrefs } from '../mailPrefs';
+import {
+  resolveInitialMailRemoteMode,
+  useMailDisplayPrefs,
+} from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
 import {
   formatSmartActionButtonLabel,
@@ -61,6 +65,7 @@ export type TelegramHTMLModalMessage = MessageSummary &
 
 export interface TelegramHTMLModalProps {
   message: TelegramHTMLModalMessage | null;
+  accounts?: Account[];
   resolvedTheme: ResolvedTheme;
   onClose: () => void;
   onTranslationCached?: (
@@ -161,6 +166,7 @@ const HTMLTranslateModeTabs: React.FC<{
 
 export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   message,
+  accounts,
   resolvedTheme,
   onClose,
   onTranslationCached,
@@ -169,7 +175,15 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   const hostApp = useIsHostApp();
   const retainedMsg = useRetainedValue(message);
   const { mounted, backdropRef, panelRef } = useModalPresence(Boolean(message));
-  const { allowRemoteImages: defaultAllowRemoteImages } = useMailDisplayPrefs();
+  const { remoteImagePolicy } = useMailDisplayPrefs();
+  const targetAccId = retainedMsg?.account_id ?? message?.account_id;
+  const accountProxyMode =
+    retainedMsg?.account_proxy_mode ||
+    message?.account_proxy_mode ||
+    accounts?.find((a) => a.id === targetAccId)?.proxy_mode ||
+    '';
+  const isCustomProxyAccount =
+    accountProxyMode.trim().toLowerCase() === 'custom';
   const [mode, setMode] = useState<'orig' | 'zh' | 'bilingual'>('orig');
   const [translating, setTranslating] = useState(false);
   const [transRev, setTransRev] = useState(0);
@@ -184,9 +198,12 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     setTrackedResolvedTheme(resolvedTheme);
     setMailDarkOverride(null);
   }
-  const [allowRemoteImages, setAllowRemoteImages] = useState<boolean>(
-    defaultAllowRemoteImages
+  const [remoteImageMode, setRemoteImageMode] = useState<
+    'strict' | 'smart' | 'always' | 'proxy'
+  >(() =>
+    resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode)
   );
+  const allowRemoteImages = remoteImageMode !== 'strict';
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
   const [previewTarget, setPreviewTarget] =
@@ -203,11 +220,13 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     setTranslatedSubject(message.translated_subject || '');
     setHasTranslatedHTML(Boolean(message.has_translated_html));
     setMailDarkOverride(null);
-    setAllowRemoteImages(defaultAllowRemoteImages);
+    setRemoteImageMode(
+      resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode)
+    );
     setTransRev(0);
     setCopiedOTP(false);
     setCopiedVerify(false);
-  }, [message?.id, defaultAllowRemoteImages]);
+  }, [message?.id, remoteImagePolicy, accountProxyMode]);
 
   useEffect(() => {
     if (!message) return;
@@ -309,14 +328,19 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     setTimeout(() => setCopiedOTP(false), 1800);
   };
 
-  const iframeSrc = buildMailSandboxUrl({
-    messageId: retainedMsg.id,
-    translatedMode: mode === 'orig' ? 'off' : mode,
-    transRev,
-    dark: effectiveMailDark,
-    allowRemoteImages,
-    hostApp,
-  });
+  const iframeSrc = (() => {
+    const base = buildMailSandboxUrl({
+      messageId: retainedMsg.id,
+      translatedMode: mode === 'orig' ? 'off' : mode,
+      transRev,
+      dark: effectiveMailDark,
+      allowRemoteImages,
+      hostApp,
+    });
+    if (remoteImageMode === 'strict') return base;
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}remote_img=${remoteImageMode}`;
+  })();
 
   const nonInlineAttachments = (retainedMsg.attachments || []).filter(
     (att) => !att.is_inline
@@ -413,9 +437,29 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
             {retainedMsg.has_remote_images && (
               <button
                 type="button"
-                onClick={() => setAllowRemoteImages((v) => !v)}
+                onClick={() =>
+                  setRemoteImageMode((m) =>
+                    isCustomProxyAccount
+                      ? m === 'proxy'
+                        ? 'strict'
+                        : 'proxy'
+                      : m === 'strict'
+                      ? 'always'
+                      : 'strict'
+                  )
+                }
                 title={
-                  allowRemoteImages
+                  isCustomProxyAccount
+                    ? remoteImageMode === 'proxy'
+                      ? tr(
+                          '当前已通过该账号独立代理加载图片，点击重新屏蔽',
+                          'Images loaded via account proxy; click to block again'
+                        )
+                      : tr(
+                          '零外联：独立代理邮箱默认拦截外部图片，点击经账号代理加载',
+                          'Zero outbound: click to load images via account proxy'
+                        )
+                    : allowRemoteImages
                     ? tr(
                         '当前已加载外部图片，点击可临时屏蔽本封外链图',
                         'Remote images loaded; click to block external images for this email'
@@ -437,7 +481,11 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
                   <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
                 )}
                 <span className="hidden sm:inline">
-                  {allowRemoteImages
+                  {isCustomProxyAccount
+                    ? remoteImageMode === 'proxy'
+                      ? tr('重新屏蔽', 'Block Again')
+                      : tr('经代理加载', 'Load via Proxy')
+                    : allowRemoteImages
                     ? tr('屏蔽外链图', 'Block Images')
                     : tr('显示图片', 'Load Images')}
                 </span>
@@ -637,7 +685,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
           <MailSandboxFrame
             frameKey={`${retainedMsg.id}-${mode}-${transRev}-${
               effectiveMailDark ? 'dark' : 'light'
-            }-${allowRemoteImages ? 'img1' : 'img0'}-${hostApp ? 'host1' : 'host0'}`}
+            }-${remoteImageMode}-${hostApp ? 'host1' : 'host0'}`}
             contentIdentity={String(retainedMsg.id)}
             title={`tg-html-${retainedMsg.id}`}
             src={iframeSrc}

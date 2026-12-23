@@ -236,6 +236,7 @@ func NewRedirectSigner() *RedirectSigner {
 
 // SignURL 对合法的外部 http(s) / mailto 链接签发同源安全跳转路径
 func (rs *RedirectSigner) SignURL(rawURL string) string {
+	rawURL = StripTrackingParamsPreservingOrder(rawURL)
 	cleaned, ok := SanitizeExternalURL(rawURL)
 	if !ok || rs == nil {
 		return ""
