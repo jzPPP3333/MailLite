@@ -20,6 +20,12 @@ import (
 	"mailbox-hub/internal/store"
 )
 
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
 func TestBarkSSRFBlockingAndPrivateSelfHostAllowed(t *testing.T) {
 	blocked := []string{
 		"",
@@ -252,7 +258,7 @@ func TestTGBotPollerReloadAndStopRaceFree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(func() { _ = st.Close() })
 
 	validToken := "112233445:AAHTestPollerToken_01"
 	if err := st.SaveSettings(store.SystemSettings{
@@ -264,27 +270,13 @@ func TestTGBotPollerReloadAndStopRaceFree(t *testing.T) {
 	}
 
 	var (
-		inFlight      atomic.Int32
-		maxInFlight   atomic.Int32
-		totalPolls    atomic.Int32
-		firstPollHit  = make(chan struct{}, 1)
+		inFlight     atomic.Int32
+		maxInFlight  atomic.Int32
+		totalPolls   atomic.Int32
+		firstPollHit = make(chan struct{}, 1)
 	)
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cur := inFlight.Add(1)
-		defer inFlight.Add(-1)
-		for {
-			prev := maxInFlight.Load()
-			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
-				break
-			}
-		}
-		if totalPolls.Add(1) == 1 {
-			select {
-			case firstPollHit <- struct{}{}:
-			default:
-			}
-		}
 		// 模拟长轮询阻塞，直到客户端取消 context 或短暂超时
 		select {
 		case <-r.Context().Done():
@@ -294,14 +286,35 @@ func TestTGBotPollerReloadAndStopRaceFree(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true,"result":[]}`))
 		}
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
 	origBase := tgAPIBase
 	origFactory := newTGHTTPClient
 	tgAPIBase = ts.URL
 	newTGHTTPClient = func(_ string) (*http.Client, error) {
+		baseTr := &http.Transport{}
 		return &http.Client{
-			Transport: &http.Transport{},
+			Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				if totalPolls.Add(1) == 1 {
+					select {
+					case firstPollHit <- struct{}{}:
+					default:
+					}
+				}
+				resp, rtErr := baseTr.RoundTrip(req)
+				if rtErr != nil {
+					baseTr.CloseIdleConnections()
+				}
+				return resp, rtErr
+			}),
 		}, nil
 	}
 	t.Cleanup(func() {
@@ -310,6 +323,7 @@ func TestTGBotPollerReloadAndStopRaceFree(t *testing.T) {
 	})
 
 	poller := NewTGBotPoller(st, nil)
+	t.Cleanup(poller.Stop)
 	poller.Reload()
 
 	select {
