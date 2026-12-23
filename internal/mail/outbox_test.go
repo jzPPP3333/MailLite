@@ -562,6 +562,90 @@ func TestOutboxStartupResetsStaleSending(t *testing.T) {
 	}
 }
 
+func TestOutboxSummaryResolvesAndPinsSenderIdentity(t *testing.T) {
+	env := newOutboxTestEnv(t)
+	const aliasEmail = "alias@company.test"
+	const replyEmail = "reply@company.test"
+	if _, err := env.st.CreateAccountIdentity(env.accID, store.AccountIdentityInput{
+		Email:       aliasEmail,
+		DisplayName: "Alias Sender",
+		ReplyTo:     replyEmail,
+		IsDefault:   true,
+	}); err != nil {
+		t.Fatalf("CreateAccountIdentity 失败: %v", err)
+	}
+
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	sum, err := env.mgr.EnqueueOutbox(context.Background(), mail.EnqueueOutboxInput{
+		SendMailInput: mail.SendMailInput{
+			AccountID: env.accID,
+			To:        "receiver@example.com",
+			Subject:   "定时发件摘要发件人",
+			TextBody:  "scheduled body",
+		},
+		DeliverAt: future,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueOutbox 失败: %v", err)
+	}
+	if sum.FromEmail != aliasEmail {
+		t.Fatalf("入队摘要 from_email 应为解析后的默认身份 %q，实际 %q", aliasEmail, sum.FromEmail)
+	}
+	got, err := env.st.GetOutboxItemSummary(sum.ID)
+	if err != nil {
+		t.Fatalf("GetOutboxItemSummary 失败: %v", err)
+	}
+	if got.FromEmail != aliasEmail {
+		t.Fatalf("查询摘要 from_email 应为 %q，实际 %q", aliasEmail, got.FromEmail)
+	}
+	pending, err := env.st.ListOutboxItems("pending", 20)
+	if err != nil {
+		t.Fatalf("ListOutboxItems 失败: %v", err)
+	}
+	found := false
+	for i := range pending {
+		if pending[i].ID == sum.ID {
+			found = true
+			if pending[i].FromEmail != aliasEmail {
+				t.Fatalf("待发列表 from_email 应为 %q，实际 %q", aliasEmail, pending[i].FromEmail)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("待发列表中未找到队列项 #%d", sum.ID)
+	}
+	if _, _, err := env.mgr.CancelOutbox(sum.ID); err != nil {
+		t.Fatalf("取消定时任务失败: %v", err)
+	}
+
+	// 使用已固化的默认身份投递一封定时邮件，验证实际 SMTP 发件人同样是该身份
+	deliverAt := time.Now().Add(150 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+	deliverSum, err := env.mgr.EnqueueOutbox(context.Background(), mail.EnqueueOutboxInput{
+		SendMailInput: mail.SendMailInput{
+			AccountID: env.accID,
+			To:        "receiver@example.com",
+			Subject:   "定时发件身份投递",
+			TextBody:  "scheduled delivery body",
+		},
+		DeliverAt: deliverAt,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueOutbox 定时投递失败: %v", err)
+	}
+	if deliverSum.FromEmail != aliasEmail {
+		t.Fatalf("定时投递摘要 from_email 应为 %q，实际 %q", aliasEmail, deliverSum.FromEmail)
+	}
+	waitOutboxStatus(t, env.st, deliverSum.ID, "sent", 8*time.Second)
+	waitSMTPCount(t, env.smtp, 1, 5*time.Second)
+	raw := string(env.smtp.message(0))
+	if !strings.Contains(raw, aliasEmail) {
+		t.Fatalf("投递邮件 From 头应使用解析后的别名身份 %q，实际原始邮件: %s", aliasEmail, raw)
+	}
+	if !strings.Contains(raw, replyEmail) {
+		t.Fatalf("投递邮件应保留入队时解析的 Reply-To %q，实际原始邮件: %s", replyEmail, raw)
+	}
+}
+
 func TestOutboxHTTP409WhenAlreadySent(t *testing.T) {
 	env := newOutboxTestEnv(t)
 	cfg := &config.Config{

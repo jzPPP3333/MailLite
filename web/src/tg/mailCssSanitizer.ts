@@ -1,3 +1,5 @@
+import { stripTrackingParamsPreservingOrder } from '../utils/trackingStrip.ts';
+
 const NAMED_CSS_RGB: Record<string, [number, number, number]> = {
   white: [255, 255, 255],
   whitesmoke: [245, 245, 245],
@@ -1518,7 +1520,9 @@ export function resolveRemoteImageSource(
     if (mode === 'proxy') {
       result.clearedSrcset = true;
       if (messageId > 0) {
-        result.src = `/api/messages/${messageId}/proxy-image?url=${encodeURIComponent(normalized)}`;
+        // 代理拉取前保序剥离追踪参数，与后端 StripTrackingParamsPreservingOrder 保持一致
+        const proxyTarget = stripTrackingParamsPreservingOrder(normalized);
+        result.src = `/api/messages/${messageId}/proxy-image?url=${encodeURIComponent(proxyTarget)}`;
         result.proxied = true;
       } else {
         result.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';

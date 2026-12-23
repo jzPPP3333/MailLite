@@ -67,6 +67,34 @@ import { resolveRemoteImageSource } from '../src/tg/mailCssSanitizer.ts';
     proxyRes.src,
     `/api/messages/88/proxy-image?url=${encodeURIComponent('https://cdn.example/banner.webp')}`
   );
+
+  const trackedProxyRes = resolveRemoteImageSource(
+    'https://cdn.example/banner.webp?utm_source=mail&w=600&fbclid=xyz#hero',
+    88,
+    'proxy',
+    { width: '600', height: '200', style: null },
+    () => ''
+  );
+  assert.equal(trackedProxyRes.proxied, true);
+  assert.equal(
+    trackedProxyRes.src,
+    `/api/messages/88/proxy-image?url=${encodeURIComponent('https://cdn.example/banner.webp?w=600#hero')}`
+  );
+
+  const presignedProxyUrl =
+    'https://bucket.s3.amazonaws.com/banner.png?X-Amz-Algorithm=AWS4-HMAC-SHA256&utm_source=keep&X-Amz-Signature=abc';
+  const presignedProxyRes = resolveRemoteImageSource(
+    presignedProxyUrl,
+    88,
+    'proxy',
+    { width: '600', height: '200', style: null },
+    () => ''
+  );
+  assert.equal(presignedProxyRes.proxied, true);
+  assert.equal(
+    presignedProxyRes.src,
+    `/api/messages/88/proxy-image?url=${encodeURIComponent(presignedProxyUrl)}`
+  );
 }
 
 console.log('trackingStripAndMediaPolicy tests passed');
