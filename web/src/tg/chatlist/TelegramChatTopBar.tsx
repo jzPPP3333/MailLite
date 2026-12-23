@@ -1287,39 +1287,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 )}
               </button>
 
-              {onMarkAllChatsRead && (
-                <button
-                  type="button"
-                  disabled={markingAllChatsRead}
-                  onClick={() => {
-                    setAppMenuOpen(false);
-                    void onMarkAllChatsRead();
-                  }}
-                  title={tr(
-                    `一键将「${markAllReadScopeHint}」范围内的未读标为已读`,
-                    `Mark all unread in "${markAllReadScopeHint}" as read`
-                  )}
-                  className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] ${
-                    markingAllChatsRead ? 'opacity-50 cursor-default' : 'cursor-pointer'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2.5 min-w-0">
-                    <CheckCheck className="w-3.5 h-3.5 text-tg-accent shrink-0" />
-                    <span className="truncate">
-                      {tr('一键全部已读', 'Mark all as read')}
-                      <span className="text-[10px] text-[#8e8e93] ml-1">
-                        {markAllReadScopeHint}
-                      </span>
-                    </span>
-                  </span>
-                  {markAllReadScopeUnread > 0 && (
-                    <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft text-[10px] font-semibold tabular-nums">
-                      {markAllReadScopeUnread > 99 ? '99+' : markAllReadScopeUnread}
-                    </span>
-                  )}
-                </button>
-              )}
-
               {viewMode === 'sender' && onToggleThreadSelectionMode && (
                 <button
                   type="button"
@@ -1889,7 +1856,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
             )}
           </div>
 
-          {/* 右侧固定双子胶囊微仪组：左侧「经典三栏 (/)」一键切换 + 右侧单形态灵动岛（三圆圈 ⇄ 微缩卡片 ⇄ 新鲜验证码一键复制） */}
+          {/* 右侧固定停靠微仪组：「一键已读」+「经典三栏 (/)」一键切换 + 单形态灵动岛（三圆圈 ⇄ 微缩卡片 ⇄ 新鲜验证码一键复制） */}
           {(() => {
             const hasPinnedIsland = Boolean(canShowPinnedStrip && onTogglePinnedStrip);
             const dots =
@@ -1908,6 +1875,16 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
               : 'dots';
             const isLongOtp = rawOtpCode.length > 6;
             const yieldClassicForOtp = hasPinnedIsland && islandMode === 'otp';
+            const markAllReadTitle =
+              markAllReadScopeUnread > 0
+                ? tr(
+                    `一键将「${markAllReadScopeHint}」范围内的 ${markAllReadScopeUnread} 封未读标为已读`,
+                    `Mark ${markAllReadScopeUnread} unread in "${markAllReadScopeHint}" as read`
+                  )
+                : tr(
+                    `一键将「${markAllReadScopeHint}」范围内的未读标为已读`,
+                    `Mark all unread in "${markAllReadScopeHint}" as read`
+                  );
             return (
               <div
                 data-tg-right-twin-dock="independent"
@@ -1916,6 +1893,39 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                   yieldClassicForOtp ? 'gap-0' : 'gap-1.5'
                 }`}
               >
+                {onMarkAllChatsRead && (
+                  <button
+                    type="button"
+                    data-tg-mark-all-read="1"
+                    disabled={markingAllChatsRead || yieldClassicForOtp}
+                    tabIndex={yieldClassicForOtp ? -1 : 0}
+                    aria-hidden={yieldClassicForOtp || undefined}
+                    onClick={(e) => {
+                      if (yieldClassicForOtp || markingAllChatsRead) return;
+                      triggerMicroFeedback(e.currentTarget, 'check');
+                      setChatMenuOpen(false);
+                      setMailboxMenuOpen(false);
+                      setAppMenuOpen(false);
+                      void onMarkAllChatsRead();
+                    }}
+                    title={markAllReadTitle}
+                    aria-label={markAllReadTitle}
+                    className={`group/markread inline-flex items-center justify-center h-6.5 rounded-full bg-black/[0.055] hover:bg-black/[0.095] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[#52525b] hover:text-[#18181b] dark:text-[#a6a8b0] dark:hover:text-white transition-[width,opacity,transform,background-color,color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 shrink-0 select-none overflow-hidden ${
+                      yieldClassicForOtp
+                        ? 'w-0 opacity-0 scale-75 pointer-events-none'
+                        : markingAllChatsRead
+                        ? 'w-6.5 opacity-45 scale-100 cursor-default'
+                        : 'w-6.5 opacity-100 scale-100 cursor-pointer'
+                    }`}
+                  >
+                    <CheckCheck
+                      className={`w-[13px] h-[13px] shrink-0 stroke-[1.9] transition-transform duration-150 group-hover/markread:scale-[1.06] ${
+                        markingAllChatsRead ? 'animate-pulse' : ''
+                      }`}
+                    />
+                  </button>
+                )}
+
                 <a
                   href="/"
                   data-tg-classic-entry="1"
