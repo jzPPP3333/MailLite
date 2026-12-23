@@ -217,6 +217,27 @@ func (m *Manager) sendMailViaMicrosoftGraph(ctx context.Context, acc *store.Acco
 			name = "attachment"
 		}
 		size := att.byteSize()
+		if size <= 0 {
+			// Graph 的 createUploadSession 拒绝 size=0 的附件（400）；0 字节附件改为直接创建 fileAttachment 挂载到草稿
+			contentType := strings.TrimSpace(att.contentType)
+			if contentType == "" {
+				contentType = "application/octet-stream"
+			}
+			zeroPayload := map[string]any{
+				"@odata.type":  "#microsoft.graph.fileAttachment",
+				"name":         name,
+				"contentType":  contentType,
+				"contentBytes": "",
+			}
+			zResp, zBody, zErr := gc.doJSON(ctx, http.MethodPost, draftURL+"/attachments", zeroPayload, jsonHeaders)
+			if zErr != nil {
+				return zErr
+			}
+			if zResp.StatusCode < 200 || zResp.StatusCode >= 300 {
+				return fmt.Errorf("Graph 创建 0 字节附件失败: %s", graphResponseError(zResp.StatusCode, zBody))
+			}
+			continue
+		}
 		sessionPayload := map[string]any{
 			"AttachmentItem": map[string]any{
 				"attachmentType": "file",

@@ -284,33 +284,91 @@ func buildSafeNotifyHTTPClient() *http.Client {
 	}
 }
 
-func buildSafeNotifyHTTPClientWithProxy(proxyURL string) (*http.Client, error) {
+// resolveNotifyPinnedTarget 预解析并校验推送目标公网 IP:Port，用于代理模式连接层 IP 钉死
+func resolveNotifyPinnedTarget(ctx context.Context, target *url.URL) (netip.AddrPort, string, error) {
+	if target == nil {
+		return netip.AddrPort{}, "", errors.New("缺少推送目标地址")
+	}
+	host := strings.Trim(strings.TrimSpace(target.Hostname()), "[]")
+	if host == "" {
+		return netip.AddrPort{}, "", errors.New("推送地址缺少有效主机名")
+	}
+	portStr := strings.TrimSpace(target.Port())
+	if portStr == "" {
+		if strings.EqualFold(target.Scheme, "https") {
+			portStr = "443"
+		} else {
+			portStr = "80"
+		}
+	}
+	portNum, pErr := strconv.Atoi(portStr)
+	if pErr != nil || portNum < 1 || portNum > 65535 {
+		return netip.AddrPort{}, "", fmt.Errorf("推送地址端口无效: %s", portStr)
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if cErr := checkNotifyAddr(ip); cErr != nil {
+			return netip.AddrPort{}, "", cErr
+		}
+		return netip.AddrPortFrom(ip, uint16(portNum)), strings.ToLower(host), nil
+	}
+	lookupCtx, cancel := context.WithTimeout(ctxOrBackground(ctx), 5*time.Second)
+	defer cancel()
+	ips, err := notifyLookupNetIP(lookupCtx, host)
+	if err != nil {
+		return netip.AddrPort{}, "", fmt.Errorf("解析推送目标主机失败: %w", err)
+	}
+	if len(ips) == 0 {
+		return netip.AddrPort{}, "", errors.New("推送目标主机未解析到任何 IP")
+	}
+	var pinned netip.Addr
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if cErr := checkNotifyAddr(ip); cErr != nil {
+			return netip.AddrPort{}, "", cErr
+		}
+		if !pinned.IsValid() {
+			pinned = ip
+		}
+	}
+	return netip.AddrPortFrom(pinned, uint16(portNum)), strings.ToLower(host), nil
+}
+
+// buildSafeNotifyHTTPClientWithProxy 构造经代理推送的客户端：直连与代理（HTTP/HTTPS/SOCKS5）均在连接层
+// 钉死预验证的公网 IP:Port 并在本机完成 TLS SNI 校验，消除代理侧二次 DNS 解析与私网 SSRF 风险。
+// target 为本次推送经 validateNotifyTargetURL 预校验过的目标地址。
+func buildSafeNotifyHTTPClientWithProxy(proxyURL string, target *url.URL) (*http.Client, error) {
 	p := strings.TrimSpace(proxyURL)
 	if p == "" {
 		return nil, nil
 	}
-	baseClient := buildSafeNotifyHTTPClient()
-	var safeDial func(ctx context.Context, network, addr string) (net.Conn, error)
-	if baseTr, ok := baseClient.Transport.(*http.Transport); ok && baseTr != nil {
-		safeDial = baseTr.DialContext
-	}
-	cli, err := httputil.NewProxyClient(p, 12*time.Second, safeDial)
+	ap, pinnedHost, err := resolveNotifyPinnedTarget(context.Background(), target)
 	if err != nil {
 		return nil, err
 	}
-	if tr, ok := cli.Transport.(*http.Transport); ok && tr != nil && tr.Proxy == nil && tr.DialContext != nil {
-		socksDial := tr.DialContext
-		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, splitErr := net.SplitHostPort(addr)
-			if splitErr != nil {
-				return nil, splitErr
-			}
-			// net.SplitHostPort 拆出的是裸 IPv6 字面量，必须经 net.JoinHostPort 补方括号才能构造合法 URL
-			if _, vErr := validateNotifyTargetURL(ctx, "https://"+net.JoinHostPort(host, "443")); vErr != nil {
-				return nil, vErr
-			}
-			return socksDial(ctx, network, addr)
+	resolvePinned := func(host string) (netip.AddrPort, error) {
+		if strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")) != pinnedHost {
+			return netip.AddrPort{}, fmt.Errorf("主机 %s 未通过推送公网 IP 预检", host)
 		}
+		if cErr := checkNotifyAddr(ap.Addr()); cErr != nil {
+			return netip.AddrPort{}, cErr
+		}
+		return ap, nil
+	}
+	directControl := func(network, address string, _ syscall.RawConn) error {
+		addrPort, parseErr := netip.ParseAddrPort(address)
+		if parseErr != nil {
+			return parseErr
+		}
+		return checkNotifyAddr(addrPort.Addr())
+	}
+	rt, err := httputil.NewPinnedPublicTransport(p, resolvePinned, directControl)
+	if err != nil {
+		return nil, err
+	}
+	cli := &http.Client{
+		Transport: rt,
+		Timeout:   12 * time.Second,
 	}
 	cli.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -393,7 +451,7 @@ func SendNtfyNotifications(ctx context.Context, msgs []store.MessageSummary, cfg
 	}
 	var cli *http.Client
 	if strings.TrimSpace(cfg.ProxyURL) != "" {
-		pCli, pErr := buildSafeNotifyHTTPClientWithProxy(cfg.ProxyURL)
+		pCli, pErr := buildSafeNotifyHTTPClientWithProxy(cfg.ProxyURL, target)
 		if pErr != nil {
 			return fmt.Errorf("初始化 NTFY 代理客户端失败: %w", pErr)
 		}
@@ -485,7 +543,7 @@ func SendWebhookNotifications(ctx context.Context, msgs []store.MessageSummary, 
 	}
 	var cli *http.Client
 	if strings.TrimSpace(cfg.ProxyURL) != "" {
-		pCli, pErr := buildSafeNotifyHTTPClientWithProxy(cfg.ProxyURL)
+		pCli, pErr := buildSafeNotifyHTTPClientWithProxy(cfg.ProxyURL, target)
 		if pErr != nil {
 			return fmt.Errorf("初始化 Webhook 代理客户端失败: %w", pErr)
 		}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -669,24 +670,151 @@ func (s *Store) replaceBackupIdentities(accountID int64, list []normalizedBackup
 	return nil
 }
 
+// accountRowSnapshot 保存账号行在覆盖导入前的完整列快照，用于任一步骤失败时原子补偿回滚
+type accountRowSnapshot struct {
+	cols []string
+	vals []any
+}
+
+// accountIdentitySnapshot 保存发件身份在覆盖导入前的快照
+type accountIdentitySnapshot struct {
+	email       string
+	displayName string
+	replyTo     string
+	signature   string
+	isDefault   int
+	sortOrder   int
+	createdAt   any
+}
+
+func (s *Store) snapshotAccountRow(accountID int64) (*accountRowSnapshot, error) {
+	rows, err := s.writeDB.Query(`SELECT * FROM accounts WHERE id = ?`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	if !rows.Next() {
+		if rErr := rows.Err(); rErr != nil {
+			return nil, rErr
+		}
+		return nil, sql.ErrNoRows
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if err := rows.Scan(ptrs...); err != nil {
+		return nil, err
+	}
+	return &accountRowSnapshot{cols: cols, vals: vals}, nil
+}
+
+func (s *Store) snapshotAccountIdentities(accountID int64) ([]accountIdentitySnapshot, error) {
+	rows, err := s.writeDB.Query(`
+		SELECT email, display_name, reply_to, signature, is_default, sort_order, created_at
+		FROM account_identities WHERE account_id = ? ORDER BY id ASC
+	`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []accountIdentitySnapshot
+	for rows.Next() {
+		var snap accountIdentitySnapshot
+		if err := rows.Scan(&snap.email, &snap.displayName, &snap.replyTo, &snap.signature, &snap.isDefault, &snap.sortOrder, &snap.createdAt); err != nil {
+			return nil, err
+		}
+		out = append(out, snap)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// restoreAccountBackupState 在单个事务内把账号行与发件身份恢复到覆盖导入前的快照
+func (s *Store) restoreAccountBackupState(accountID int64, acct *accountRowSnapshot, identities []accountIdentitySnapshot) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if acct != nil {
+		sets := make([]string, 0, len(acct.cols))
+		args := make([]any, 0, len(acct.cols)+1)
+		for i, col := range acct.cols {
+			if strings.EqualFold(col, "id") {
+				continue
+			}
+			sets = append(sets, col+" = ?")
+			args = append(args, acct.vals[i])
+		}
+		if len(sets) > 0 {
+			args = append(args, accountID)
+			if _, err := tx.Exec(`UPDATE accounts SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM account_identities WHERE account_id = ?`, accountID); err != nil {
+		return err
+	}
+	for _, it := range identities {
+		if _, err := tx.Exec(`
+			INSERT INTO account_identities(account_id, email, display_name, reply_to, signature, is_default, sort_order, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		`, accountID, it.email, it.displayName, it.replyTo, it.signature, it.isDefault, it.sortOrder, it.createdAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) overwriteAccountFromBackup(existingID int64, in AccountInput, entry BackupAccountEntry) (*Account, error) {
 	normalizedIdentities, err := normalizeBackupIdentities(entry.Identities)
 	if err != nil {
 		return nil, err
 	}
-	// 备份中未携带独立 SMTP 密码时，UpdateAccount 会把空串视为“保留旧密文”；
-	// 覆盖导入必须显式 CLEAR 清掉残留的 encrypted_smtp_password，保证账号状态与备份一致
-	if strings.TrimSpace(in.SMTPPassword) == "" {
-		if existing, gErr := s.GetAccount(existingID); gErr == nil && existing != nil && strings.TrimSpace(existing.EncryptedSMTPPassword) != "" {
-			in.SMTPPassword = "CLEAR"
-		}
-	}
-	updated, err := s.UpdateAccount(existingID, in)
+	existing, err := s.GetAccount(existingID)
 	if err != nil {
 		return nil, err
 	}
+	acctSnap, err := s.snapshotAccountRow(existingID)
+	if err != nil {
+		return nil, fmt.Errorf("快照账号旧状态失败: %w", err)
+	}
+	identSnap, err := s.snapshotAccountIdentities(existingID)
+	if err != nil {
+		return nil, fmt.Errorf("快照发件身份旧状态失败: %w", err)
+	}
+	// 覆盖导入由「更新账号 → 替换身份 → 清理旧凭据」三步独立写库组成；任一步失败都必须补偿回滚到旧快照，
+	// 避免出现账号已改而身份/凭据半更新的中间态
+	rollback := func(cause error) (*Account, error) {
+		if rErr := s.restoreAccountBackupState(existingID, acctSnap, identSnap); rErr != nil {
+			return nil, fmt.Errorf("%v（回滚账号旧状态失败: %w）", cause, rErr)
+		}
+		return nil, cause
+	}
+	// 备份中未携带独立 SMTP 密码时，UpdateAccount 会把空串视为“保留旧密文”；
+	// 覆盖导入必须显式 CLEAR 清掉残留的 encrypted_smtp_password，保证账号状态与备份一致
+	if strings.TrimSpace(in.SMTPPassword) == "" && existing != nil && strings.TrimSpace(existing.EncryptedSMTPPassword) != "" {
+		in.SMTPPassword = "CLEAR"
+	}
+	updated, err := s.UpdateAccount(existingID, in)
+	if err != nil {
+		return rollback(err)
+	}
 	if err := s.replaceBackupIdentities(existingID, normalizedIdentities); err != nil {
-		return nil, err
+		return rollback(err)
 	}
 	// 当覆盖导入切换了认证类型且新备份未携带另一模式的冗余凭据时，清理旧模式残留密文，保持账号状态纯净
 	clearOldOAuth := updated.AuthType == AuthTypePassword && (entry.OAuth == nil || strings.TrimSpace(entry.OAuth.RefreshToken) == "")
@@ -702,7 +830,7 @@ func (s *Store) overwriteAccountFromBackup(existingID int64, in AccountInput, en
 		}
 		s.writeMu.Unlock()
 		if cleanErr != nil {
-			return nil, fmt.Errorf("清理账号旧认证凭据失败: %w", cleanErr)
+			return rollback(fmt.Errorf("清理账号旧认证凭据失败: %w", cleanErr))
 		}
 		return s.GetAccount(existingID)
 	}

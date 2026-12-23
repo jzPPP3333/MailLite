@@ -839,14 +839,44 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			domain == "partner.outlook.cn" ||
 			isMicrosoftOfficialIMAPHost(host)
 	}
+	start := time.Now()
+	graphProbeFailure := func(gErr error) TestConnectionResult {
+		return TestConnectionResult{
+			Success:        false,
+			EffectiveRoute: routeDesc,
+			AuthType:       authType,
+			TransportUsed:  "graph_api",
+			LatencyMs:      time.Since(start).Milliseconds(),
+			Error:          "Microsoft Graph 连接失败: " + gErr.Error(),
+		}
+	}
 	graphProbe := func() (TestConnectionResult, bool) {
 		if authType != store.AuthTypeOAuth2 || !isMSContext {
 			return TestConnectionResult{}, false
 		}
+		// 仅显式 preferred_transport=graph 时把 Graph 探活失败当作最终结果（绝不静默跌落 IMAP）；
+		// 普通 OAuth 账号仍沿用原回退策略，Graph 探活失败时交由后续 IMAP/OAuth 流程给出更贴合账号情况的错误。
+		hardFail := preferredTransport == "graph"
 		if existingAcc != nil {
-			return m.probeMicrosoftGraphInbox(ctx, existingAcc, routeDesc, authType, time.Now())
+			res, ok, gErr := m.probeMicrosoftGraphInbox(ctx, existingAcc, routeDesc, authType, time.Now())
+			if !ok {
+				if hardFail {
+					return graphProbeFailure(errors.New("当前账号不满足 Microsoft Graph 探活条件")), true
+				}
+				return TestConnectionResult{}, false
+			}
+			if gErr != nil {
+				if !hardFail {
+					return TestConnectionResult{}, false
+				}
+				return graphProbeFailure(gErr), true
+			}
+			return res, true
 		}
 		if !hasInlineOAuth {
+			if hardFail {
+				return graphProbeFailure(errors.New("缺少 OAuth 授权凭据，无法完成 Microsoft Graph 探活")), true
+			}
 			return TestConnectionResult{}, false
 		}
 		// 未入库行内 OAuth2：使用内存态临时凭据完成 Graph 受众换票与收件箱探活，绝不写数据库
@@ -869,7 +899,16 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			OAuthExpiresAt:    in.OAuthExpiresAt,
 		}
 		cred, cErr := m.ResolveInlineMicrosoftGraphCredentials(ctx, &tmpIn)
-		if cErr != nil || cred == nil || strings.TrimSpace(cred.GraphAccessToken) == "" {
+		if cErr != nil {
+			if hardFail {
+				return graphProbeFailure(cErr), true
+			}
+			return TestConnectionResult{}, false
+		}
+		if cred == nil || strings.TrimSpace(cred.GraphAccessToken) == "" {
+			if hardFail {
+				return graphProbeFailure(errors.New("未能获取 Microsoft Graph 访问令牌，请重新完成授权")), true
+			}
 			return TestConnectionResult{}, false
 		}
 		virtualAcc := &store.Account{
@@ -882,12 +921,24 @@ func (m *Manager) TestConnection(ctx context.Context, in TestConnectionInput) Te
 			ProxyMode:     proxyMode,
 			CustomProxy:   customProxy,
 		}
-		return m.probeMicrosoftGraphInboxWithToken(ctx, virtualAcc, cred.GraphAccessToken, routeDesc, authType, time.Now())
+		res, ok, gErr := m.probeMicrosoftGraphInboxWithToken(ctx, virtualAcc, cred.GraphAccessToken, routeDesc, authType, time.Now())
+		if !ok {
+			if hardFail {
+				return graphProbeFailure(errors.New("当前账号不满足 Microsoft Graph 探活条件")), true
+			}
+			return TestConnectionResult{}, false
+		}
+		if gErr != nil {
+			if !hardFail {
+				return TestConnectionResult{}, false
+			}
+			return graphProbeFailure(gErr), true
+		}
+		return res, true
 	}
 
-	start := time.Now()
 	if authType == store.AuthTypeOAuth2 && isMSContext && preferredTransport == "graph" {
-		// 显式 Graph 传输账号只验证 Graph 受众令牌，避免提前触发无关的 Outlook IMAP 刷新失败
+		// 显式 preferred_transport=graph 账号只走 Graph 探活：失败时直接返回 Graph 错误，绝不静默跌落 IMAP
 		if res, ok := graphProbe(); ok {
 			res.LatencyMs = time.Since(start).Milliseconds()
 			return res

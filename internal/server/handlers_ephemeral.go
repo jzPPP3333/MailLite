@@ -18,6 +18,8 @@ const (
 	ephemeralMaxAccounts   = 10
 	ephemeralMaxMsgPerAcct = 10
 	ephemeralDefaultLimit  = 5
+	// 合法账号上限之外还必须限制总有效行数，避免大量无效文本行各自进入并发任务长时间占满全局唯一 ephemeralSem
+	ephemeralMaxInputLines = 50
 )
 
 type ephemeralPreviewRequest struct {
@@ -72,6 +74,10 @@ func (s *Server) handleEphemeralPreview(w http.ResponseWriter, r *http.Request) 
 	}
 	if len(validLines) == 0 {
 		writeError(w, http.StatusBadRequest, "请至少提供 1 个要快查的账号行")
+		return
+	}
+	if len(validLines) > ephemeralMaxInputLines {
+		writeError(w, http.StatusBadRequest, "无痕快查单次最多接受 50 行账号输入，请清理无效行或分批查询")
 		return
 	}
 

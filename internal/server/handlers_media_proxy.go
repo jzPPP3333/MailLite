@@ -118,6 +118,31 @@ func sanitizeProxyImageTarget(raw string) (string, bool) {
 	return u.String(), true
 }
 
+// isUnsignedProxyImageAuthorized 判定无签名 ?url= 图片代理请求是否具备访问资格：
+// 管理员会话/ForwardAuth、本机回环，或与主路由一致的局域网免密模式（AllowLAN 且无 PIN/2FA、非反代来源）
+func (s *Server) isUnsignedProxyImageAuthorized(r *http.Request) bool {
+	if s.isAdminAuthorizedRequest(r) || isLoopbackRequest(r) {
+		return true
+	}
+	if s.cfg != nil && s.cfg.RequireAuth {
+		return false
+	}
+	if s.store == nil {
+		return false
+	}
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		return false
+	}
+	if !cfg.AllowLAN || strings.TrimSpace(cfg.AccessPIN) != "" || isTOTPRequired(cfg) {
+		return false
+	}
+	if isTailscalePeer(r) || hasProxyForwardHeaders(r) {
+		return false
+	}
+	return true
+}
+
 func isSameOriginReadRequest(r *http.Request) bool {
 	if secSite := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); secSite != "" && secSite != "same-origin" && secSite != "none" {
 		return false
@@ -156,8 +181,9 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 		target = verified
 		detailMessageID = messageID
 	} else if rawURLParam := strings.TrimSpace(q.Get("url")); rawURLParam != "" {
-		// 兼容前端 NativeRichMailBody 同源会话直接携带 ?url=：要求有效同源鉴权且目标 URL 确属该邮件正文
-		if !isSameOriginReadRequest(r) || !(s.isAdminAuthorizedRequest(r) || isLoopbackRequest(r)) {
+		// 兼容前端 NativeRichMailBody 同源会话直接携带 ?url=：要求有效同源鉴权且目标 URL 确属该邮件正文；
+		// 局域网免密模式（AllowLAN 且未设置 PIN/2FA 且非反代）与主路由口径一致放行，避免 /tg 外链图片全量 403
+		if !isSameOriginReadRequest(r) || !s.isUnsignedProxyImageAuthorized(r) {
 			writeError(w, http.StatusForbidden, "未授权访问图片代理")
 			return
 		}
@@ -479,6 +505,16 @@ func messageContainsImageURL(rawHTML, target string) bool {
 		}
 		if n.Type == nethtml.ElementNode {
 			tag := strings.ToLower(n.Data)
+			// <style> 块内的 url(...) 背景图同样是邮件正文声明，旧实现只查 style 属性会误拒这类外链图片
+			if tag == "style" {
+				for c := n.FirstChild; c != nil; c = c.NextSibling {
+					if c.Type == nethtml.TextNode {
+						for _, u := range extractCSSURLsForMatch(c.Data) {
+							inspectURL(u)
+						}
+					}
+				}
+			}
 			for _, a := range n.Attr {
 				key := strings.ToLower(a.Key)
 				val := strings.TrimSpace(a.Val)
@@ -534,7 +570,8 @@ func extractCSSURLsForMatch(css string) []string {
 		for end < len(css) && css[end] != ')' {
 			end++
 		}
-		if end > len(css) {
+		if end >= len(css) {
+			// 未闭合的 url( 属于残缺 CSS，直接终止，避免把剩余整段样式文本误当成 URL 候选
 			break
 		}
 		raw := strings.TrimSpace(css[start:end])

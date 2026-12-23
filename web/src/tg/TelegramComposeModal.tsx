@@ -715,6 +715,9 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       sentFlyingRef.current = false;
       senderTouchedRef.current = false;
       setSentJustFlew(false);
+      // 每次重新打开写信弹窗都复位定时发送选项，避免上一封的定时设置泄漏到普通发信
+      setScheduleChoice('now');
+      setCustomSchedule('');
       if (panelRef.current) panelRef.current.style.opacity = '';
       if (backdropRef.current) {
         backdropRef.current.style.opacity = '';
@@ -1015,7 +1018,18 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
       preferred > 0 &&
       (fromAccountId === 0 || !accounts.some((a) => a.id === fromAccountId))
     ) {
+      // 原发件账号已被删除/停用：回退到首选账号时同步复位其身份与发件地址，避免残留旧账号的 identity/邮箱
+      const fallbackAcc = accounts.find((a) => a.id === preferred);
+      const fallbackMain = senderOptions.find(
+        (o) => o.key === `main:${preferred}` && o.accountId === preferred
+      );
       setFromAccountId(preferred);
+      setSelectedIdentityId(0);
+      setCustomFromEmail('');
+      setDynamicCatchall(null);
+      setFromEmail(fallbackMain?.email || fallbackAcc?.email || '');
+      setFromName(fallbackMain?.name || fallbackAcc?.display_name || '');
+      setReplyTo(fallbackMain?.replyTo || '');
     }
   }, [
     open,

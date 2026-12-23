@@ -223,6 +223,45 @@ func (m *Manager) cleanupOrphanOutboxStagingFiles(terminal []store.OutboxItem) {
 	}
 }
 
+// purgeStaleStagingOutbox 运行期清理超时未激活的 staging 记录并删除其对应的 q_<id>_*.enc 暂存密文
+func (m *Manager) purgeStaleStagingOutbox(maxAge time.Duration) {
+	if m == nil || m.store == nil {
+		return
+	}
+	ids, err := m.store.PurgeStaleStagingOutbox(maxAge)
+	if err != nil || len(ids) == 0 {
+		return
+	}
+	idSet := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		idSet[id] = struct{}{}
+	}
+	stagingDir := m.outboxStagingDir()
+	if stagingDir == "" {
+		return
+	}
+	entries, err := os.ReadDir(stagingDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry == nil || entry.IsDir() {
+			continue
+		}
+		matches := reOutboxStagingFile.FindStringSubmatch(entry.Name())
+		if len(matches) != 3 {
+			continue
+		}
+		id, pErr := strconv.ParseInt(matches[1], 10, 64)
+		if pErr != nil || id <= 0 {
+			continue
+		}
+		if _, ok := idSet[id]; ok {
+			_ = os.Remove(filepath.Join(stagingDir, entry.Name()))
+		}
+	}
+}
+
 func (m *Manager) resetAndStartOutboxWorker() error {
 	if m == nil || m.outboxWorker == nil || m.store == nil {
 		return nil

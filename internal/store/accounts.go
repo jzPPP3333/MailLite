@@ -843,7 +843,14 @@ func (s *Store) UpdateAccount(id int64, in AccountInput) (*Account, error) {
 			return fmt.Errorf("更新邮箱账号失败: %w", execErr)
 		}
 		if fullSyncDoneInt == 0 {
-			_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+			if fetchLimit == FullSyncFetchLimit && existing.InitialFetchLimit != FullSyncFetchLimit {
+				// 通过账号设置切换到全量同步时，必须与 RequestAccountFullSync 保持一致：
+				// 递增同步代次使在途旧会话写回失效，并清空 Graph deltaToken/nextLink，否则 Graph 账号仍沿旧游标增量拉取
+				_, _ = s.writeDB.Exec(`UPDATE accounts SET sync_epoch = COALESCE(sync_epoch, 0) + 1 WHERE id = ?`, id)
+				_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0, delta_token = '', next_link = '' WHERE account_id = ?`, id)
+			} else {
+				_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0 WHERE account_id = ?`, id)
+			}
 		}
 		return nil
 	}()

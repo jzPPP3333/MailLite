@@ -411,7 +411,37 @@ func (p *pinnedHTTPProxyRoundTripper) RoundTrip(req *http.Request) (*http.Respon
 		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	}
 
-	// RFC 9112 absolute-form：Request-Line 固定使用预验证字面量公网 IP:Port 消除代理端二次 DNS 解析，Host 头保留原始虚拟主机名
+	// Host 头必须保留原始虚拟主机名与非默认端口（req.URL.Host 含 :Port），不能只写 Hostname() 丢掉非 80 端口
+	hostHeader := strings.TrimSpace(req.Host)
+	if hostHeader == "" {
+		hostHeader = req.URL.Host
+	}
+	if hostHeader == "" {
+		hostHeader = origHost
+	}
+	if strings.ContainsAny(hostHeader, "\r\n\t ") {
+		_ = conn.Close()
+		return nil, fmt.Errorf("非法 Host 请求头")
+	}
+
+	// 请求体：已知长度直接流式透传并补 Content-Length；长度未知时先完整读入内存再显式声明字节数，
+	// 不能像旧实现那样只写请求头而丢弃 req.Body（否则经 HTTP 代理的 POST/OAuth/推送请求全部丢载荷）
+	var bodyBytes []byte
+	hasStreamBody := false
+	if req.Body != nil && req.Body != http.NoBody {
+		if req.ContentLength > 0 {
+			hasStreamBody = true
+		} else {
+			buf, bErr := io.ReadAll(io.LimitReader(req.Body, 8<<20))
+			if bErr != nil {
+				_ = conn.Close()
+				return nil, bErr
+			}
+			bodyBytes = buf
+		}
+	}
+
+	// RFC 9112 absolute-form：Request-Line 固定使用预验证字面量公网 IP:Port 消除代理端二次 DNS 解析，Host 头保留原始虚拟主机名与端口
 	var wire strings.Builder
 	method := req.Method
 	if method == "" {
@@ -422,8 +452,17 @@ func (p *pinnedHTTPProxyRoundTripper) RoundTrip(req *http.Request) (*http.Respon
 	wire.WriteString(ap.String())
 	wire.WriteString(req.URL.RequestURI())
 	wire.WriteString(" HTTP/1.1\r\nHost: ")
-	wire.WriteString(origHost)
+	wire.WriteString(hostHeader)
 	wire.WriteString("\r\nConnection: close\r\n")
+	if hasStreamBody {
+		wire.WriteString("Content-Length: ")
+		wire.WriteString(strconv.FormatInt(req.ContentLength, 10))
+		wire.WriteString("\r\n")
+	} else if bodyBytes != nil {
+		wire.WriteString("Content-Length: ")
+		wire.WriteString(strconv.Itoa(len(bodyBytes)))
+		wire.WriteString("\r\n")
+	}
 	if p.proxyURL.User != nil {
 		pwd, _ := p.proxyURL.User.Password()
 		cred := base64.StdEncoding.EncodeToString([]byte(p.proxyURL.User.Username() + ":" + pwd))
@@ -432,7 +471,8 @@ func (p *pinnedHTTPProxyRoundTripper) RoundTrip(req *http.Request) (*http.Respon
 		wire.WriteString("\r\n")
 	}
 	for k, vals := range req.Header {
-		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Connection") || strings.EqualFold(k, "Proxy-Authorization") {
+		if strings.EqualFold(k, "Host") || strings.EqualFold(k, "Connection") || strings.EqualFold(k, "Proxy-Authorization") ||
+			strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Transfer-Encoding") {
 			continue
 		}
 		for _, v := range vals {
@@ -449,6 +489,20 @@ func (p *pinnedHTTPProxyRoundTripper) RoundTrip(req *http.Request) (*http.Respon
 	if _, wErr := io.WriteString(conn, wire.String()); wErr != nil {
 		_ = conn.Close()
 		return nil, wErr
+	}
+	if hasStreamBody {
+		if _, cErr := io.CopyN(conn, req.Body, req.ContentLength); cErr != nil {
+			_ = conn.Close()
+			return nil, cErr
+		}
+	} else if bodyBytes != nil {
+		if _, cErr := conn.Write(bodyBytes); cErr != nil {
+			_ = conn.Close()
+			return nil, cErr
+		}
+	}
+	if req.Body != nil && req.Body != http.NoBody {
+		_ = req.Body.Close()
 	}
 	resp, rErr := http.ReadResponse(bufio.NewReader(conn), req)
 	if rErr != nil {

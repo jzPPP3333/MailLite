@@ -1332,7 +1332,7 @@ func strictDecodeChineseCandidate(raw []byte, charsetLabel string) (string, bool
 		return "", false
 	}
 	s := string(decoded)
-	cjkCount, asciiCount, otherCount := 0, 0, 0
+	cjkCount, asciiCount, punctCount, otherCount := 0, 0, 0, 0
 	for _, r := range s {
 		if r == utf8.RuneError {
 			return "", false
@@ -1346,18 +1346,36 @@ func strictDecodeChineseCandidate(raw []byte, charsetLabel string) (string, bool
 			}
 		case stdunicode.Is(stdunicode.Han, r):
 			cjkCount++
+		case isCJKTextPunctuation(r):
+			// 短标题如「【验证码】1234」含大量全角标点，不能把它们当成乱码噪声把合法 GBK/Big5 误判为失败
+			punctCount++
 		default:
 			otherCount++
 		}
 	}
-	total := cjkCount + asciiCount + otherCount
+	total := cjkCount + asciiCount + punctCount + otherCount
 	if cjkCount == 0 || total == 0 {
 		return "", false
 	}
-	if float64(cjkCount+asciiCount)/float64(total) < 0.85 {
+	if float64(cjkCount+asciiCount+punctCount)/float64(total) < 0.85 {
 		return "", false
 	}
 	return s, true
+}
+
+// isCJKTextPunctuation 判断解码后的全角/CJK 标点与常见符号，这些字符属于正常中文排版而非乱码噪声
+func isCJKTextPunctuation(r rune) bool {
+	switch {
+	case r >= 0x3000 && r <= 0x303F: // CJK 符号和标点：、。〈〉《》「」『』【】〔〕等
+		return true
+	case r >= 0xFF00 && r <= 0xFFEF: // 全角/半角形式：！＂＃（），：；？等
+		return true
+	case r >= 0x2010 && r <= 0x2027: // 通用标点：—–―‘’“”…‧等
+		return true
+	case r == 0x00A5 || r == 0x00A9 || r == 0x00AE || r == 0x00B0 || r == 0x00B7 || r == 0x00D7 || r == 0x2022 || r == 0x20AC || r == 0x2122:
+		return true
+	}
+	return false
 }
 
 // detectAndDecodeChineseBytes 使用 saintfish/chardet 识别无 charset 声明的裸 8-bit 简繁中文（GB18030 / Big5）；
