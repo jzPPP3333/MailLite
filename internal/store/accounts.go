@@ -1126,14 +1126,22 @@ func (s *Store) RequestAccountFullSync(id int64) (*Account, error) {
 		return nil, err
 	}
 	s.writeMu.Lock()
-	_, err := s.writeDB.Exec(`
-		UPDATE accounts
-		SET initial_fetch_limit = ?, full_sync_done = 0
-		WHERE id = ?
-	`, FullSyncFetchLimit, id)
+	tx, err := s.writeDB.Begin()
 	if err == nil {
-		// 全量回填必须同时清空 Graph deltaToken / nextLink，否则 Graph 会继续沿旧游标增量拉取而跳过历史邮件
-		_, _ = s.writeDB.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0, delta_token = '', next_link = '' WHERE account_id = ?`, id)
+		if _, err = tx.Exec(`
+			UPDATE accounts
+			SET initial_fetch_limit = ?, full_sync_done = 0, sync_epoch = COALESCE(sync_epoch, 0) + 1
+			WHERE id = ?
+		`, FullSyncFetchLimit, id); err == nil {
+			// 全量回填必须同时清空 Graph deltaToken / nextLink，否则 Graph 会继续沿旧游标增量拉取而跳过历史邮件；
+			// 同步代次递增使在途的旧同步会话写回游标时被拒绝，避免刚清空的游标被覆盖。
+			if _, err = tx.Exec(`UPDATE account_folder_cursors SET full_sync_done = 0, delta_token = '', next_link = '' WHERE account_id = ?`, id); err == nil {
+				err = tx.Commit()
+			}
+		}
+		if err != nil {
+			_ = tx.Rollback()
+		}
 	}
 	s.writeMu.Unlock()
 	if err != nil {

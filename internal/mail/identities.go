@@ -2,6 +2,7 @@ package mail
 
 import (
 	"errors"
+	"fmt"
 	netmail "net/mail"
 	"strings"
 
@@ -14,6 +15,28 @@ type ResolvedOutboundIdentity struct {
 	Email       string
 	DisplayName string
 	ReplyTo     string
+}
+
+// ResolveFrozenOutboundIdentity 校验并还原入队时已固化的发件人快照。
+// 定时待发在投递阶段不再按可变 IdentityID 重新解析身份，避免身份被修改后发件人漂移或被删除后投递失败。
+func ResolveFrozenOutboundIdentity(fromEmail, fromName, replyTo string) (*ResolvedOutboundIdentity, error) {
+	email := strings.ToLower(strings.TrimSpace(fromEmail))
+	if _, _, err := normalizeOutboundEmail(email); err != nil {
+		return nil, fmt.Errorf("待发邮件固化的发件人地址无效: %w", err)
+	}
+	cleanReplyTo := strings.TrimSpace(replyTo)
+	if cleanReplyTo != "" {
+		addr, err := netmail.ParseAddress(cleanReplyTo)
+		if err != nil || addr.Address == "" || !strings.Contains(addr.Address, "@") || strings.ContainsAny(cleanReplyTo, "\r\n") {
+			return nil, errors.New("待发邮件固化的 Reply-To 地址无效")
+		}
+		cleanReplyTo = strings.ToLower(strings.TrimSpace(addr.Address))
+	}
+	return &ResolvedOutboundIdentity{
+		Email:       email,
+		DisplayName: strings.TrimSpace(cleanMIMEHeaderValue(fromName)),
+		ReplyTo:     cleanReplyTo,
+	}, nil
 }
 
 func normalizeOutboundEmail(raw string) (local, domain string, err error) {

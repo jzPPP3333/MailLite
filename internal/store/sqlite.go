@@ -215,7 +215,7 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-const currentSchemaVersion = 7
+const currentSchemaVersion = 8
 
 type schemaMigration struct {
 	version int
@@ -232,6 +232,7 @@ var schemaMigrations = []schemaMigration{
 	{version: 5, name: "v1.4.0-M6 account_shares for read-only temporary links", up: (*Store).migrateV5},
 	{version: 6, name: "v1.4.0-M5-M7 attachments_fts saved_searches and unsubscribe columns", up: (*Store).migrateV6},
 	{version: 7, name: "v1.3.19 encrypted_smtp_password for decoupled external SMTP", up: (*Store).migrateV7},
+	{version: 8, name: "v1.3.19 account sync_epoch for stale Graph cursor protection", up: (*Store).migrateV8},
 }
 
 func (s *Store) migrate() error {
@@ -522,6 +523,30 @@ func (s *Store) migrateV7() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交 v7 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV8 在单个事务内幂等补齐 accounts.sync_epoch，用于在全量同步重置游标时递增代次，
+// 阻止旧同步会话的延迟结果覆盖刚刚清空的 Graph 游标。
+func (s *Store) migrateV8() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v8 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := ensureColumnTx(tx, "accounts", "sync_epoch", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("补充列 accounts.sync_epoch 失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 8`); err != nil {
+		return fmt.Errorf("写入 v8 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v8 迁移事务失败: %w", err)
 	}
 	return nil
 }
@@ -1402,9 +1427,18 @@ type FolderCursor struct {
 	FullSyncDone  bool
 	DeltaToken    string
 	NextLink      string
+	// SyncEpoch 为所属账号当前的同步代次；全量同步/游标重置会递增它，用于拒绝旧同步会话的滞后写入。
+	SyncEpoch int64
 }
 
-// GetFolderCursorState 查询指定账号在指定文件夹的结构化多态同步游标
+// GetAccountSyncEpoch 读取账号当前同步代次（全量同步或游标重置时递增）
+func (s *Store) GetAccountSyncEpoch(accountID int64) (int64, error) {
+	var epoch int64
+	err := s.readDB.QueryRow(`SELECT COALESCE(sync_epoch, 0) FROM accounts WHERE id = ?`, accountID).Scan(&epoch)
+	return epoch, err
+}
+
+// GetFolderCursorState 查询指定账号在指定文件夹的结构化多态同步游标（附带账号当前同步代次）
 func (s *Store) GetFolderCursorState(accountID int64, mailbox string) (FolderCursor, bool) {
 	mbox := strings.TrimSpace(mailbox)
 	if mbox == "" {
@@ -1413,12 +1447,14 @@ func (s *Store) GetFolderCursorState(accountID int64, mailbox string) (FolderCur
 	var cur FolderCursor
 	var uv, lu, fullDone int64
 	err := s.readDB.QueryRow(`
-		SELECT account_id, mailbox, uid_validity, last_synced_uid, full_sync_done, delta_token, next_link
-		FROM account_folder_cursors
-		WHERE account_id = ? AND mailbox = ?
-	`, accountID, mbox).Scan(&cur.AccountID, &cur.Mailbox, &uv, &lu, &fullDone, &cur.DeltaToken, &cur.NextLink)
+		SELECT c.account_id, c.mailbox, c.uid_validity, c.last_synced_uid, c.full_sync_done, c.delta_token, c.next_link,
+		       COALESCE((SELECT a.sync_epoch FROM accounts a WHERE a.id = c.account_id), 0)
+		FROM account_folder_cursors c
+		WHERE c.account_id = ? AND c.mailbox = ?
+	`, accountID, mbox).Scan(&cur.AccountID, &cur.Mailbox, &uv, &lu, &fullDone, &cur.DeltaToken, &cur.NextLink, &cur.SyncEpoch)
 	if err != nil {
-		return FolderCursor{}, false
+		epoch, _ := s.GetAccountSyncEpoch(accountID)
+		return FolderCursor{AccountID: accountID, Mailbox: mbox, SyncEpoch: epoch}, false
 	}
 	cur.UIDValidity = uint32(uv)
 	cur.LastSyncedUID = uint32(lu)
@@ -1446,7 +1482,49 @@ func (s *Store) SaveGraphFolderCursor(accountID int64, mailbox, deltaToken, next
 	return err
 }
 
-// ResetGraphFolderCursor 清空指定账号文件夹的 Graph deltaToken / nextLink 并重置全量完成标记（不回退 IMAP UID 游标）
+// SaveGraphFolderCursorIfEpoch 仅当账号仍处于 expectedEpoch 同步代次时才写入 Graph 游标；
+// 若期间发生过全量同步或游标重置（代次已递增），返回 saved=false 且不修改游标，避免滞后结果覆盖新游标。
+func (s *Store) SaveGraphFolderCursorIfEpoch(accountID int64, mailbox, deltaToken, nextLink string, fullSyncDone bool, expectedEpoch int64) (bool, error) {
+	mbox := strings.TrimSpace(mailbox)
+	if accountID <= 0 || mbox == "" {
+		return false, errors.New("无效的账号或文件夹标识")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var currentEpoch int64
+	if err := tx.QueryRow(`SELECT COALESCE(sync_epoch, 0) FROM accounts WHERE id = ?`, accountID).Scan(&currentEpoch); err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	if currentEpoch != expectedEpoch {
+		return false, nil
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, full_sync_done, delta_token, next_link, updated_at)
+		VALUES(?, ?, 0, 0, ?, ?, ?, ?)
+		ON CONFLICT(account_id, mailbox) DO UPDATE SET
+			delta_token = excluded.delta_token,
+			next_link = excluded.next_link,
+			full_sync_done = excluded.full_sync_done,
+			updated_at = excluded.updated_at
+	`, accountID, mbox, boolToInt(fullSyncDone), strings.TrimSpace(deltaToken), strings.TrimSpace(nextLink), time.Now().UTC()); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ResetGraphFolderCursor 清空指定账号文件夹的 Graph deltaToken / nextLink 并重置全量完成标记（不回退 IMAP UID 游标），
+// 同时递增账号同步代次，使此前在途的旧同步会话无法再写回已清空的游标。
 func (s *Store) ResetGraphFolderCursor(accountID int64, mailbox string) error {
 	mbox := strings.TrimSpace(mailbox)
 	if accountID <= 0 || mbox == "" {
@@ -1454,7 +1532,15 @@ func (s *Store) ResetGraphFolderCursor(accountID int64, mailbox string) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writeDB.Exec(`
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE accounts SET sync_epoch = COALESCE(sync_epoch, 0) + 1 WHERE id = ?`, accountID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
 		INSERT INTO account_folder_cursors(account_id, mailbox, uid_validity, last_synced_uid, full_sync_done, delta_token, next_link, updated_at)
 		VALUES(?, ?, 0, 0, 0, '', '', ?)
 		ON CONFLICT(account_id, mailbox) DO UPDATE SET
@@ -1462,8 +1548,10 @@ func (s *Store) ResetGraphFolderCursor(accountID int64, mailbox string) error {
 			next_link = '',
 			full_sync_done = 0,
 			updated_at = excluded.updated_at
-	`, accountID, mbox, time.Now().UTC())
-	return err
+	`, accountID, mbox, time.Now().UTC()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // IsFolderFullSyncDone 查询指定账号在附属文件夹（如 Sent）是否已完成全量历史回填

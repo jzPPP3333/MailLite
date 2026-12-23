@@ -1695,7 +1695,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
     folderModalOpen, shortcutsOpen, shareLinksOpen,
     chatSearchInput, inspectorOpen, sidebarCollapsed,
-    setPaletteOpen, setTriageOpen, setShortcutsOpen, setHtmlModalMessage, setComposeOpen,
+    setPaletteOpen, setTriageOpen, setShortcutsOpen, setShareLinksOpen, setHtmlModalMessage, setComposeOpen,
     setChatSearchInput, setInspectorOpen, setSidebarCollapsed, setActiveChat,
     setMobileInRoom, onSelectChat: handleSelectChat,
     onOpenCompose: !IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined,

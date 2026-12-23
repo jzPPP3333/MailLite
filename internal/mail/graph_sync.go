@@ -698,6 +698,7 @@ func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account,
 	resynced := false
 	for {
 		cur, _ := w.store.GetFolderCursorState(acc.ID, spec.Mailbox)
+		syncEpoch := cur.SyncEpoch
 		isInitial := strings.TrimSpace(cur.NextLink) == "" &&
 			strings.TrimSpace(cur.DeltaToken) == "" &&
 			!cur.FullSyncDone
@@ -706,6 +707,7 @@ func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account,
 			return err
 		}
 		restart := false
+		superseded := false
 		for nextURL != "" {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -745,8 +747,14 @@ func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account,
 				if err := validateGraphURL(next, gc.partnerChina); err != nil {
 					return err
 				}
-				if err := w.store.SaveGraphFolderCursor(acc.ID, spec.Mailbox, "", next, false); err != nil {
+				saved, err := w.store.SaveGraphFolderCursorIfEpoch(acc.ID, spec.Mailbox, "", next, false, syncEpoch)
+				if err != nil {
 					return err
+				}
+				if !saved {
+					// 同步期间发生了全量同步或游标重置：放弃旧会话的后续页面，回到外层用清空后的游标重新全量同步。
+					superseded = true
+					break
 				}
 				nextURL = next
 				continue
@@ -757,10 +765,19 @@ func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account,
 				}
 			}
 			deltaToken := graphExtractDeltaToken(page.DeltaLink)
-			if err := w.store.SaveGraphFolderCursor(acc.ID, spec.Mailbox, deltaToken, "", true); err != nil {
+			saved, err := w.store.SaveGraphFolderCursorIfEpoch(acc.ID, spec.Mailbox, deltaToken, "", true, syncEpoch)
+			if err != nil {
 				return err
 			}
+			if !saved {
+				superseded = true
+				break
+			}
 			nextURL = ""
+		}
+		if superseded {
+			restart = true
+			resynced = false
 		}
 		if restart {
 			continue
