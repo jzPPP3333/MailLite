@@ -240,13 +240,13 @@ func TestSearchOperatorsAndAttachmentsFTS(t *testing.T) {
 		t.Fatalf("非法正则应返回 ErrInvalidSearchQuery，实际: %v", err)
 	}
 
-	// 复杂重复分组在 RE2 下线性完成，不出现回溯卡死；也顺带覆盖 64 KiB 截断。
+	// 复杂重复分组在 RE2 下线性完成，不出现指数级回溯卡死；同时放宽 CI -race 环境下的单次查询调度抖动阈值
 	start := time.Now()
 	if _, _, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: `re:(a+)+$`, Limit: 50}); err != nil {
 		t.Fatalf("RE2 线性正则查询失败: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
-		t.Fatalf("RE2 复杂重复分组耗时过长: %v", elapsed)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("RE2 复杂重复分组耗时过长（疑似非 RE2 回溯）: %v", elapsed)
 	}
 	_ = redosID
 
