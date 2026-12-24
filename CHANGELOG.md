@@ -8,39 +8,41 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
-## [v1.3.19] - 2026-12-23
+## [v1.3.19] - 2026-12-24
 
 ### 更新说明（简体中文）
 
 #### 新增与改进
 - **Microsoft Graph 收发与 Google / Microsoft 原生 OAuth2**：支持通过 Microsoft Graph API 增量收信、大附件分片发信与状态回写，并提供统一的 Google 与 Microsoft 桌面端 OAuth2 授权续期流程。
-- **多发件身份、5 秒撤回发信与定时发送**：单邮箱支持配置多个发件别名与独立外部 SMTP 服务器，发信队列加密暂存并支持 5 秒内撤回或按指定时间自动发送。
-- **批量错峰验活、无痕快查与百号治理**：批量导入支持多元组粘贴自动拆列与错峰并发验活，新增不落盘数据库与缓存的临时无痕快查模式，支持百号规模内联检索与文件夹跳过治理。
-- **附件检索、搜索算子、正则匹配与保存搜索**：搜索面板支持检索附件文件名、引号短语与 `from:` / `to:` / `has:` / `is:` / `after:` / `filename:` 算子及 RE2 正则，可保存常用搜索并按 `?` 查看速查表。
-- **外链媒体反追踪代理、一键退订与免密只读分享**：单账号代理邮箱的外链图片统一经对应代理拉取并剥离追踪参数，支持校验 DKIM 后的 RFC 8058 一键退订，以及生成带时间范围隔离的 `/s#token` 免密只读分享链接。
-- **NTFY / Webhook 推送、免打扰、备份防覆盖与反代 SSO**：新增 NTFY 与 HMAC 签名 Webhook 通知及免打扰时段，`.mlbak` 备份包导入增加防误覆盖门锁，支持受信任反向代理 ForwardAuth 免密登录，并在构建期预压缩内嵌前端资产以缩减单文件体积。
-- **TeleMail 顶栏右侧常驻一键已读**：将 `/tg` 当前范围一键已读入口从左上角菜单移至二级控制条右侧停靠区，并在新鲜验证码胶囊展开时自动收起礼让。
+- **多发件身份、外部独立 SMTP、5 秒撤回与定时发送**：单邮箱支持配置多个发件别名与独立外部 SMTP 凭据（与收信密码/OAuth2 解耦），发信队列加密暂存并支持 5 秒撤回或按指定时间发送。
+- **批量错峰验活、无痕快查与百号治理**：批量导入支持多元组粘贴自动拆列与错峰并发验活，新增零落盘临时无痕快查模式，支持百号内联检索与文件夹跳过治理。
+- **附件检索、搜索算子、正则匹配与保存搜索**：搜索面板支持检索附件文件名、引号短语与 `from:` / `to:` / `has:` / `is:` / `after:` / `filename:` 算子及 RE2 正则，双视图均可保存常用搜索并按 `?` 查看速查表。
+- **外链媒体反追踪代理、一键退订与免密只读分享**：单账号代理邮箱的外链图片经对应代理拉取并剥离追踪参数，支持校验 DKIM 后的 RFC 8058 一键退订，以及在双视图创建 `/s#token` 免密只读分享链接。
+- **NTFY / Webhook 推送测试、免打扰、备份防覆盖与反代 SSO**：新增 NTFY 与 HMAC 签名 Webhook 通知（支持在线测试与代理）及免打扰时段，`.mlbak` 备份包导入增加防误覆盖门锁，并支持 ForwardAuth 免密登录与内嵌资产预压缩。
+- **TeleMail 顶栏常驻一键已读与快捷回信对齐**：`/tg` 二级顶栏右侧常驻当前范围一键已读按钮（新鲜验证码展开时自动礼让），底部快捷回信同步接入 5 秒撤回发信与子地址回信对齐。
 
 #### 问题修复
-- **修复经典详情右栏窄屏与移动端顶栏重叠**：为经典单封详情与联系人聚合右栏顶栏启用 `@container` 容器宽度自适应，窄栏或手机端自动收起按钮文字与联系人摘要，避免控件挤压重叠。
-- **信封投递头防伪造与简繁体编码兼容**：仅信任栈顶首个投递头提取收件别名以防伪造头串箱，补齐裸 8 位简繁体邮件自动编码识别，并约束 Graph 账号原地升级时的方向隔离。
-- **代理连接 `:443` 端口保留与分享弹窗输入法兼容**：修复 HTTP 代理请求丢失显式 `:443` 端口及 DNS 重绑定风险，并避免分享弹窗在中文输入法选词按回车时误提交。
+- **修复 Windows 自动更新界面卡死与安装器误杀自身**：消除桌面端更新触发时的 `InvokeSync` 死锁与界面卡顿，修正 Windows NSIS 覆盖安装脚本自杀与更新后自动拉起流程。
+- **加固 Microsoft Graph 同步、附件回填与 OAuth 受众隔离**：修复 Graph 全量重同步未清游标、重复同步漏补附件与内联 `Content-ID`、短包发信丢失 `Bcc`、跨箱移动恢复及 Graph 模式受众隔离问题。
+- **修复富文本样式丢失、追踪参数清洗与搜索分词异常**：保留邮件 `<head><style>` 样式表并拦截 `<form>`/`srcset` 追踪绕过，修复代理外链图去追踪匹配，避免搜索分词误吞正则反斜杠与 `#` 编号。
+- **修复经典详情右栏窄屏重叠、信封头防伪造与多端边界问题**：为经典单封与聚合右栏顶栏启用 `@container` 自适应防重叠，严格按栈顶投递头路由并补齐简繁体解码，同时修复 DND 空时段失效、SSO 备份鉴权及 HTTP 代理 `:443` 端口保留问题。
 
 ### What's New (English)
 
 #### Added & Changed
 - **Microsoft Graph Transport & Google / Microsoft OAuth2**: Added incremental mail sync, chunked large-attachment sending, and flag write-back over Microsoft Graph API alongside unified Google and Microsoft OAuth2 flows.
-- **Multiple Sender Identities, 5s Undo Send & Scheduled Send**: Supported per-account sender aliases and dedicated external SMTP relays, with encrypted outbox staging for 5-second Undo Send and scheduled delivery.
+- **Sender Identities, Decoupled External SMTP, 5s Undo & Scheduled Send**: Supported per-account sender aliases and dedicated external SMTP credentials separate from IMAP/OAuth2, with encrypted outbox staging for 5-second Undo Send and scheduled delivery.
 - **Staggered Bulk Verification, Ephemeral Check & Scale Controls**: Added multi-column paste parsing, staggered concurrent account checks, a zero-disk ephemeral inbox viewer, and inline filtering and sync controls for large account sets.
-- **Attachment Search, Operators, Regex & Saved Searches**: Added attachment filename indexing, quoted search operators (`from:`, `to:`, `has:`, `is:`, `after:`, `filename:`), RE2 regex matching, saved searches, and the `?` cheatsheet.
-- **Media Proxy Isolation, One-Click Unsubscribe & Read-Only Shares**: Routed remote images through per-account proxies while stripping tracking parameters, added DKIM-verified RFC 8058 one-click unsubscribe, and added scoped `/s#token` read-only share links.
-- **NTFY / Webhook Push, Quiet Hours, Backup Guard & ForwardAuth SSO**: Added NTFY and HMAC-signed Webhook notifications with quiet hours, overwrite protection for `.mlbak` backups, trusted reverse-proxy ForwardAuth SSO, and pre-compressed embedded web assets.
-- **Docked Scoped Mark-All-Read in `/tg` Header**: Moved the scoped mark-all-read button out of the `/tg` app menu into the secondary control bar right dock, yielding automatically when an active OTP pill expands.
+- **Attachment Search, Operators, Regex & Saved Searches**: Added attachment filename indexing, search operators (`from:`, `to:`, `has:`, `is:`, `after:`, `filename:`), RE2 regex matching, saved searches across `/` and `/tg`, and the `?` cheatsheet.
+- **Media Proxy Isolation, One-Click Unsubscribe & Read-Only Shares**: Routed remote images through per-account proxies while stripping tracking params, added DKIM-verified RFC 8058 one-click unsubscribe, and added `/s#token` read-only share links across both views.
+- **NTFY / Webhook Test Push, Quiet Hours, Backup Guard & ForwardAuth SSO**: Added NTFY and HMAC-signed Webhook pushes with test buttons and proxy support, quiet hours, `.mlbak` overwrite protection, ForwardAuth SSO, and pre-compressed web assets.
+- **Docked Scoped Mark-All-Read & `/tg` Reply Dock Parity**: Moved scoped mark-all-read into the `/tg` secondary header right dock (yielding for active OTP pills) and wired the `/tg` reply dock to 5-second Undo Send and alias-aligned replies.
 
 #### Fixed
-- **Classic Detail Header Overlap on Mobile & Narrow Panes**: Added `@container` responsive rules to single-mail and contact-thread detail headers so button labels and contact summaries collapse cleanly without overlapping.
-- **Anti-Spoofed Delivery Headers & CJK Charset Decoding**: Restricted alias routing to the top-most delivery header to prevent header spoofing, added fallback decoding for bare 8-bit Traditional/Simplified Chinese mail, and isolated direction on Graph upgrades.
-- **HTTP Proxy `:443` Port Pinning & Share Modal IME Guard**: Preserved explicit `:443` ports with pinned IPs on HTTP proxy requests, and ignored `Enter` during IME composition in the share modal.
+- **Windows Auto-Update UI Hang & NSIS Self-Kill**: Resolved desktop `InvokeSync` deadlocks and UI freezes during in-app updates, and fixed Windows NSIS installer self-termination during overwrite upgrades.
+- **Microsoft Graph Sync, Attachment Backfill & Scope Isolation**: Fixed Graph full-resync cursor clearing, attachment and inline `Content-ID` backfill on resync, missing `Bcc` on small MIME sends, cross-folder move recovery, and Graph-only OAuth scope isolation.
+- **Rich-Mail Style Preservation, Tracker Stripping & Search Tokenization**: Preserved `<head><style>` sheets while blocking `<form>`/`srcset` tracker bypasses, stripped trackers from proxied image URLs, and kept regex backslashes and `#` tokens intact in search.
+- **Detail Header Overlap, Delivery Header Spoofing & Edge Hardening**: Added `@container` rules to prevent detail header overlaps, enforced top-most delivery routing and CJK decoding, and fixed default quiet hours, SSO backup auth, and `:443` proxy pinning.
 
 ---
 
