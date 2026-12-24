@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1777,5 +1778,335 @@ func TestWindowsNSISScriptAvoidsProcessTreeSelfKill(t *testing.T) {
 	}
 	if !strings.Contains(script, `Rename "$INSTDIR\${EXEC_NAME}" "$INSTDIR\${EXEC_NAME}.old"`) {
 		t.Fatal("NSIS 脚本覆盖前应先 Rename 旧二进制腾位防止 Windows 映像锁写失败")
+	}
+}
+
+func TestWindowVisibilityDedupAndBroadcast(t *testing.T) {
+	// 1. 验证生产路径对后端 404 的静默兼容（不 panic、不阻塞，正常发出 POST 请求）
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/system/power-mode" {
+			hits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	prodCtrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "prod.json")}, tmp)
+	prodCtrl.backendBaseURL = srv.URL
+	t.Cleanup(prodCtrl.markQuitting)
+
+	prodCtrl.onWindowVisibilityChanged(false)
+	prodCtrl.onWindowVisibilityChanged(true)
+	deadline := time.Now().Add(2 * time.Second)
+	for hits.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("生产电源模式通知应向后端发送 background/foreground 请求，实际命中次数=%d", got)
+	}
+	prodCtrl.markQuitting()
+
+	// 2. 验证注入钩子下的去重与 foreground/background 事件广播
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "hook.json")}, tmp)
+	ctrl.cfg.CloseAction = closeActionHide
+	t.Cleanup(ctrl.markQuitting)
+
+	var mu sync.Mutex
+	var visEvents []bool
+	var modes []string
+	ctrl.emitVisibilityFn = func(visible bool) {
+		mu.Lock()
+		visEvents = append(visEvents, visible)
+		mu.Unlock()
+	}
+	ctrl.powerModeNotifyFn = func(mode string) {
+		mu.Lock()
+		modes = append(modes, mode)
+		mu.Unlock()
+	}
+
+	// 并发读写下草稿标记，检验 c.mu 保护无竞态
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				ctrl.SetHasUnsavedDraft((i+j)%2 == 0)
+				_ = ctrl.HasUnsavedDraft()
+			}
+		}(i)
+	}
+	wg.Wait()
+	ctrl.SetHasUnsavedDraft(false)
+
+	// 初始状态 windowVisible=false 但 windowVisibilityKnown=false，首次 false 仍需广播一次
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.onWindowVisibilityChanged(true)
+	ctrl.onWindowVisibilityChanged(true)
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.onWindowVisibilityChanged(false)
+
+	mu.Lock()
+	gotVis := append([]bool(nil), visEvents...)
+	gotModes := append([]string(nil), modes...)
+	mu.Unlock()
+
+	wantVis := []bool{false, true, false}
+	if len(gotVis) != len(wantVis) {
+		t.Fatalf("可见性事件去重失败: got=%v want=%v", gotVis, wantVis)
+	}
+	for i := range wantVis {
+		if gotVis[i] != wantVis[i] {
+			t.Fatalf("可见性事件序列不匹配: got=%v want=%v", gotVis, wantVis)
+		}
+	}
+	wantModes := []string{"background", "foreground", "background"}
+	if len(gotModes) != len(wantModes) {
+		t.Fatalf("电源模式通知去重失败: got=%v want=%v", gotModes, wantModes)
+	}
+	for i := range wantModes {
+		if gotModes[i] != wantModes[i] {
+			t.Fatalf("电源模式通知序列不匹配: got=%v want=%v", gotModes, wantModes)
+		}
+	}
+}
+
+func TestIdleReleaseTimerDestroysWebviewWhenHiddenWithoutDraft(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.cfg.CloseAction = closeActionHide
+	ctrl.cfg.IdleReleaseMinutes = 5
+	ctrl.idleReleaseDurationOverride = 60 * time.Millisecond
+	ctrl.freeOSMemoryDelayOverride = 5 * time.Second // 隔离后台 2s FreeOSMemory 定时器干扰
+	t.Cleanup(ctrl.markQuitting)
+
+	var releases atomic.Int32
+	var frees atomic.Int32
+	ctrl.releaseMainWindowFn = func() bool {
+		releases.Add(1)
+		return true
+	}
+	ctrl.freeOSMemoryFn = func() {
+		frees.Add(1)
+	}
+
+	ctrl.onWindowVisibilityChanged(false)
+	deadline := time.Now().Add(2 * time.Second)
+	for (releases.Load() < 1 || frees.Load() < 1) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if releases.Load() != 1 {
+		t.Fatalf("hide 模式隐藏到期应触发一次 WebView 释放，实际 releases=%d", releases.Load())
+	}
+	if frees.Load() < 1 {
+		t.Fatalf("WebView 释放成功后应触发 FreeOSMemory，实际 frees=%d", frees.Load())
+	}
+
+	// 验证 IdleReleaseMinutes <= 0 时禁用自动释放定时器
+	for _, disabledVal := range []int{0, -3} {
+		ctrlDisabled := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "disabled.json")}, tmp)
+		ctrlDisabled.cfg.CloseAction = closeActionHide
+		ctrlDisabled.cfg.IdleReleaseMinutes = disabledVal
+		ctrlDisabled.freeOSMemoryDelayOverride = 5 * time.Second
+		var disabledReleases atomic.Int32
+		ctrlDisabled.releaseMainWindowFn = func() bool {
+			disabledReleases.Add(1)
+			return true
+		}
+		ctrlDisabled.onWindowVisibilityChanged(false)
+		ctrlDisabled.mu.RLock()
+		timer := ctrlDisabled.idleReleaseTimer
+		ctrlDisabled.mu.RUnlock()
+		if timer != nil {
+			t.Fatalf("IdleReleaseMinutes=%d 时不应启动 idleReleaseTimer", disabledVal)
+		}
+		time.Sleep(100 * time.Millisecond)
+		ctrlDisabled.markQuitting()
+		if disabledReleases.Load() != 0 {
+			t.Fatalf("IdleReleaseMinutes=%d 禁用时不应触发释放，实际=%d", disabledVal, disabledReleases.Load())
+		}
+	}
+}
+
+func TestIdleReleaseTimerSkipsWhenUnsavedDraftPresent(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.cfg.CloseAction = closeActionHide
+	ctrl.idleReleaseDurationOverride = 50 * time.Millisecond
+	ctrl.freeOSMemoryDelayOverride = 5 * time.Second
+	t.Cleanup(ctrl.markQuitting)
+
+	var releases atomic.Int32
+	ctrl.releaseMainWindowFn = func() bool {
+		releases.Add(1)
+		return true
+	}
+
+	ctrl.SetHasUnsavedDraft(true)
+	if !ctrl.HasUnsavedDraft() {
+		t.Fatal("SetHasUnsavedDraft(true) 后 HasUnsavedDraft() 应返回 true")
+	}
+
+	ctrl.onWindowVisibilityChanged(false)
+	time.Sleep(200 * time.Millisecond)
+
+	if got := releases.Load(); got != 0 {
+		t.Fatalf("存在未保存草稿时必须跳过 WebView 释放，实际触发 %d 次", got)
+	}
+	ctrl.mu.RLock()
+	timer := ctrl.idleReleaseTimer
+	ctrl.mu.RUnlock()
+	if timer != nil {
+		t.Fatal("跳过本次空闲释放后应清空 idleReleaseTimer 引用")
+	}
+}
+
+func TestIdleReleaseTimerCancelledWhenWindowShownAgain(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.cfg.CloseAction = closeActionHide
+	ctrl.idleReleaseDurationOverride = 200 * time.Millisecond
+	ctrl.freeOSMemoryDelayOverride = 5 * time.Second
+
+	var releases atomic.Int32
+	ctrl.releaseMainWindowFn = func() bool {
+		releases.Add(1)
+		return true
+	}
+
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.mu.RLock()
+	scheduled := ctrl.idleReleaseTimer != nil
+	ctrl.mu.RUnlock()
+	if !scheduled {
+		t.Fatal("窗口隐藏后应成功调度空闲释放定时器")
+	}
+
+	time.Sleep(40 * time.Millisecond)
+	ctrl.onWindowVisibilityChanged(true)
+	ctrl.mu.RLock()
+	cancelled := ctrl.idleReleaseTimer == nil
+	ctrl.mu.RUnlock()
+	if !cancelled {
+		t.Fatal("窗口恢复可见后应立即取消空闲释放定时器")
+	}
+
+	time.Sleep(260 * time.Millisecond)
+	if got := releases.Load(); got != 0 {
+		t.Fatalf("恢复可见后原定时器不应再触发释放，实际触发 %d 次", got)
+	}
+
+	// 再次隐藏后退出应用：markQuitting 必须取消所有挂起定时器
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.markQuitting()
+	ctrl.mu.RLock()
+	idleNil := ctrl.idleReleaseTimer == nil
+	freeNil := ctrl.freeOSMemTimer == nil
+	ctrl.mu.RUnlock()
+	if !idleNil || !freeNil {
+		t.Fatalf("markQuitting 后所有定时器均应停止并置 nil: idleNil=%v freeNil=%v", idleNil, freeNil)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if got := releases.Load(); got != 0 {
+		t.Fatalf("markQuitting 后不应触发释放，实际触发 %d 次", got)
+	}
+}
+
+func TestLastRoutePersistenceAndRuntimeMemoryDefaults(t *testing.T) {
+	tmp := t.TempDir()
+	paths := DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json"), DefaultDataDir: tmp}
+	ctrl := newDesktopController(paths, tmp)
+
+	if def := defaultDesktopConfig(); def.IdleReleaseMinutes != 5 {
+		t.Fatalf("默认 IdleReleaseMinutes 应为 5，实际=%d", def.IdleReleaseMinutes)
+	}
+	if ctrl.cfg.IdleReleaseMinutes != 5 {
+		t.Fatalf("新控制器默认 IdleReleaseMinutes 应为 5，实际=%d", ctrl.cfg.IdleReleaseMinutes)
+	}
+
+	ctrl.SetLastRoute("  /tg?thread=123  ")
+	if got := ctrl.LastRoute(); got != "/tg?thread=123" {
+		t.Fatalf("LastRoute() 规范化不符: got=%q want=%q", got, "/tg?thread=123")
+	}
+	if disk := loadDesktopConfig(paths); disk.LastRoute != "/tg?thread=123" {
+		t.Fatalf("LastRoute 未持久化到磁盘: got=%q", disk.LastRoute)
+	}
+
+	// 非法路由（非 / 开头或 // 协议相对地址）应被拒绝且不影响原内存值
+	for _, bad := range []string{"", "   ", "//evil.example", "https://evil.example", "tg"} {
+		ctrl.SetLastRoute(bad)
+		if got := ctrl.LastRoute(); got != "/tg?thread=123" {
+			t.Fatalf("非法路由 %q 不应覆盖 LastRoute，当前=%q", bad, got)
+		}
+	}
+
+	// IdleReleaseMinutes <= 0 必须原样持久化（不加 omitempty，不被 normalize 改回 5）
+	for _, val := range []int{0, -5} {
+		cfg := defaultDesktopConfig()
+		cfg.IdleReleaseMinutes = val
+		if err := saveDesktopConfig(paths, cfg); err != nil {
+			t.Fatalf("保存 IdleReleaseMinutes=%d 失败: %v", val, err)
+		}
+		raw, err := os.ReadFile(paths.ConfigFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["idle_release_minutes"]; !ok {
+			t.Fatalf("持久化 JSON 必须显式包含 idle_release_minutes 字段（含 0）: %s", string(raw))
+		}
+		if loaded := loadDesktopConfig(paths); loaded.IdleReleaseMinutes != val {
+			t.Fatalf("IdleReleaseMinutes=%d 持久化回读错误: got=%d", val, loaded.IdleReleaseMinutes)
+		}
+	}
+
+	// 旧配置文件缺少该字段时保留默认值 5
+	legacyJSON := `{"mode":"local","local_port":18888,"close_action":"hide","theme":"system","language":"zh"}`
+	if err := os.WriteFile(paths.ConfigFile, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if loaded := loadDesktopConfig(paths); loaded.IdleReleaseMinutes != 5 {
+		t.Fatalf("旧配置缺少 idle_release_minutes 字段时应回退默认 5，实际=%d", loaded.IdleReleaseMinutes)
+	}
+
+	// configureDesktopRuntimeMemory：环境变量未设置时应用默认上限与 GOGC
+	prevMem := debug.SetMemoryLimit(300 << 20)
+	defer debug.SetMemoryLimit(prevMem)
+	prevGC := debug.SetGCPercent(100)
+	defer debug.SetGCPercent(prevGC)
+
+	t.Setenv("GOMEMLIMIT", "")
+	t.Setenv("GOGC", "")
+	debug.SetMemoryLimit(300 << 20)
+	debug.SetGCPercent(100)
+	configureDesktopRuntimeMemory()
+	if got := debug.SetMemoryLimit(-1); got != 192<<20 {
+		t.Fatalf("未设置 GOMEMLIMIT 时应将内存上限设为 192MiB，实际=%d", got)
+	}
+	if got := debug.SetGCPercent(75); got != 75 {
+		t.Fatalf("未设置 GOGC 时应将 GC 百分比设为 75，实际=%d", got)
+	}
+
+	// 用户显式设置环境变量时不得覆盖
+	t.Setenv("GOMEMLIMIT", "256MiB")
+	t.Setenv("GOGC", "120")
+	debug.SetMemoryLimit(150 << 20)
+	debug.SetGCPercent(90)
+	configureDesktopRuntimeMemory()
+	if got := debug.SetMemoryLimit(-1); got != 150<<20 {
+		t.Fatalf("显式设置 GOMEMLIMIT 时不应覆盖运行时内存上限，实际=%d", got)
+	}
+	if got := debug.SetGCPercent(90); got != 90 {
+		t.Fatalf("显式设置 GOGC 时不应覆盖 GC 百分比，实际=%d", got)
 	}
 }

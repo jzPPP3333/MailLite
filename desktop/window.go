@@ -45,6 +45,7 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	if existing != nil {
 		existing.Show()
 		existing.Focus()
+		c.onWindowVisibilityChanged(true)
 		if initialRoute != "" {
 			c.navigateWindowRoute(existing, initialRoute)
 		}
@@ -59,13 +60,14 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	if route == "" {
 		route = strings.TrimSpace(cfg.LastRoute)
 	}
+	if !strings.HasPrefix(route, "/") || strings.HasPrefix(route, "//") {
+		route = ""
+	}
 	baseRoute := route
 	if qIdx := strings.IndexByte(baseRoute, '?'); qIdx >= 0 {
 		baseRoute = baseRoute[:qIdx]
 	}
-	if baseRoute == "/tg" || baseRoute == "/" {
-		targetURL += route
-	}
+	targetURL += route
 
 	bg := c.resolveWindowBackgroundColour(cfg.Theme)
 
@@ -99,6 +101,23 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		c.reloadMainWindowToCurrentBaseURL()
 	})
 
+	// 窗口可见性桥接：隐藏/最小化进入后台并调度渐进休眠，显示/恢复/聚焦回到前台
+	win.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
+		c.onWindowVisibilityChanged(false)
+	})
+	win.OnWindowEvent(events.Common.WindowMinimise, func(_ *application.WindowEvent) {
+		c.onWindowVisibilityChanged(false)
+	})
+	win.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+		c.onWindowVisibilityChanged(true)
+	})
+	win.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) {
+		c.onWindowVisibilityChanged(true)
+	})
+	win.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
+		c.onWindowVisibilityChanged(true)
+	})
+
 	// 监听全屏进入/退出：全屏时通知前端收拢左上角交通灯预留区，退出全屏时恢复并重申交通灯像素对齐
 	notifyFullscreen := func(fs bool) {
 		c.emitHostNavigate(map[string]any{"fullscreen": fs})
@@ -124,7 +143,21 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		c.mu.RLock()
 		quitting := c.quitting
 		action := c.cfg.CloseAction
+		idleReleasing := c.idleReleasingWin == win
 		c.mu.RUnlock()
+
+		if idleReleasing {
+			// 两级渐进休眠主动释放 WebView：放行关闭，不取消、不重新隐藏
+			c.mu.Lock()
+			if c.idleReleasingWin == win {
+				c.idleReleasingWin = nil
+			}
+			if c.mainWin == win {
+				c.mainWin = nil
+			}
+			c.mu.Unlock()
+			return
+		}
 
 		if quitting {
 			return
@@ -144,12 +177,14 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 			}
 			c.mu.Unlock()
 			log.Println("[desktop] 已关闭界面释放 WebView 内存，MailLite 邮箱内核继续在托盘后台低耗电驻留")
+			c.onWindowVisibilityChanged(false)
 			return
 		}
 
 		// 默认 hide 模式：隐藏窗口秒开
 		e.Cancel()
 		win.Hide()
+		c.onWindowVisibilityChanged(false)
 	})
 
 	c.mu.Lock()
@@ -160,6 +195,7 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	win.Show()
 	win.Focus()
 	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
+	c.onWindowVisibilityChanged(true)
 	return win
 }
 
@@ -186,10 +222,12 @@ func (c *DesktopController) toggleMainWindow() {
 	if win.IsVisible() {
 		c.saveWindowBounds(win)
 		win.Hide()
+		c.onWindowVisibilityChanged(false)
 		return
 	}
 	win.Show()
 	win.Focus()
+	c.onWindowVisibilityChanged(true)
 }
 
 func (c *DesktopController) openMainWindowAtRoute(route string) {

@@ -34,16 +34,17 @@ type WindowBounds struct {
 
 // DesktopConfig 保存桌面外壳级偏好设置（不含邮箱密码与业务数据）
 type DesktopConfig struct {
-	Mode        string       `json:"mode"`                   // local | remote
-	RemoteURL   string       `json:"remote_url,omitempty"`   // 远程自托管实例 URL
-	LocalPort   int          `json:"local_port"`             // 默认 18888
-	DataDir     string       `json:"data_dir,omitempty"`     // 为空时自动使用 ~/.mailbox-hub（或便携目录 data/）
-	CloseAction string       `json:"close_action"`           // hide | destroy_webview | quit
-	Language      string       `json:"language"`                 // zh | en
-	Theme         string       `json:"theme"`                    // light | dark | system
-	LastRoute     string       `json:"last_route,omitempty"`     // / | /tg
-	ClassicLayout string       `json:"classic_layout,omitempty"` // floating-paper | tri-islands
-	Bounds        WindowBounds `json:"bounds"`                   // 窗口尺寸记忆
+	Mode               string       `json:"mode"`                     // local | remote
+	RemoteURL          string       `json:"remote_url,omitempty"`     // 远程自托管实例 URL
+	LocalPort          int          `json:"local_port"`               // 默认 18888
+	DataDir            string       `json:"data_dir,omitempty"`       // 为空时自动使用 ~/.mailbox-hub（或便携目录 data/）
+	CloseAction        string       `json:"close_action"`             // hide | destroy_webview | quit
+	Language           string       `json:"language"`                 // zh | en
+	Theme              string       `json:"theme"`                    // light | dark | system
+	LastRoute          string       `json:"last_route,omitempty"`     // / | /tg
+	ClassicLayout      string       `json:"classic_layout,omitempty"` // floating-paper | tri-islands
+	IdleReleaseMinutes int          `json:"idle_release_minutes"`     // 默认 5，<=0 表示禁用自动释放
+	Bounds             WindowBounds `json:"bounds"`                   // 窗口尺寸记忆
 }
 
 // DesktopPaths 记录当前启动解析出的配置与便携模式状态
@@ -56,11 +57,12 @@ type DesktopPaths struct {
 
 func defaultDesktopConfig() DesktopConfig {
 	return DesktopConfig{
-		Mode:        connModeLocal,
-		LocalPort:   18888,
-		CloseAction: closeActionHide,
-		Language:    detectSystemDefaultLang(),
-		Theme:       "system",
+		Mode:               connModeLocal,
+		LocalPort:          18888,
+		CloseAction:        closeActionHide,
+		Language:           detectSystemDefaultLang(),
+		Theme:              "system",
+		IdleReleaseMinutes: 5,
 		Bounds: WindowBounds{
 			Width:  1240,
 			Height: 820,
