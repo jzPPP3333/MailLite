@@ -1673,3 +1673,109 @@ func TestMacOSBuildScriptAllowsWebContentHTTPImages(t *testing.T) {
 		t.Fatalf("NSAppTransportSecurity 不得包含 NSAllowsArbitraryLoads")
 	}
 }
+
+func TestRequestGracefulQuitStopsBackendBeforeWailsQuitAndGuardsHungQuit(t *testing.T) {
+	dir := t.TempDir()
+	paths := DesktopPaths{
+		ConfigFile:     filepath.Join(dir, "desktop.json"),
+		DefaultDataDir: dir,
+	}
+	ctrl := newDesktopController(paths, dir)
+	ctrl.cfg.LocalPort = 0
+
+	// 1. 启动真实内置后端，验证 requestGracefulQuit 在触发 quitAppFn 前已先完成停机，
+	//    使 Wails OnShutdown 阶段命中 0ms 快路径而绝不阻塞 Windows UI 主线程。
+	if err := ctrl.startInProcessBackend(0, dir, false); err != nil {
+		t.Fatalf("启动内置后端失败: %v", err)
+	}
+	if !ctrl.hasActiveBackend() {
+		t.Fatal("启动内置后端后 hasActiveBackend 应为 true")
+	}
+
+	var activeDuringQuit atomic.Bool
+	quitCalled := make(chan struct{}, 1)
+	ctrl.quitAppFn = func() {
+		activeDuringQuit.Store(ctrl.hasActiveBackend())
+		// 模拟 OnShutdown 再次触发 stopBackendBounded 应瞬时返回
+		start := time.Now()
+		ctrl.stopBackendBounded(2500 * time.Millisecond)
+		if time.Since(start) > 200*time.Millisecond {
+			t.Errorf("后端已提前停机，OnShutdown 快路径耗时过长: %v", time.Since(start))
+		}
+		quitCalled <- struct{}{}
+	}
+	var forceExitCalls atomic.Int32
+	ctrl.forceExitFn = func(int) {
+		forceExitCalls.Add(1)
+	}
+
+	ctrl.requestGracefulQuit(0, 3*time.Second, 500*time.Millisecond)
+
+	select {
+	case <-quitCalled:
+	case <-time.After(4 * time.Second):
+		t.Fatal("requestGracefulQuit 未在预期时间内调用 quitAppFn")
+	}
+	if activeDuringQuit.Load() {
+		t.Fatal("调用 Wails Quit 时后端必须已完成停机，避免 UI 线程同步等待停机卡死")
+	}
+	if forceExitCalls.Load() != 0 {
+		t.Fatalf("正常退出不应触发硬退出看门狗，实际=%d", forceExitCalls.Load())
+	}
+
+	// 退出态下 DispatchDesktopNotify 必须短路，避免再向 UI 线程派发 InvokeSync
+	var notifySent atomic.Int32
+	ctrl.notifyBackendOverride = &stubNotifyBackend{onSend: func() { notifySent.Add(1) }}
+	ctrl.DispatchDesktopNotify(notify.DesktopNotifyPayload{Title: "should-skip", OTPCode: "123456"})
+	if notifySent.Load() != 0 {
+		t.Fatal("quitting 状态下的 DispatchDesktopNotify 必须短路跳过")
+	}
+
+	// 2. 验证当 Wails Quit() 底层卸载卡住时，硬退出看门狗按时触发 forceExitFn(0)
+	ctrlHung := newDesktopController(paths, dir)
+	blockCh := make(chan struct{})
+	defer close(blockCh)
+	exitCodeCh := make(chan int, 1)
+	ctrlHung.quitAppFn = func() { <-blockCh }
+	ctrlHung.forceExitFn = func(code int) { exitCodeCh <- code }
+
+	ctrlHung.requestGracefulQuit(0, 500*time.Millisecond, 80*time.Millisecond)
+	select {
+	case code := <-exitCodeCh:
+		if code != 0 {
+			t.Fatalf("兜底退出码应为 0，实际=%d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("当 Wails Quit 卡住时硬退出看门狗未触发")
+	}
+}
+
+type stubNotifyBackend struct {
+	onSend func()
+}
+
+func (s *stubNotifyBackend) CheckNotificationAuthorization() (bool, error)   { return true, nil }
+func (s *stubNotifyBackend) RequestNotificationAuthorization() (bool, error) { return true, nil }
+func (s *stubNotifyBackend) SendNotification(_ notifications.NotificationOptions) error {
+	if s.onSend != nil {
+		s.onSend()
+	}
+	return nil
+}
+
+func TestWindowsNSISScriptAvoidsProcessTreeSelfKill(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("build", "windows", "maillite.nsi"))
+	if err != nil {
+		t.Fatalf("读取 Windows NSIS 脚本失败: %v", err)
+	}
+	script := string(raw)
+	if strings.Contains(script, "taskkill /F /T") {
+		t.Fatal("NSIS 脚本严禁使用 taskkill /F /T，否则旧版直接拉起安装包时会误杀安装程序自身")
+	}
+	if !strings.Contains(script, `taskkill /F /IM "${EXEC_NAME}"`) {
+		t.Fatal("NSIS 脚本应使用仅针对主进程的 taskkill /F /IM \"${EXEC_NAME}\"")
+	}
+	if !strings.Contains(script, `Rename "$INSTDIR\${EXEC_NAME}" "$INSTDIR\${EXEC_NAME}.old"`) {
+		t.Fatal("NSIS 脚本覆盖前应先 Rename 旧二进制腾位防止 Windows 映像锁写失败")
+	}
+}

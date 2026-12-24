@@ -84,6 +84,8 @@ type DesktopController struct {
 	notifyBackendOverride desktopNotificationBackend
 	serviceUninstaller    func() error
 	serviceStatusGetter   func() service.Status
+	quitAppFn             func()
+	forceExitFn           func(int)
 }
 
 func (c *DesktopController) markAppStarted() {
@@ -229,18 +231,9 @@ func (c *DesktopController) startInProcessBackend(preferredPort int, dataDir str
 		HostBridge:      c,
 		OnDesktopNotify: c.DispatchDesktopNotify,
 		OnRestartRequest: func() {
-			go func() {
-				time.Sleep(350 * time.Millisecond)
-				c.mu.Lock()
-				c.quitting = true
-				wa := c.wailsApp
-				c.mu.Unlock()
-				if wa != nil {
-					wa.Quit()
-				} else {
-					os.Exit(0)
-				}
-			}()
+			// 自动更新退出必须在后台协程先完成 SQLite/IMAP/HTTP 停机再调 wailsApp.Quit()，
+			// 彻底避免 Wails Windows Quit() 在 Win32 UI 主线程内同步执行 OnShutdown 引发 5s 假死或 InvokeSync AB-BA 死锁
+			c.requestGracefulQuit(350*time.Millisecond, 4*time.Second, 2500*time.Millisecond)
 		},
 	})
 	if err != nil {
@@ -330,6 +323,42 @@ func (c *DesktopController) startRemoteBackend(remoteURL string) error {
 
 	go c.seedInitialTrayCountersFromUpstream(remoteURL, px)
 	return nil
+}
+
+func (c *DesktopController) markQuitting() {
+	c.mu.Lock()
+	c.quitting = true
+	c.mu.Unlock()
+}
+
+func (c *DesktopController) hasActiveBackend() bool {
+	c.mu.RLock()
+	active := c.engine != nil || c.proxy != nil || c.cancelWatcher != nil
+	c.mu.RUnlock()
+	return active
+}
+
+func (c *DesktopController) stopBackendBounded(timeout time.Duration) {
+	if !c.hasActiveBackend() {
+		return
+	}
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		c.stopBackend(ctx)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		log.Printf("[desktop] 后端停机超过 %v，已放行主线程退出避免窗口未响应", timeout)
+	}
 }
 
 func (c *DesktopController) stopBackend(ctx context.Context) {
@@ -602,11 +631,12 @@ func (c *DesktopController) GetHostState(_ context.Context) (server.HostState, e
 	notice := c.attachedNotice
 	wailsApp := c.wailsApp
 	win := c.mainWin
+	quitting := c.quitting
 	statusGetter := c.serviceStatusGetter
 	c.mu.RUnlock()
 
 	isFullscreen := false
-	if win != nil {
+	if win != nil && !quitting {
 		isFullscreen = win.IsFullscreen()
 	}
 

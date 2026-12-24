@@ -42,12 +42,17 @@ func (c *DesktopController) initSystemTray() {
 
 func (c *DesktopController) refreshTrayAndBadge() {
 	c.mu.RLock()
+	quitting := c.quitting
 	tray := c.tray
 	dockSvc := c.dockSvc
 	appStarted := c.appStarted
 	unread := c.unreadCount
 	lang := c.cfg.Language
 	c.mu.RUnlock()
+
+	if quitting {
+		return
+	}
 
 	// 注意：Wails v3 macOS dock.setBadge 内部调用 dispatch_sync(dispatch_get_main_queue())，
 	// 必须在 RunLoop 已启动（appStarted==true）且在非主线程协程中异步调用，否则会触发 libdispatch SIGTRAP
@@ -111,6 +116,7 @@ func (c *DesktopController) refreshTrayAndBadge() {
 
 func (c *DesktopController) refreshTrayMenu() {
 	c.mu.RLock()
+	quitting := c.quitting
 	tray := c.tray
 	wailsApp := c.wailsApp
 	lang := c.cfg.Language
@@ -120,7 +126,7 @@ func (c *DesktopController) refreshTrayMenu() {
 	port := c.activePort
 	c.mu.RUnlock()
 
-	if tray == nil || wailsApp == nil {
+	if quitting || tray == nil || wailsApp == nil {
 		return
 	}
 

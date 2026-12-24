@@ -177,9 +177,17 @@ func DialIMAPTLS(ctx context.Context, host string, port int, proxyURL string, un
 		UnilateralDataHandler: unilateral,
 	}
 	client := imapclient.New(newIMAPWireNormalizerConn(tlsConn), opts)
-	if err := client.WaitGreeting(); err != nil {
+	stopCancelWatch := context.AfterFunc(dialCtx, func() {
 		_ = tlsConn.Close()
-		return nil, nil, fmt.Errorf("等待 IMAP 服务器响应失败: %w", err)
+	})
+	greetErr := client.WaitGreeting()
+	stopCancelWatch()
+	if greetErr != nil {
+		_ = tlsConn.Close()
+		if dialCtx.Err() != nil {
+			return nil, nil, fmt.Errorf("等待 IMAP 服务器响应已取消: %w", dialCtx.Err())
+		}
+		return nil, nil, fmt.Errorf("等待 IMAP 服务器响应失败: %w", greetErr)
 	}
 
 	// 清除握手期超时，后续交由各命令单独控制与 IDLE 心跳管理
@@ -212,7 +220,11 @@ func dialIMAPStartTLS(
 			WordDecoder:           NewWordDecoder(),
 			UnilateralDataHandler: unilateral,
 		}
+		stopCancelWatch := context.AfterFunc(dialCtx, func() {
+			_ = rawConn.Close()
+		})
 		client, sErr := imapclient.NewStartTLS(rawConn, opts)
+		stopCancelWatch()
 		if sErr != nil {
 			_ = rawConn.Close()
 			return nil, nil, sErr

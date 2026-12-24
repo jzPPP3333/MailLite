@@ -347,6 +347,7 @@ func (e *Engine) Close(ctx context.Context) error {
 					defer cancel()
 				}
 				if err := e.httpServer.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					_ = e.httpServer.Close()
 					e.closeErr = err
 				}
 			}

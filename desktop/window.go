@@ -2,8 +2,10 @@ package main
 
 import (
 	"log"
+	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -119,17 +121,18 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 
 	// 注册关闭拦截钩子：支持「隐藏秒开」「销毁 WebView 仅留内核省内存挂机」「直接退出」三态策略
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		c.saveWindowBounds(win)
-
 		c.mu.RLock()
 		quitting := c.quitting
 		action := c.cfg.CloseAction
 		c.mu.RUnlock()
 
-		if quitting || action == closeActionQuit {
-			if !quitting {
-				go c.quitApplication()
-			}
+		if quitting {
+			return
+		}
+		c.saveWindowBounds(win)
+
+		if action == closeActionQuit {
+			go c.quitApplication()
 			return
 		}
 
@@ -284,6 +287,12 @@ func (c *DesktopController) applyWindowTheme(theme string) {
 }
 
 func (c *DesktopController) quitApplication() {
+	c.requestGracefulQuit(0, 4*time.Second, 2500*time.Millisecond)
+}
+
+// requestGracefulQuit 在非 UI 主线程的后台协程中先完成后端优雅停机（SQLite WAL 落盘、关闭 IMAP 与 HTTP），
+// 再通知 Wails 退出主消息循环，并附带退出看门狗兜底防止 WebView2/COM 卸载卡住导致 Windows 出现「未响应」灰窗。
+func (c *DesktopController) requestGracefulQuit(delay, stopTimeout, forceExitAfter time.Duration) {
 	c.mu.Lock()
 	if c.quitting {
 		c.mu.Unlock()
@@ -291,9 +300,47 @@ func (c *DesktopController) quitApplication() {
 	}
 	c.quitting = true
 	wailsApp := c.wailsApp
+	quitFn := c.quitAppFn
+	exitFn := c.forceExitFn
 	c.mu.Unlock()
 
-	if wailsApp != nil {
-		wailsApp.Quit()
+	if exitFn == nil {
+		exitFn = os.Exit
 	}
+
+	go func() {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		// 脱离 UI 主线程停机：此时主消息循环持续响应，既杜绝 InvokeSync AB-BA 死锁，
+		// 也让后续 Wails OnShutdown 命中 0ms 快路径。
+		c.stopBackendBounded(stopTimeout)
+
+		if quitFn == nil && wailsApp != nil {
+			quitFn = wailsApp.Quit
+		}
+		if quitFn == nil {
+			exitFn(0)
+			return
+		}
+
+		quitDone := make(chan struct{})
+		go func() {
+			defer close(quitDone)
+			quitFn()
+		}()
+
+		if forceExitAfter <= 0 {
+			<-quitDone
+			return
+		}
+		timer := time.NewTimer(forceExitAfter)
+		defer timer.Stop()
+		select {
+		case <-quitDone:
+		case <-timer.C:
+			log.Printf("[desktop] Wails 窗口卸载超过 %v 仍未返回，后端已安全落盘关闭，触发兜底退出", forceExitAfter)
+			exitFn(0)
+		}
+	}()
 }

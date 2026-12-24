@@ -188,6 +188,13 @@ func (c *DesktopController) sendDesktopNotificationPayload(svc desktopNotificati
 
 // DispatchDesktopNotify 统一承接单进程内存回调或 SSE 事件：自动拷码 + 刷新托盘最新 OTP + 发送跨平台原生系统通知
 func (c *DesktopController) DispatchDesktopNotify(payload notify.DesktopNotifyPayload) {
+	c.mu.RLock()
+	quitting := c.quitting
+	c.mu.RUnlock()
+	if quitting {
+		return
+	}
+
 	if payload.OTPCode != "" {
 		c.recordLatestOTP(payload.OTPCode, payload.SenderName, payload.VerifyURL, payload.MessageID)
 		if payload.AutoCopyOTP {

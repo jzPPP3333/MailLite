@@ -44,12 +44,18 @@ RequestExecutionLevel user
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install"
-  ; 覆盖安装前先安全关闭后台系统托盘驻留的旧版进程及 WebView2 子进程树，防止 Windows 文件锁导致新二进制写入失败
-  nsExec::ExecToLog 'taskkill /F /T /IM "${EXEC_NAME}"'
+  ; 覆盖安装前先关闭后台系统托盘驻留的旧版主进程，严禁使用 /T（避免旧版直接拉起安装程序时误杀安装程序自身）
+  nsExec::ExecToLog 'taskkill /F /IM "${EXEC_NAME}"'
   Pop $0
-  Sleep 400
+  Sleep 600
 
   SetOutPath "$INSTDIR"
+  ; Windows 内核在进程退出后可能短暂保持可执行映像映射，先改名腾位再写入新二进制，杜绝覆盖写锁失败
+  Delete "$INSTDIR\${EXEC_NAME}.old"
+  IfFileExists "$INSTDIR\${EXEC_NAME}" 0 skip_rename_old
+    Rename "$INSTDIR\${EXEC_NAME}" "$INSTDIR\${EXEC_NAME}.old"
+    Delete /REBOOTOK "$INSTDIR\${EXEC_NAME}.old"
+  skip_rename_old:
   File "/oname=${EXEC_NAME}" "${SOURCE_EXE}"
 
   WriteRegStr HKCU "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
@@ -65,10 +71,15 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  nsExec::ExecToLog 'taskkill /F /IM "${EXEC_NAME}"'
+  Pop $0
+  Sleep 400
+
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
   Delete "$INSTDIR\${EXEC_NAME}"
+  Delete "$INSTDIR\${EXEC_NAME}.old"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
