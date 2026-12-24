@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -12,6 +13,77 @@ import (
 	"mailbox-hub/desktop/assets"
 	"mailbox-hub/internal/config"
 )
+
+const defaultTrayDebounceDelay = 250 * time.Millisecond
+
+// trayRuntimeState 按 *DesktopController 实例隔离托盘刷新防抖、图标脏检查、自启缓存与 Dock 角标串行化状态。
+// 因 DesktopController 结构体定义位于不可修改的 controller.go，这里以外部状态表维护，兼容并发单测与 -race。
+type trayRuntimeState struct {
+	// applyMu 串行化托盘图标/文案/菜单的实际应用，避免防抖回调与初始化同步刷新交错
+	applyMu sync.Mutex
+	mu      sync.Mutex
+
+	debounceDelay time.Duration
+	timer         *time.Timer
+	debounceSeq   uint64
+	pendingFull   bool
+	pendingMenu   bool
+
+	iconInitialized bool
+	lastHasUnread   bool
+	lastLabel       string
+	lastTooltip     string
+
+	autostartLoaded    bool
+	autostartSupported bool
+	autostartEnabled   bool
+
+	// dock 角标单协程串行化：只保留最新 count，由唯一工作协程按序落定
+	badgeMu      sync.Mutex
+	badgeLatest  int
+	badgeDirty   bool
+	badgeRunning bool
+	badgeSvc     *dock.DockService
+	badgeApplyFn func(count int)
+
+	// 仅用于 perf_opt_test.go 的内部测试钩子；默认 nil 时全部走真实 Wails 逻辑
+	refreshHook           func(full bool)
+	iconHook              func(hasUnread bool)
+	labelHook             func(label string)
+	tooltipHook           func(tooltip string)
+	menuHook              func()
+	autostartIsEnabledFn  func() (bool, error)
+	autostartSetHook      func(enable bool) error
+}
+
+var trayStates sync.Map // map[*DesktopController]*trayRuntimeState
+
+func trayStateFor(c *DesktopController) *trayRuntimeState {
+	if c == nil {
+		return nil
+	}
+	if v, ok := trayStates.Load(c); ok {
+		return v.(*trayRuntimeState)
+	}
+	st := &trayRuntimeState{debounceDelay: defaultTrayDebounceDelay}
+	actual, _ := trayStates.LoadOrStore(c, st)
+	return actual.(*trayRuntimeState)
+}
+
+func cancelTrayDebounce(state *trayRuntimeState) {
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	if state.timer != nil {
+		state.timer.Stop()
+		state.timer = nil
+	}
+	state.debounceSeq++
+	state.pendingFull = false
+	state.pendingMenu = false
+	state.mu.Unlock()
+}
 
 func (c *DesktopController) initSystemTray() {
 	c.mu.RLock()
@@ -37,10 +109,97 @@ func (c *DesktopController) initSystemTray() {
 		c.ensureMainWindow("")
 	})
 
-	c.refreshTrayAndBadge()
+	// 首次初始化同步执行一次完整刷新，不等待 250ms 防抖窗口，避免启动时托盘空白
+	cancelTrayDebounce(trayStateFor(c))
+	c.applyTrayRefresh(true)
 }
 
+// refreshTrayAndBadge 标记需要完整刷新（角标 + 托盘图标/文案 + 菜单），在 250ms 防抖窗口内合并重复触发
 func (c *DesktopController) refreshTrayAndBadge() {
+	c.scheduleTrayRefresh(true)
+}
+
+// refreshTrayMenu 标记仅需重建菜单，在 250ms 防抖窗口内合并重复触发
+func (c *DesktopController) refreshTrayMenu() {
+	c.scheduleTrayRefresh(false)
+}
+
+func (c *DesktopController) scheduleTrayRefresh(full bool) {
+	c.mu.RLock()
+	quitting := c.quitting
+	c.mu.RUnlock()
+	state := trayStateFor(c)
+	if state == nil {
+		return
+	}
+
+	state.mu.Lock()
+	if quitting {
+		if state.timer != nil {
+			state.timer.Stop()
+			state.timer = nil
+		}
+		state.debounceSeq++
+		state.pendingFull = false
+		state.pendingMenu = false
+		state.mu.Unlock()
+		return
+	}
+	if full {
+		state.pendingFull = true
+	} else {
+		state.pendingMenu = true
+	}
+	delay := state.debounceDelay
+	if delay <= 0 {
+		delay = defaultTrayDebounceDelay
+	}
+	if state.timer != nil {
+		state.timer.Stop()
+	}
+	state.debounceSeq++
+	seq := state.debounceSeq
+	state.timer = time.AfterFunc(delay, func() {
+		c.executeScheduledTrayRefresh(seq)
+	})
+	state.mu.Unlock()
+}
+
+func (c *DesktopController) executeScheduledTrayRefresh(seq uint64) {
+	c.mu.RLock()
+	quitting := c.quitting
+	c.mu.RUnlock()
+	state := trayStateFor(c)
+	if state == nil || quitting {
+		return
+	}
+
+	state.mu.Lock()
+	if state.debounceSeq != seq || (!state.pendingFull && !state.pendingMenu) {
+		state.mu.Unlock()
+		return
+	}
+	state.timer = nil
+	full := state.pendingFull
+	state.pendingFull = false
+	state.pendingMenu = false
+	hook := state.refreshHook
+	state.mu.Unlock()
+
+	if hook != nil {
+		hook(full)
+	}
+	c.applyTrayRefresh(full)
+}
+
+func (c *DesktopController) applyTrayRefresh(full bool) {
+	state := trayStateFor(c)
+	if state == nil {
+		return
+	}
+	state.applyMu.Lock()
+	defer state.applyMu.Unlock()
+
 	c.mu.RLock()
 	quitting := c.quitting
 	tray := c.tray
@@ -48,85 +207,199 @@ func (c *DesktopController) refreshTrayAndBadge() {
 	appStarted := c.appStarted
 	unread := c.unreadCount
 	lang := c.cfg.Language
+	wailsApp := c.wailsApp
 	c.mu.RUnlock()
 
 	if quitting {
 		return
 	}
 
-	// 注意：Wails v3 macOS dock.setBadge 内部调用 dispatch_sync(dispatch_get_main_queue())，
-	// 必须在 RunLoop 已启动（appStarted==true）且在非主线程协程中异步调用，否则会触发 libdispatch SIGTRAP
-	if dockSvc != nil && appStarted {
-		go func(svc *dock.DockService, count int) {
-			if count > 0 {
-				label := strconv.Itoa(count)
-				if count > 99 {
-					label = "99+"
-				}
-				_ = svc.SetBadge(label)
-			} else {
-				_ = svc.RemoveBadge()
-			}
-		}(dockSvc, unread)
-	}
-
-	if tray == nil {
+	// 仅需菜单刷新时，跳过角标与图标/文案脏检查，直接重建菜单
+	if !full {
+		c.buildTrayMenu(state, tray, wailsApp, lang, unread)
 		return
 	}
 
-	switch runtime.GOOS {
-	case "darwin":
+	// 注意：Wails v3 macOS dock.setBadge 内部调用 dispatch_sync(dispatch_get_main_queue())，
+	// 必须在 RunLoop 已启动（appStarted==true）且在非主线程协程中异步调用，否则会触发 libdispatch SIGTRAP
+	if dockSvc != nil && appStarted {
+		c.queueDockBadge(dockSvc, unread)
+	}
+
+	state.mu.Lock()
+	hasHooks := state.iconHook != nil || state.labelHook != nil || state.tooltipHook != nil || state.menuHook != nil
+	iconHook := state.iconHook
+	labelHook := state.labelHook
+	tooltipHook := state.tooltipHook
+	iconInitialized := state.iconInitialized
+	lastHasUnread := state.lastHasUnread
+	lastLabel := state.lastLabel
+	lastTooltip := state.lastTooltip
+	state.mu.Unlock()
+
+	if tray == nil && !hasHooks {
+		return
+	}
+
+	hasUnread := unread > 0
+	label := ""
+	if runtime.GOOS == "darwin" {
 		if unread > 0 {
-			tray.SetIcon(assets.TrayMacUnreadPNG)
 			if unread > 99 {
-				tray.SetLabel(" 99+")
+				label = " 99+"
 			} else {
-				tray.SetLabel(" " + strconv.Itoa(unread))
+				label = " " + strconv.Itoa(unread)
 			}
-		} else {
-			tray.SetTemplateIcon(assets.TrayMacTemplatePNG)
-			tray.SetLabel("")
-		}
-	case "windows":
-		if unread > 0 {
-			tray.SetIcon(assets.TrayColorUnreadICO)
-		} else {
-			tray.SetIcon(assets.TrayColorICO)
-		}
-	default:
-		if unread > 0 {
-			tray.SetIcon(assets.TrayColorUnreadPNG)
-		} else {
-			tray.SetIcon(assets.TrayColorPNG)
 		}
 	}
 
+	tooltip := desktopAppName
 	if unread > 0 {
 		if lang == "en" {
-			tray.SetTooltip(fmt.Sprintf("%s · %d unread", desktopAppName, unread))
+			tooltip = fmt.Sprintf("%s · %d unread", desktopAppName, unread)
 		} else {
-			tray.SetTooltip(fmt.Sprintf("%s · %d 封未读", desktopAppName, unread))
+			tooltip = fmt.Sprintf("%s · %d 封未读", desktopAppName, unread)
 		}
-	} else {
-		tray.SetTooltip(desktopAppName)
 	}
 
+	// 仅在图标状态翻转（或首次初始化）时调用 SetIcon / SetTemplateIcon，避免大量冗余原生调用
+	iconChanged := !iconInitialized || lastHasUnread != hasUnread
+	if iconChanged {
+		if iconHook != nil {
+			iconHook(hasUnread)
+		} else if tray != nil {
+			switch runtime.GOOS {
+			case "darwin":
+				if hasUnread {
+					tray.SetIcon(assets.TrayMacUnreadPNG)
+				} else {
+					tray.SetTemplateIcon(assets.TrayMacTemplatePNG)
+				}
+			case "windows":
+				if hasUnread {
+					tray.SetIcon(assets.TrayColorUnreadICO)
+				} else {
+					tray.SetIcon(assets.TrayColorICO)
+				}
+			default:
+				if hasUnread {
+					tray.SetIcon(assets.TrayColorUnreadPNG)
+				} else {
+					tray.SetIcon(assets.TrayColorPNG)
+				}
+			}
+		}
+		state.mu.Lock()
+		state.iconInitialized = true
+		state.lastHasUnread = hasUnread
+		state.mu.Unlock()
+	}
+
+	if runtime.GOOS == "darwin" && (!iconInitialized || lastLabel != label) {
+		if labelHook != nil {
+			labelHook(label)
+		} else if tray != nil {
+			tray.SetLabel(label)
+		}
+		state.mu.Lock()
+		state.lastLabel = label
+		state.mu.Unlock()
+	}
+
+	if !iconInitialized || lastTooltip != tooltip {
+		if tooltipHook != nil {
+			tooltipHook(tooltip)
+		} else if tray != nil {
+			tray.SetTooltip(tooltip)
+		}
+		state.mu.Lock()
+		state.lastTooltip = tooltip
+		state.mu.Unlock()
+	}
+
+	c.buildTrayMenu(state, tray, wailsApp, lang, unread)
+}
+
+func (c *DesktopController) trayAutostartState(state *trayRuntimeState, wailsApp *application.App) (bool, bool) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.autostartLoaded {
+		return state.autostartEnabled, state.autostartSupported
+	}
+	state.autostartLoaded = true
+
+	isEnabledFn := state.autostartIsEnabledFn
+	if isEnabledFn == nil {
+		if wailsApp == nil || wailsApp.Autostart == nil {
+			state.autostartSupported = false
+			return false, false
+		}
+		isEnabledFn = wailsApp.Autostart.IsEnabled
+	}
+	enabled, err := isEnabledFn()
+	if err != nil {
+		state.autostartSupported = false
+		return false, false
+	}
+	state.autostartSupported = true
+	state.autostartEnabled = enabled
+	return enabled, true
+}
+
+func (c *DesktopController) toggleTrayAutostart() {
+	state := trayStateFor(c)
+	if state == nil {
+		return
+	}
+	c.mu.RLock()
+	wailsApp := c.wailsApp
+	quitting := c.quitting
+	c.mu.RUnlock()
+	if quitting {
+		return
+	}
+	enabled, supported := c.trayAutostartState(state, wailsApp)
+	if !supported {
+		return
+	}
+
+	target := !enabled
+	state.mu.Lock()
+	setFn := state.autostartSetHook
+	state.mu.Unlock()
+
+	var err error
+	if setFn != nil {
+		err = setFn(target)
+	} else if wailsApp != nil && wailsApp.Autostart != nil {
+		if target {
+			err = wailsApp.Autostart.Enable()
+		} else {
+			err = wailsApp.Autostart.Disable()
+		}
+	}
+	if err != nil {
+		return
+	}
+
+	state.mu.Lock()
+	state.autostartEnabled = target
+	state.mu.Unlock()
 	c.refreshTrayMenu()
 }
 
-func (c *DesktopController) refreshTrayMenu() {
-	c.mu.RLock()
-	quitting := c.quitting
-	tray := c.tray
-	wailsApp := c.wailsApp
-	lang := c.cfg.Language
-	unread := c.unreadCount
-	otp := c.latestOTP
-	mode := c.activeMode
-	port := c.activePort
-	c.mu.RUnlock()
-
-	if quitting || tray == nil || wailsApp == nil {
+func (c *DesktopController) buildTrayMenu(state *trayRuntimeState, tray *application.SystemTray, wailsApp *application.App, lang string, unread int) {
+	// 首次构建菜单读取一次自启状态并缓存；后续菜单重建不再同步触发系统 IO
+	c.trayAutostartState(state, wailsApp)
+	state.mu.Lock()
+	enabled, supported := state.autostartEnabled, state.autostartSupported
+	menuHook := state.menuHook
+	state.mu.Unlock()
+	if menuHook != nil {
+		menuHook()
+		return
+	}
+	if tray == nil || wailsApp == nil {
 		return
 	}
 
@@ -148,6 +421,11 @@ func (c *DesktopController) refreshTrayMenu() {
 	})
 
 	// 托盘独门高频项：15 分钟内的新验证码直接显示在托盘菜单，点一下秒复制无需开窗
+	c.mu.RLock()
+	otp := c.latestOTP
+	mode := c.activeMode
+	port := c.activePort
+	c.mu.RUnlock()
 	if otp.Code != "" && (otp.ReceivedAt.IsZero() || time.Since(otp.ReceivedAt) <= 30*time.Minute) {
 		senderTag := otp.Sender
 		if senderTag != "" {
@@ -201,20 +479,11 @@ func (c *DesktopController) refreshTrayMenu() {
 	}
 	menu.Add(statusText).SetEnabled(false)
 
-	if wailsApp.Autostart != nil {
-		enabled, err := wailsApp.Autostart.IsEnabled()
-		if err == nil {
-			item := menu.AddCheckbox(tr("开机自动启动", "Launch at Login"), enabled)
-			item.OnClick(func(_ *application.Context) {
-				cur, _ := wailsApp.Autostart.IsEnabled()
-				if cur {
-					_ = wailsApp.Autostart.Disable()
-				} else {
-					_ = wailsApp.Autostart.Enable()
-				}
-				c.refreshTrayMenu()
-			})
-		}
+	if supported {
+		item := menu.AddCheckbox(tr("开机自动启动", "Launch at Login"), enabled)
+		item.OnClick(func(_ *application.Context) {
+			c.toggleTrayAutostart()
+		})
 	}
 
 	menu.AddSeparator()
@@ -224,4 +493,58 @@ func (c *DesktopController) refreshTrayMenu() {
 	})
 
 	tray.SetMenu(menu)
+}
+
+// queueDockBadge 仅写入最新未读数，并保证同时只有一个工作协程串行执行 SetBadge / RemoveBadge
+func (c *DesktopController) queueDockBadge(svc *dock.DockService, count int) {
+	state := trayStateFor(c)
+	if state == nil {
+		return
+	}
+	state.badgeMu.Lock()
+	state.badgeSvc = svc
+	state.badgeLatest = count
+	state.badgeDirty = true
+	if state.badgeRunning {
+		state.badgeMu.Unlock()
+		return
+	}
+	state.badgeRunning = true
+	state.badgeMu.Unlock()
+
+	go c.runDockBadgeWorker(state)
+}
+
+func (c *DesktopController) runDockBadgeWorker(state *trayRuntimeState) {
+	for {
+		state.badgeMu.Lock()
+		if !state.badgeDirty {
+			state.badgeRunning = false
+			state.badgeMu.Unlock()
+			return
+		}
+		count := state.badgeLatest
+		svc := state.badgeSvc
+		applyFn := state.badgeApplyFn
+		state.badgeDirty = false
+		state.badgeMu.Unlock()
+
+		if applyFn != nil {
+			applyFn(count)
+		} else if svc != nil {
+			applyDockBadgeToService(svc, count)
+		}
+	}
+}
+
+func applyDockBadgeToService(svc *dock.DockService, count int) {
+	if count > 0 {
+		label := strconv.Itoa(count)
+		if count > 99 {
+			label = "99+"
+		}
+		_ = svc.SetBadge(label)
+	} else {
+		_ = svc.RemoveBadge()
+	}
 }

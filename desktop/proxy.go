@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -41,7 +42,10 @@ type localHostProxy struct {
 	authMu      sync.RWMutex
 	authCookie  *http.Cookie
 	authReadyCh chan struct{}
-	probeClient *http.Client
+
+	upstreamTransport *http.Transport
+	upstreamClient    *http.Client
+	probeClient       *http.Client
 }
 
 func startLocalHostProxy(upstreamRaw string, bridge server.HostBridge, isRemote bool) (*localHostProxy, error) {
@@ -64,14 +68,22 @@ func startLocalHostProxyWithFrontend(upstreamRaw string, bridge server.HostBridg
 	}
 
 	signer := server.NewRedirectSigner()
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	}
 	p := &localHostProxy{
-		upstream:    parsed,
-		bridge:      bridge,
-		signer:      signer,
-		ln:          ln,
-		baseURL:     "http://" + ln.Addr().String(),
-		authReadyCh: make(chan struct{}, 1),
-		probeClient: &http.Client{Timeout: 1500 * time.Millisecond},
+		upstream:          parsed,
+		bridge:            bridge,
+		signer:            signer,
+		ln:                ln,
+		baseURL:           "http://" + ln.Addr().String(),
+		authReadyCh:       make(chan struct{}, 1),
+		upstreamTransport: transport,
+		upstreamClient:    &http.Client{Transport: transport},
+		probeClient:       &http.Client{Transport: transport, Timeout: 1500 * time.Millisecond},
 	}
 
 	rp := httputil.NewSingleHostReverseProxy(parsed)
@@ -281,7 +293,7 @@ func (p *localHostProxy) shouldDelegateToUpstreamPage(srcReq *http.Request) bool
 
 	cli := p.probeClient
 	if cli == nil {
-		cli = &http.Client{Timeout: 1500 * time.Millisecond}
+		cli = &http.Client{Transport: p.upstreamTransport, Timeout: 1500 * time.Millisecond}
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
@@ -386,6 +398,9 @@ func (p *localHostProxy) Close(ctx context.Context) error {
 	}
 	var err error
 	p.closeOnce.Do(func() {
+		if p.upstreamTransport != nil {
+			p.upstreamTransport.CloseIdleConnections()
+		}
 		if server.IsHostHTTPInFlight(ctx) {
 			if p.ln != nil {
 				_ = p.ln.Close()
@@ -418,13 +433,40 @@ func (p *localHostProxy) Close(ctx context.Context) error {
 	return err
 }
 
-func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *http.Request, msgID, attID int64) (string, []byte, error) {
+// cancelReadCloser 在响应体关闭时同步释放请求级超时上下文，防止 context 泄漏
+type cancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (r *cancelReadCloser) Close() error {
+	err := r.ReadCloser.Close()
+	r.cancel()
+	return err
+}
+
+func (p *localHostProxy) upstreamHTTPClient() *http.Client {
+	if p != nil && p.upstreamClient != nil {
+		return p.upstreamClient
+	}
+	var tr *http.Transport
+	if p != nil {
+		tr = p.upstreamTransport
+	}
+	return &http.Client{Transport: tr}
+}
+
+// openUpstreamAttachment 构造上游附件请求（复用共享连接池）并返回解析后的文件名与流式响应体；
+// 调用方必须关闭返回的 body 以释放连接与请求级超时上下文。
+func (p *localHostProxy) openUpstreamAttachment(ctx context.Context, srcReq *http.Request, msgID, attID int64) (string, io.ReadCloser, error) {
 	target := strings.TrimRight(p.upstream.String(), "/") + fmt.Sprintf("/api/messages/%d/attachments/%d", msgID, attID)
 	if attID == 0 {
 		target = strings.TrimRight(p.upstream.String(), "/") + fmt.Sprintf("/api/messages/%d/raw", msgID)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	if err != nil {
+		cancel()
 		return "", nil, err
 	}
 	hasAuthCookie := false
@@ -442,13 +484,14 @@ func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *ht
 		}
 	}
 
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := p.upstreamHTTPClient().Do(req)
 	if err != nil {
+		cancel()
 		return "", nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		cancel()
 		if resp.StatusCode == http.StatusForbidden {
 			return "", nil, fmt.Errorf("%w: 上游返回状态 403", mail.ErrAttachmentPathOutsideDir)
 		}
@@ -458,14 +501,6 @@ func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *ht
 		return "", nil, fmt.Errorf("上游返回状态 %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAttachmentSaveBytes+1))
-	if err != nil {
-		return "", nil, err
-	}
-	if len(data) > maxAttachmentSaveBytes {
-		return "", nil, fmt.Errorf("%w: 附件体积超过 64MB 上限", mail.ErrAttachmentTooLarge)
-	}
-
 	filename := parseDispositionFilename(resp.Header.Get("Content-Disposition"))
 	if filename == "" {
 		if attID == 0 {
@@ -473,6 +508,74 @@ func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *ht
 		} else {
 			filename = fmt.Sprintf("attachment-%d-%d.bin", msgID, attID)
 		}
+	}
+	return filename, &cancelReadCloser{ReadCloser: resp.Body, cancel: cancel}, nil
+}
+
+// streamCopyAtomicToFile 在同目录临时文件中流式落盘，成功后再原子 os.Rename 替换目标文件；
+// 任何拷贝失败或超出 maxBytes 均清理临时文件，绝不破坏已有目标文件。
+func streamCopyAtomicToFile(r io.Reader, destPath string, perm os.FileMode, maxBytes int64) (int64, error) {
+	dir := filepath.Dir(destPath)
+	tmpFile, err := os.CreateTemp(dir, ".maillite-att-*.tmp")
+	if err != nil {
+		return 0, err
+	}
+	tmpPath := tmpFile.Name()
+	abort := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+	written, err := io.Copy(tmpFile, io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		abort()
+		return written, err
+	}
+	if written > maxBytes {
+		abort()
+		return written, fmt.Errorf("%w: 附件体积超过 %d 字节上限（64MB）", mail.ErrAttachmentTooLarge, maxBytes)
+	}
+	if err := tmpFile.Chmod(perm); err != nil {
+		abort()
+		return written, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return written, err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return written, err
+	}
+	return written, nil
+}
+
+// saveUpstreamAttachmentToFile 端到端流式下载并原子保存附件，避免将最高 64MB 附件全量读入堆内存
+func (p *localHostProxy) saveUpstreamAttachmentToFile(ctx context.Context, srcReq *http.Request, msgID, attID int64, destPath string, perm os.FileMode) (string, int64, error) {
+	filename, body, err := p.openUpstreamAttachment(ctx, srcReq, msgID, attID)
+	if err != nil {
+		return "", 0, err
+	}
+	defer body.Close()
+	written, err := streamCopyAtomicToFile(body, destPath, perm, maxAttachmentSaveBytes)
+	if err != nil {
+		return "", written, err
+	}
+	return filename, written, nil
+}
+
+// fetchUpstreamAttachment 保留供 server.ServeHostBridgeRoutes 兼容调用，内部复用共享连接池
+func (p *localHostProxy) fetchUpstreamAttachment(ctx context.Context, srcReq *http.Request, msgID, attID int64) (string, []byte, error) {
+	filename, body, err := p.openUpstreamAttachment(ctx, srcReq, msgID, attID)
+	if err != nil {
+		return "", nil, err
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, maxAttachmentSaveBytes+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if int64(len(data)) > maxAttachmentSaveBytes {
+		return "", nil, fmt.Errorf("%w: 附件体积超过 64MB 上限", mail.ErrAttachmentTooLarge)
 	}
 	return filename, data, nil
 }
@@ -497,7 +600,7 @@ func (b *proxyHostBridge) ListAttachmentsByMessageIDs(ctx context.Context, srcRe
 }
 
 func (p *localHostProxy) fetchUpstreamMessageAttachments(ctx context.Context, srcReq *http.Request, msgIDs []int64) ([]store.Attachment, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := p.upstreamHTTPClient()
 	out := make([]store.Attachment, 0, len(msgIDs)*2)
 	const maxExpandedAttachments = 201 // 多取 1 条交给上层统一触发 200 上限校验
 
@@ -509,8 +612,10 @@ func (p *localHostProxy) fetchUpstreamMessageAttachments(ctx context.Context, sr
 			continue
 		}
 		target := strings.TrimRight(p.upstream.String(), "/") + fmt.Sprintf("/api/messages/%d", msgID)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		reqCtx, cancelReq := context.WithTimeout(ctx, 30*time.Second)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 		if err != nil {
+			cancelReq()
 			return nil, err
 		}
 		hasAuthCookie := false
@@ -529,12 +634,14 @@ func (p *localHostProxy) fetchUpstreamMessageAttachments(ctx context.Context, sr
 		}
 		resp, err := client.Do(req)
 		if err != nil {
+			cancelReq()
 			return nil, err
 		}
 		var detail struct {
 			Attachments []store.Attachment `json:"attachments"`
 		}
 		decodeErr := func() error {
+			defer cancelReq()
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusNotFound {
 				return nil
