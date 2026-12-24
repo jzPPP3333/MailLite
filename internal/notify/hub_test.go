@@ -43,3 +43,21 @@ done:
 		t.Fatalf("expected LastBroadcastMessageID=103, got %d", gotMax)
 	}
 }
+
+func TestHubCloseAllRejectsLateSubscribers(t *testing.T) {
+	h := NewHub()
+	ch1, _ := h.Subscribe()
+	h.CloseAll()
+
+	if _, open := <-ch1; open {
+		t.Fatal("existing subscriber channel must be closed after CloseAll")
+	}
+	ch2, unsub2 := h.Subscribe()
+	defer unsub2()
+	if _, open := <-ch2; open {
+		t.Fatal("late subscriber after CloseAll must receive an already-closed channel immediately")
+	}
+	if h.ClientCount() != 0 {
+		t.Fatalf("expected 0 clients after CloseAll, got %d", h.ClientCount())
+	}
+}

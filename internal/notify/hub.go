@@ -19,6 +19,7 @@ type Event struct {
 type Hub struct {
 	mu                 sync.RWMutex
 	clients            map[chan []byte]struct{}
+	closed             bool
 	seenMsgMu          sync.Mutex
 	maxMsgID           int64
 	recentMsgID        map[int64]struct{}
@@ -124,6 +125,11 @@ func (h *Hub) markMessageBroadcasted(id int64) bool {
 func (h *Hub) Subscribe() (<-chan []byte, func()) {
 	ch := make(chan []byte, 64)
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
 	h.clients[ch] = struct{}{}
 	h.mu.Unlock()
 
@@ -149,12 +155,13 @@ func (h *Hub) ClientCount() int {
 	return n
 }
 
-// CloseAll 主动关闭全部在线 SSE 客户端订阅通道，供服务优雅退出或自更新热重启时秒级释放长连接
+// CloseAll 主动关闭全部在线 SSE 客户端订阅通道并拒绝后续新订阅，供服务优雅退出或自更新热重启时秒级释放长连接
 func (h *Hub) CloseAll() {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
+	h.closed = true
 	for ch := range h.clients {
 		delete(h.clients, ch)
 		close(ch)

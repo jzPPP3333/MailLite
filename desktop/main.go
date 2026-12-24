@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"log"
 	"os"
@@ -84,9 +83,10 @@ func main() {
 			ProgramName:                   desktopBundleID,
 		},
 		OnShutdown: func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			ctrl.stopBackend(ctx)
+			ctrl.markQuitting()
+			// 若由 requestGracefulQuit 发起退出，后端已于非 UI 线程提前停机，此处命中 0ms 快路径；
+			// 若由系统关机/Cmd+Q 外部触发，则在 2.5s 内有界收敛，严守 Windows 5s 窗口未响应红线。
+			ctrl.stopBackendBounded(2500 * time.Millisecond)
 		},
 	})
 
