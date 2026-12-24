@@ -882,6 +882,74 @@ function applyRootElementAttrs(
   return explicitZeroSpacing;
 }
 
+// 模块级单例全局事件分发器：多封 NativeRichMailBody 实例共享同一个 window resize / pane settled 监听，
+// 避免每封邮件各自挂载监听器；派发时使用快照并隔离单个回调异常。
+const resizeListeners = new Set<() => void>();
+let resizeWindowListenerAttached = false;
+const dispatchGlobalResize = () => {
+  for (const listener of Array.from(resizeListeners)) {
+    try {
+      listener();
+    } catch {
+      // 单个实例的 resize 回调异常不得影响其余实例
+    }
+  }
+};
+const subscribeGlobalResize = (listener: () => void): (() => void) => {
+  resizeListeners.add(listener);
+  if (!resizeWindowListenerAttached && typeof window !== 'undefined') {
+    window.addEventListener('resize', dispatchGlobalResize);
+    resizeWindowListenerAttached = true;
+  }
+  return () => {
+    resizeListeners.delete(listener);
+    if (
+      resizeListeners.size === 0 &&
+      resizeWindowListenerAttached &&
+      typeof window !== 'undefined'
+    ) {
+      window.removeEventListener('resize', dispatchGlobalResize);
+      resizeWindowListenerAttached = false;
+    }
+  };
+};
+
+const paneSettledListeners = new Set<() => void>();
+let paneSettledWindowListenerAttached = false;
+const dispatchGlobalPaneSettled = () => {
+  for (const listener of Array.from(paneSettledListeners)) {
+    try {
+      listener();
+    } catch {
+      // 单个实例的 pane settled 回调异常不得影响其余实例
+    }
+  }
+};
+const subscribeGlobalPaneSettled = (listener: () => void): (() => void) => {
+  paneSettledListeners.add(listener);
+  if (!paneSettledWindowListenerAttached && typeof window !== 'undefined') {
+    window.addEventListener(
+      PANE_TRANSITION_SETTLED_EVENT,
+      dispatchGlobalPaneSettled
+    );
+    paneSettledWindowListenerAttached = true;
+  }
+  return () => {
+    paneSettledListeners.delete(listener);
+    if (
+      paneSettledListeners.size === 0 &&
+      paneSettledWindowListenerAttached &&
+      typeof window !== 'undefined'
+    ) {
+      window.removeEventListener(
+        PANE_TRANSITION_SETTLED_EVENT,
+        dispatchGlobalPaneSettled
+      );
+      paneSettledWindowListenerAttached = false;
+    }
+  };
+};
+
 export interface NativeRichMailBodyProps {
   messageId: number;
   html: string;
@@ -1797,9 +1865,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         syncLayoutAndHeight(true);
       }
     };
-    if (typeof window !== 'undefined') {
-      window.addEventListener('resize', onWindowResize);
-    }
+    const unsubscribeGlobalResize = subscribeGlobalResize(onWindowResize);
 
     let ro: ResizeObserver | null = null;
     let pendingAfterPaneAnim = false;
@@ -1814,9 +1880,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         syncLayoutAndHeight(false);
       });
     };
-    if (typeof window !== 'undefined') {
-      window.addEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
-    }
+    const unsubscribeGlobalPaneSettled =
+      subscribeGlobalPaneSettled(onPaneSettled);
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
         if (isPaneTransitioning()) {
@@ -1880,10 +1945,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         img.removeEventListener('load', onImgSettled);
         img.removeEventListener('error', onImgSettled);
       });
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('resize', onWindowResize);
-        window.removeEventListener(PANE_TRANSITION_SETTLED_EVENT, onPaneSettled);
-      }
+      unsubscribeGlobalResize();
+      unsubscribeGlobalPaneSettled();
       if (settleRafId !== null) {
         cancelAnimationFrame(settleRafId);
       }

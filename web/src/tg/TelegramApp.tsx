@@ -33,7 +33,7 @@ import {
   useWakeAutoSync,
 } from '../hooks/useMailboxSSE';
 import { useI18n } from '../i18n';
-import { onHostNavigate } from '../platform/bridge';
+import { onHostNavigate, syncHostRoute } from '../platform/bridge';
 import { useTheme } from '../theme';
 import {
   computeSilentRefreshLimit,
@@ -85,10 +85,14 @@ import {
 } from './useTelegramShortcuts';
 import {
   buildTGStreamKey,
-  createTGStreamSnapshotCache,
   shouldInvalidateStreamKeyForIncomingMessage,
   type SnapBottomRequest,
 } from '../utils/tgScrollState';
+import {
+  createByteBudgetedTGStreamCache,
+  parseHostVisibilityEvent,
+  reportHostDraftState,
+} from '../utils/byteBudgetLru';
 import {
   collectThreadAccountIds,
   resolveInitialTGViewMode,
@@ -407,9 +411,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [loadedStreamKey, setLoadedStreamKey] = useState<string>('');
   const loadedStreamKeyRef = useRef<string>('');
   loadedStreamKeyRef.current = loadedStreamKey;
+  const targetStreamKeyRef = useRef<string>('');
   const isLiveStreamSyncedRef = useRef(false);
   const [snapBottomRequest, setSnapBottomRequest] = useState<SnapBottomRequest | null>(null);
-  const streamCacheRef = useRef(createTGStreamSnapshotCache<ChatBubbleMessage>(48));
+  const streamCacheRef = useRef(
+    createByteBudgetedTGStreamCache<ChatBubbleMessage>({
+      maxEntries: 16,
+      maxBytes: 10 * 1024 * 1024,
+    })
+  );
   const prefetchInFlightRef = useRef<Set<string>>(new Set());
   const [unreadBanner, setUnreadBanner] = useState<UnreadBannerSnapshot | null>(null);
   const [loadingChat, setLoadingChat] = useState(false);
@@ -421,6 +431,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const [htmlModalMessage, setHtmlModalMessage] = useState<ChatBubbleMessage | null>(null);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [composeDirty, setComposeDirty] = useState(false);
   const [composeChunkMounted, setComposeChunkMounted] = useState(false);
   if (composeOpen && !composeChunkMounted) {
     setComposeChunkMounted(true);
@@ -448,6 +459,108 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [composeDefaultReplyTo, setComposeDefaultReplyTo] = useState<string | undefined>(undefined);
   const [composeRestoredUndoSnapshot, setComposeRestoredUndoSnapshot] =
     useState<ComposeUndoSnapshot | null>(null);
+
+  // 写信弹窗打开期间监听输入/变更事件，识别未保存草稿；关闭后立即复位
+  useEffect(() => {
+    if (!composeOpen) {
+      setComposeDirty(false);
+      return;
+    }
+    const markComposeDirty = () => setComposeDirty(true);
+    document.addEventListener('input', markComposeDirty, true);
+    document.addEventListener('change', markComposeDirty, true);
+    return () => {
+      document.removeEventListener('input', markComposeDirty, true);
+      document.removeEventListener('change', markComposeDirty, true);
+    };
+  }, [composeOpen]);
+
+  const hasInitialComposeDraft = Boolean(
+    composeMode !== 'compose' ||
+      composeInitialBody.trim() ||
+      composeInitialSubject.trim() ||
+      composeInitialCc.trim() ||
+      composeDefaultTo.trim() ||
+      composeInitialFiles.length > 0 ||
+      composeReplyToMsgId ||
+      composeForwardFromMsgId ||
+      (composeForwardedAttachmentsHint &&
+        composeForwardedAttachmentsHint.length > 0) ||
+      composeRestoredUndoSnapshot?.body?.trim() ||
+      composeRestoredUndoSnapshot?.subject?.trim() ||
+      composeRestoredUndoSnapshot?.to?.trim() ||
+      composeRestoredUndoSnapshot?.cc?.trim() ||
+      composeRestoredUndoSnapshot?.bcc?.trim() ||
+      (composeRestoredUndoSnapshot?.files &&
+        composeRestoredUndoSnapshot.files.length > 0)
+  );
+  const hasUnsavedComposeDraft = Boolean(
+    composeOpen && (composeDirty || hasInitialComposeDraft)
+  );
+
+  // 宿主路由与草稿防误休眠上报：挂载及草稿状态变化时同步
+  useEffect(() => {
+    syncHostRoute('/tg');
+    reportHostDraftState({
+      hasUnsavedDraft: hasUnsavedComposeDraft,
+      route: '/tg',
+    });
+  }, [hasUnsavedComposeDraft]);
+
+  useEffect(() => {
+    syncHostRoute('/tg');
+    return () => {
+      reportHostDraftState({ hasUnsavedDraft: false, route: '/tg' });
+    };
+  }, []);
+
+  // 切后台/宿主不可见 60s 后裁剪大正文会话快照缓存，仅保留当前会话
+  useEffect(() => {
+    let pruneTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearPruneTimer = () => {
+      if (pruneTimer !== null) {
+        clearTimeout(pruneTimer);
+        pruneTimer = null;
+      }
+    };
+    const pruneCaches = () => {
+      pruneTimer = null;
+      streamCacheRef.current.pruneExcept(
+        loadedStreamKeyRef.current || targetStreamKeyRef.current
+      );
+    };
+    const handleHiddenChange = (hidden: boolean) => {
+      if (!hidden) {
+        clearPruneTimer();
+        return;
+      }
+      if (pruneTimer !== null) return;
+      pruneTimer = setTimeout(pruneCaches, 60_000);
+    };
+    const onVisibilityChange = () => {
+      handleHiddenChange(
+        document.visibilityState === 'hidden' || document.hidden === true
+      );
+    };
+    const onHostVisibility = (ev: Event) => {
+      const visible = parseHostVisibilityEvent(ev);
+      if (visible === null) return;
+      handleHiddenChange(!visible);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('maillite:host-visibility', onHostVisibility);
+    if (
+      typeof document !== 'undefined' &&
+      (document.visibilityState === 'hidden' || document.hidden === true)
+    ) {
+      handleHiddenChange(true);
+    }
+    return () => {
+      clearPruneTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('maillite:host-visibility', onHostVisibility);
+    };
+  }, []);
 
   const [outboxToast, setOutboxToast] = useState<{
     id: number;
@@ -2949,6 +3062,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }),
     [activeChat, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter, folder, debouncedChatSearch]
   );
+  targetStreamKeyRef.current = targetStreamKey;
 
   const isLiveStreamSynced = Boolean(targetStreamKey && loadedStreamKey === targetStreamKey);
   isLiveStreamSyncedRef.current = isLiveStreamSynced;

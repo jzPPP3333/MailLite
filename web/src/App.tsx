@@ -37,6 +37,7 @@ import {
   ClassicContactThreadView,
   clearClassicThreadCache,
   patchClassicThreadCacheMessage,
+  pruneClassicThreadCacheExcept,
   removeClassicThreadCacheMessage,
 } from './components/ClassicContactThreadView';
 import { AccountModal, type AccountModalTab } from './components/AccountModal';
@@ -58,10 +59,12 @@ import {
   readWarmOverview,
   readWarmPresets,
 } from './utils/workbenchWarmCache';
+import { pickNeighborPrefetchIds } from './utils/mailSwitchState';
 import {
-  createMessageDetailCache,
-  pickNeighborPrefetchIds,
-} from './utils/mailSwitchState';
+  createByteBudgetedDetailCache,
+  parseHostVisibilityEvent,
+  reportHostDraftState,
+} from './utils/byteBudgetLru';
 import {
   computeSilentRefreshLimit,
   mergeSilentRefreshSnapshot,
@@ -91,7 +94,7 @@ import {
   useWakeAutoSync,
 } from './hooks/useMailboxSSE';
 import { useI18n } from './i18n';
-import { onHostNavigate } from './platform/bridge';
+import { onHostNavigate, syncHostRoute } from './platform/bridge';
 import { useTheme } from './theme';
 import type { ComposeMode, ComposeUndoSnapshot } from './tg/TelegramComposeModal';
 import {
@@ -248,6 +251,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [markingAllRead, setMarkingAllRead] = useState(false);
 
   const [selectedMessageId, setSelectedMessageId] = useState<number | null>(null);
+  const selectedMessageIdRef = useRef<number | null>(selectedMessageId);
+  selectedMessageIdRef.current = selectedMessageId;
   const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [detail, setDetail] = useState<MessageDetailType | null>(null);
@@ -369,6 +374,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     open: false,
     mode: 'compose',
   });
+  const [composeDirty, setComposeDirty] = useState(false);
   const [composeChunkMounted, setComposeChunkMounted] = useState(false);
   if (composeConfig.open && !composeChunkMounted) {
     setComposeChunkMounted(true);
@@ -385,6 +391,58 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [sentToast, setSentToast] = useState<string | null>(null);
   const [restoredUndoSnapshot, setRestoredUndoSnapshot] =
     useState<ComposeUndoSnapshot | null>(null);
+
+  // 写信弹窗打开期间监听输入/变更事件，识别未保存草稿；关闭后立即复位
+  useEffect(() => {
+    if (!composeConfig.open) {
+      setComposeDirty(false);
+      return;
+    }
+    const markComposeDirty = () => setComposeDirty(true);
+    document.addEventListener('input', markComposeDirty, true);
+    document.addEventListener('change', markComposeDirty, true);
+    return () => {
+      document.removeEventListener('input', markComposeDirty, true);
+      document.removeEventListener('change', markComposeDirty, true);
+    };
+  }, [composeConfig.open]);
+
+  const hasInitialComposeDraft = Boolean(
+    composeConfig.mode !== 'compose' ||
+      composeConfig.initialBody?.trim() ||
+      composeConfig.initialSubject?.trim() ||
+      composeConfig.initialCc?.trim() ||
+      composeConfig.defaultTo?.trim() ||
+      (composeConfig.forwardedAttachmentsHint &&
+        composeConfig.forwardedAttachmentsHint.length > 0) ||
+      composeConfig.replyToMsgId ||
+      composeConfig.forwardFromMsgId ||
+      restoredUndoSnapshot?.body?.trim() ||
+      restoredUndoSnapshot?.subject?.trim() ||
+      restoredUndoSnapshot?.to?.trim() ||
+      restoredUndoSnapshot?.cc?.trim() ||
+      restoredUndoSnapshot?.bcc?.trim() ||
+      (restoredUndoSnapshot?.files && restoredUndoSnapshot.files.length > 0)
+  );
+  const hasUnsavedComposeDraft = Boolean(
+    composeConfig.open && (composeDirty || hasInitialComposeDraft)
+  );
+
+  // 宿主路由与草稿防误休眠上报：挂载及草稿状态变化时同步
+  useEffect(() => {
+    syncHostRoute('/');
+    reportHostDraftState({
+      hasUnsavedDraft: hasUnsavedComposeDraft,
+      route: '/',
+    });
+  }, [hasUnsavedComposeDraft]);
+
+  useEffect(() => {
+    syncHostRoute('/');
+    return () => {
+      reportHostDraftState({ hasUnsavedDraft: false, route: '/' });
+    };
+  }, []);
   const [outboxToast, setOutboxToast] = useState<{
     id: number;
     message: string;
@@ -563,8 +621,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const detailCacheRef = useRef(
-    createMessageDetailCache<MessageDetailType>(80)
+    createByteBudgetedDetailCache<MessageDetailType>({
+      maxEntries: 40,
+      maxBytes: 8 * 1024 * 1024,
+    })
   );
+  const activeClassicScopeKeyRef = useRef<string | null>(null);
   const neighborPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
@@ -3248,6 +3310,70 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     if (!detailContactTarget) return null;
     return senderThreadByKey.get(detailContactTarget.senderKey) || null;
   }, [detailContactTarget, senderThreadByKey]);
+
+  activeClassicScopeKeyRef.current =
+    detailViewMode === 'thread' && detailContactTarget
+      ? `${detailContactTarget.senderKey.trim().toLowerCase()}|${selectedAccountId}`
+      : null;
+
+  // 切后台/宿主不可见 60s 后裁剪大正文缓存，仅保留当前正在阅读的条目
+  useEffect(() => {
+    let pruneTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearPruneTimer = () => {
+      if (pruneTimer !== null) {
+        clearTimeout(pruneTimer);
+        pruneTimer = null;
+      }
+    };
+    const pruneCaches = () => {
+      pruneTimer = null;
+      detailCacheRef.current.pruneExcept(selectedMessageIdRef.current);
+      const activeScopeKey = activeClassicScopeKeyRef.current;
+      if (activeScopeKey) {
+        pruneClassicThreadCacheExcept(activeScopeKey);
+      } else {
+        clearClassicThreadCache();
+      }
+    };
+    const handleHiddenChange = (hidden: boolean) => {
+      if (!hidden) {
+        clearPruneTimer();
+        return;
+      }
+      if (pruneTimer !== null) return;
+      pruneTimer = setTimeout(pruneCaches, 60_000);
+    };
+    const onVisibilityChange = () => {
+      handleHiddenChange(
+        document.visibilityState === 'hidden' || document.hidden === true
+      );
+    };
+    const onHostVisibility = (ev: Event) => {
+      const visible = parseHostVisibilityEvent(ev);
+      if (visible === null) return;
+      handleHiddenChange(!visible);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('maillite:host-visibility', onHostVisibility);
+    if (
+      typeof document !== 'undefined' &&
+      (document.visibilityState === 'hidden' || document.hidden === true)
+    ) {
+      handleHiddenChange(true);
+    }
+    return () => {
+      clearPruneTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('maillite:host-visibility', onHostVisibility);
+    };
+  }, []);
+
+  // 根组件卸载（如切到 /tg）时彻底释放模块级聚合会话缓存
+  useEffect(() => {
+    return () => {
+      clearClassicThreadCache();
+    };
+  }, []);
 
   const handleOpenContactThread = useCallback(
     (msg: MessageSummary) => {
