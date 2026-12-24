@@ -24,6 +24,8 @@ func buildSQLiteDSN(dbPath string) string {
 	q.Add("_pragma", "busy_timeout(10000)")
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Add("_pragma", "synchronous(NORMAL)")
+	q.Add("_pragma", "cache_size(-2000)")
+	q.Add("_pragma", "wal_autocheckpoint(1000)")
 	safePath := sqliteDSNPathEscaper.Replace(filepath.ToSlash(dbPath))
 	return fmt.Sprintf("file:%s?%s", safePath, q.Encode())
 }

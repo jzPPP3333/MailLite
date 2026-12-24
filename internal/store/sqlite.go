@@ -130,7 +130,8 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 		return nil, fmt.Errorf("打开读数据库连接失败: %w", err)
 	}
 	readDB.SetMaxOpenConns(8)
-	readDB.SetMaxIdleConns(4)
+	readDB.SetMaxIdleConns(2)
+	readDB.SetConnMaxIdleTime(3 * time.Minute)
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Store{
@@ -215,7 +216,7 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-const currentSchemaVersion = 8
+const currentSchemaVersion = 9
 
 type schemaMigration struct {
 	version int
@@ -233,6 +234,7 @@ var schemaMigrations = []schemaMigration{
 	{version: 6, name: "v1.4.0-M5-M7 attachments_fts saved_searches and unsubscribe columns", up: (*Store).migrateV6},
 	{version: 7, name: "v1.3.19 encrypted_smtp_password for decoupled external SMTP", up: (*Store).migrateV7},
 	{version: 8, name: "v1.3.19 account sync_epoch for stale Graph cursor protection", up: (*Store).migrateV8},
+	{version: 9, name: "normalized mailbox sender_key direction and covering stats index", up: (*Store).migrateV9},
 }
 
 func (s *Store) migrate() error {
@@ -547,6 +549,55 @@ func (s *Store) migrateV8() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交 v8 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV9 在单个事务内幂等清洗存量 messages 的 mailbox/sender_key/direction 规范化数据，
+// 并创建覆盖统计查询的窄索引 idx_messages_stats_cover 后提交 PRAGMA user_version = 9。
+func (s *Store) migrateV9() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v9 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`
+		UPDATE messages
+		SET mailbox = 'INBOX'
+		WHERE mailbox IS NULL
+		   OR (mailbox != 'INBOX' AND (TRIM(mailbox) = '' OR UPPER(TRIM(mailbox)) = 'INBOX'));
+		UPDATE messages
+		SET mailbox = TRIM(mailbox)
+		WHERE mailbox IS NOT NULL
+		  AND mailbox != TRIM(mailbox)
+		  AND UPPER(TRIM(mailbox)) != 'INBOX';
+
+		UPDATE messages
+		SET sender_key = LOWER(TRIM(COALESCE(sender_key, '')))
+		WHERE sender_key IS NULL
+		   OR sender_key != LOWER(TRIM(COALESCE(sender_key, '')));
+
+		UPDATE messages
+		SET direction = 'inbound'
+		WHERE direction IS NULL OR TRIM(direction) = '';
+		UPDATE messages
+		SET direction = LOWER(TRIM(direction))
+		WHERE direction IS NOT NULL AND direction != LOWER(TRIM(direction));
+
+		CREATE INDEX IF NOT EXISTS idx_messages_stats_cover
+		ON messages(is_deleted, account_id, direction, mailbox, is_read, is_starred, otp_code, sender_key);
+	`); err != nil {
+		return fmt.Errorf("清洗 v9 规范化数据或创建统计覆盖索引失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 9`); err != nil {
+		return fmt.Errorf("写入 v9 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v9 迁移事务失败: %w", err)
 	}
 	return nil
 }

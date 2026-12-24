@@ -887,10 +887,11 @@ func (s *Store) DeleteAccount(id int64) ([]string, error) {
 	return paths, nil
 }
 
-// GetAccount 查询单个邮箱账号及主收件箱未读统计（排除垃圾箱与已发送）
-func (s *Store) GetAccount(id int64) (*Account, error) {
+// buildGetAccountSQL 构造单账号配置与主收件箱统计查询；
+// LEFT JOIN 直接限定 m.is_deleted = 0，可命中 idx_messages_stats_cover 前缀 (is_deleted, account_id) 实现覆盖索引查询。
+func buildGetAccountSQL() string {
 	inboxCond := sqlInboxCondition("m")
-	query := fmt.Sprintf(`
+	return fmt.Sprintf(`
 		SELECT
 			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.smtp_username,
 			a.auth_type, a.encrypted_password, COALESCE(a.encrypted_smtp_password, ''), a.encrypted_oauth, a.oauth_meta,
@@ -902,11 +903,15 @@ func (s *Store) GetAccount(id int64) (*Account, error) {
 			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS unread_count,
 			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS total_count
 		FROM accounts a
-		LEFT JOIN messages m ON m.account_id = a.id
+		LEFT JOIN messages m ON m.account_id = a.id AND m.is_deleted = 0
 		WHERE a.id = ?
 		GROUP BY a.id
 	`, inboxCond)
-	row := s.readDB.QueryRow(query, id)
+}
+
+// GetAccount 查询单个邮箱账号及主收件箱未读统计（排除垃圾箱与已发送）
+func (s *Store) GetAccount(id int64) (*Account, error) {
+	row := s.readDB.QueryRow(buildGetAccountSQL(), id)
 	acc, err := scanAccount(row)
 	if err != nil {
 		return nil, err
@@ -919,10 +924,42 @@ func (s *Store) GetAccount(id int64) (*Account, error) {
 	return acc, nil
 }
 
-// ListAccounts 查询所有邮箱账号及各自的主收件箱未读/总数统计（按用户自定义 sort_order 升序返回）
-func (s *Store) ListAccounts() ([]Account, error) {
+// buildGetAccountConfigSQL 构造仅查询 accounts 单表配置行的 SQL，不关联 messages 也不做统计聚合。
+func buildGetAccountConfigSQL() string {
+	return `
+		SELECT
+			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.smtp_username,
+			a.auth_type, a.encrypted_password, COALESCE(a.encrypted_smtp_password, ''), a.encrypted_oauth, a.oauth_meta,
+			a.proxy_mode, a.custom_proxy, a.initial_fetch_limit, a.full_sync_done,
+			a.sort_order, a.enabled, a.uid_validity, a.last_synced_uid, a.status, a.last_error,
+			a.last_sync_at, a.created_at,
+			a.preferred_transport, a.sync_days_limit, a.exclude_from_unified, a.pause_background_poll,
+			a.group_name, a.accent_color, a.catchall_domain, a.default_signature,
+			0 AS unread_count, 0 AS total_count
+		FROM accounts a
+		WHERE a.id = ?
+	`
+}
+
+// GetAccountConfig 轻量读取单个邮箱账号配置（仅单表查询 accounts，不做 messages 关联与未读/总数聚合统计）。
+func (s *Store) GetAccountConfig(id int64) (*Account, error) {
+	row := s.readDB.QueryRow(buildGetAccountConfigSQL(), id)
+	acc, err := scanAccount(row)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := s.ListAccountIdentities(acc.ID)
+	if err != nil {
+		return nil, err
+	}
+	acc.Identities = ids
+	return acc, nil
+}
+
+// buildListAccountsSQL 构造全部账号配置与主收件箱统计查询（覆盖索引聚合）。
+func buildListAccountsSQL() string {
 	inboxCond := sqlInboxCondition("m")
-	query := fmt.Sprintf(`
+	return fmt.Sprintf(`
 		SELECT
 			a.id, a.email, a.display_name, a.provider, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.smtp_username,
 			a.auth_type, a.encrypted_password, COALESCE(a.encrypted_smtp_password, ''), a.encrypted_oauth, a.oauth_meta,
@@ -934,11 +971,15 @@ func (s *Store) ListAccounts() ([]Account, error) {
 			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS unread_count,
 			COALESCE(SUM(CASE WHEN m.id IS NOT NULL AND m.is_deleted = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0) AS total_count
 		FROM accounts a
-		LEFT JOIN messages m ON m.account_id = a.id
+		LEFT JOIN messages m ON m.account_id = a.id AND m.is_deleted = 0
 		GROUP BY a.id
 		ORDER BY a.sort_order ASC, a.id ASC
 	`, inboxCond)
-	rows, err := s.readDB.Query(query)
+}
+
+// ListAccounts 查询所有邮箱账号及各自的主收件箱未读/总数统计（按用户自定义 sort_order 升序返回）
+func (s *Store) ListAccounts() ([]Account, error) {
+	rows, err := s.readDB.Query(buildListAccountsSQL())
 	if err != nil {
 		return nil, err
 	}

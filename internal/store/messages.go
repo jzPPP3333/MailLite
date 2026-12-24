@@ -79,6 +79,33 @@ func RewriteCIDReferences(messageID int64, htmlBody string, attachments []Attach
 	return out
 }
 
+// normalizeMailbox 规范化邮件所属文件夹：空白统一落为 INBOX，INBOX 大小写变体统一为大写 INBOX，
+// 其他非 INBOX 文件夹保留去空白后的原始大小写（IMAP 非 INBOX 文件夹名大小写敏感）。
+func normalizeMailbox(raw string) string {
+	mb := strings.TrimSpace(raw)
+	if mb == "" || strings.EqualFold(mb, "INBOX") {
+		return "INBOX"
+	}
+	return mb
+}
+
+// normalizeMailboxWithDefault 用于发件箱默认文件夹场景（空返回 defaultMailbox，INBOX 变体统一为 INBOX，其他去前后空白）。
+func normalizeMailboxWithDefault(raw, defaultMailbox string) string {
+	mb := strings.TrimSpace(raw)
+	if mb == "" {
+		return defaultMailbox
+	}
+	if strings.EqualFold(mb, "INBOX") {
+		return "INBOX"
+	}
+	return mb
+}
+
+// normalizeSenderKey 统一 sender_key 为小写去前后空白，保证索引等值匹配命中。
+func normalizeSenderKey(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
 func isSpamMailbox(mailbox string) bool {
 	mb := strings.TrimSpace(mailbox)
 	return mb != "" && !strings.EqualFold(mb, "INBOX")
@@ -118,7 +145,7 @@ func sqlInboxCondition(alias string) string {
 	if alias != "" {
 		p = alias + "."
 	}
-	return fmt.Sprintf("COALESCE(%[1]sdirection, 'inbound') != 'outbound' AND UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) IN ('', 'INBOX') AND NOT %[2]s", p, sqlBlockedSenderCondition(alias))
+	return fmt.Sprintf("%[1]sdirection != 'outbound' AND %[1]smailbox = 'INBOX' AND NOT %[2]s", p, sqlBlockedSenderCondition(alias))
 }
 
 func sqlSpamCondition(alias string) string {
@@ -126,7 +153,7 @@ func sqlSpamCondition(alias string) string {
 	if alias != "" {
 		p = alias + "."
 	}
-	return fmt.Sprintf("COALESCE(%[1]sdirection, 'inbound') != 'outbound' AND (UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) NOT IN ('', 'INBOX') OR %[2]s)", p, sqlBlockedSenderCondition(alias))
+	return fmt.Sprintf("%[1]sdirection != 'outbound' AND (%[1]smailbox != 'INBOX' OR %[2]s)", p, sqlBlockedSenderCondition(alias))
 }
 
 // sqlTGDefaultVisibleCondition 定义 TeleMail (/tg) 默认主视图（未携带搜索词时）的可见邮件范围：
@@ -138,7 +165,7 @@ func sqlTGDefaultVisibleCondition(alias string) string {
 		p = alias + "."
 	}
 	return fmt.Sprintf(
-		"(COALESCE(%[1]sdirection, 'inbound') = 'outbound' OR UPPER(TRIM(COALESCE(%[1]smailbox, 'INBOX'))) IN ('', 'INBOX') OR %[1]sotp_code != '' OR %[1]sverify_url != '' OR %[1]sis_starred = 1)",
+		"(%[1]sdirection = 'outbound' OR %[1]smailbox = 'INBOX' OR %[1]sotp_code != '' OR %[1]sverify_url != '' OR %[1]sis_starred = 1)",
 		p,
 	)
 }
@@ -288,7 +315,7 @@ func sqlOfficialFeedbackCondition(msgAlias, accAlias string) string {
 		mp = msgAlias + "."
 	}
 	cond := fmt.Sprintf(
-		"LOWER(TRIM(COALESCE(%[1]ssender_key, ''))) IN ('feedback@maillite.dev', 'support@maillite.dev', 'hi@maillite.dev')",
+		"%[1]ssender_key IN ('feedback@maillite.dev', 'support@maillite.dev', 'hi@maillite.dev')",
 		mp,
 	)
 	if accAlias != "" {
@@ -543,10 +570,7 @@ func (s *Store) SaveMessagesBatch(items []MessageInsert) ([]int64, []MessageSumm
 }
 
 func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error) {
-	mbox := strings.TrimSpace(in.Mailbox)
-	if mbox == "" {
-		mbox = "INBOX"
-	}
+	mbox := normalizeMailbox(in.Mailbox)
 	transport := strings.ToLower(strings.TrimSpace(in.Transport))
 	if transport == "" {
 		transport = "imap"
@@ -673,7 +697,7 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 	if receivedAt.IsZero() {
 		receivedAt = time.Now().UTC()
 	}
-	senderKey := ComputeConversationKey(direction, in.FromAddress, in.FromName, in.ToAddress)
+	senderKey := normalizeSenderKey(ComputeConversationKey(direction, in.FromAddress, in.FromName, in.ToAddress))
 
 	// 出站邮件（Sent 同步回拉）按同账号 + direction='outbound' 去重合并：
 	// 1. 支持精确 Message-ID、服务端加前缀改写（如腾讯企业邮 "<HEX>+<orig>"）及彻底重写 Message-ID 时的未绑定临时记录 1-to-1 指纹兜底；
@@ -1079,16 +1103,13 @@ func (s *Store) SaveOutboundMessage(in MessageInsert) (*MessageSummary, error) {
 			localUID = minUID.Int64 - 1
 		}
 
-		mbox := strings.TrimSpace(in.Mailbox)
-		if mbox == "" {
-			mbox = "Sent"
-		}
+		mbox := normalizeMailboxWithDefault(in.Mailbox, "Sent")
 		cleanMsgID := NormalizeMessageID(in.MessageID)
 		receivedAt := in.ReceivedAt.UTC()
 		if receivedAt.IsZero() {
 			receivedAt = time.Now().UTC()
 		}
-		outSenderKey := ComputeConversationKey("outbound", in.FromAddress, in.FromName, in.ToAddress)
+		outSenderKey := normalizeSenderKey(ComputeConversationKey("outbound", in.FromAddress, in.FromName, in.ToAddress))
 
 		res, err := tx.Exec(`
 			INSERT INTO messages (
@@ -1236,10 +1257,7 @@ func (s *Store) BindOutboundRemoteUID(msgID int64, mailbox string, remoteUID uin
 	if msgID <= 0 || remoteUID == 0 {
 		return nil
 	}
-	mbox := strings.TrimSpace(mailbox)
-	if mbox == "" {
-		mbox = "Sent"
-	}
+	mbox := normalizeMailboxWithDefault(mailbox, "Sent")
 	storageUID := computeStorageUID(mbox, remoteUID)
 
 	s.writeMu.Lock()
@@ -1270,7 +1288,7 @@ func (s *Store) BindOutboundRemoteUID(msgID int64, mailbox string, remoteUID uin
 
 	if _, err := tx.Exec(`
 		UPDATE messages
-		SET mailbox = ?, uid = ?, remote_uid = ?
+		SET mailbox = ?, sender_key = LOWER(TRIM(sender_key)), uid = ?, remote_uid = ?
 		WHERE id = ?
 	`, mbox, storageUID, int64(remoteUID), msgID); err != nil {
 		return err
@@ -2000,9 +2018,8 @@ func (s *Store) GetOverviewCounts() (OverviewCounts, error) {
 	return s.GetOverviewCountsByAccount(0)
 }
 
-// GetOverviewCountsByAccount 返回全局（accountID <= 0）或指定单账号（accountID > 0）的侧边栏统计角标
-func (s *Store) GetOverviewCountsByAccount(accountID int64) (OverviewCounts, error) {
-	var c OverviewCounts
+// buildOverviewCountsByAccountSQL 构造全局（accountID <= 0）或指定单账号（accountID > 0）的侧边栏统计查询。
+func buildOverviewCountsByAccountSQL(accountID int64) (string, []any) {
 	inboxCond := sqlInboxCondition("m")
 	spamCond := sqlSpamCondition("m")
 	feedbackCond := sqlOfficialFeedbackCondition("m", "a")
@@ -2029,6 +2046,13 @@ func (s *Store) GetOverviewCountsByAccount(accountID int64) (OverviewCounts, err
 		JOIN accounts a ON a.id = m.account_id
 		%[4]s
 	`, inboxCond, spamCond, feedbackCond, whereClause)
+	return query, args
+}
+
+// GetOverviewCountsByAccount 返回全局（accountID <= 0）或指定单账号（accountID > 0）的侧边栏统计角标
+func (s *Store) GetOverviewCountsByAccount(accountID int64) (OverviewCounts, error) {
+	var c OverviewCounts
+	query, args := buildOverviewCountsByAccountSQL(accountID)
 	err := s.readDB.QueryRow(query, args...).Scan(
 		&c.Total, &c.Unread, &c.OTP, &c.Starred, &c.Sent, &c.Spam, &c.SpamUnread,
 		&c.Feedback, &c.FeedbackUnread,
