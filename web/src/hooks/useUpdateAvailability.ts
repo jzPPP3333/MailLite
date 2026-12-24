@@ -7,6 +7,7 @@ import {
   type UpdateConfigInfo,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
+import { getAppVisible, subscribeAppVisibility } from './useAppVisibility';
 import { getCurrentLocale } from '../i18n';
 import {
   deriveUpdateAvailability,
@@ -208,7 +209,20 @@ function handleStorageEvent(ev: StorageEvent): void {
   recomputeFromCurrentState();
 }
 
+function isWakeRecheckVisible(): boolean {
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+    return false;
+  }
+  return getAppVisible();
+}
+
+function handleVisibilityChange(): void {
+  if (!isWakeRecheckVisible()) return;
+  handleWakeRecheck();
+}
+
 function handleWakeRecheck(): void {
+  if (!isWakeRecheckVisible()) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
@@ -236,15 +250,19 @@ function ensureLifecycleStarted(): void {
 
   window.addEventListener(UPDATE_STAGED_EVENT, handleStagedEvent as EventListener);
   window.addEventListener('storage', handleStorageEvent);
-  document.addEventListener('visibilitychange', handleWakeRecheck);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('focus', handleWakeRecheck);
   window.addEventListener('online', handleWakeRecheck);
+  subscribeAppVisibility((visible) => {
+    if (visible) handleWakeRecheck();
+  });
 
   window.setTimeout(() => {
     void runSilentUpdateCheck(false);
   }, INITIAL_CHECK_DELAY_MS);
 
   window.setInterval(() => {
+    if (!isWakeRecheckVisible()) return;
     handleWakeRecheck();
   }, PERIODIC_POLL_INTERVAL_MS);
 }
