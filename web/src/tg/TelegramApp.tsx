@@ -33,7 +33,7 @@ import {
   useWakeAutoSync,
 } from '../hooks/useMailboxSSE';
 import { useI18n } from '../i18n';
-import { onHostNavigate, syncHostRoute } from '../platform/bridge';
+import { onHostNavigate, syncHostDraftState, syncHostRoute } from '../platform/bridge';
 import { useTheme } from '../theme';
 import {
   computeSilentRefreshLimit,
@@ -501,6 +501,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   // 宿主路由与草稿防误休眠上报：挂载及草稿状态变化时同步
   useEffect(() => {
     syncHostRoute('/tg');
+    syncHostDraftState(hasUnsavedComposeDraft);
     reportHostDraftState({
       hasUnsavedDraft: hasUnsavedComposeDraft,
       route: '/tg',
@@ -510,6 +511,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   useEffect(() => {
     syncHostRoute('/tg');
     return () => {
+      syncHostDraftState(false);
       reportHostDraftState({ hasUnsavedDraft: false, route: '/tg' });
     };
   }, []);

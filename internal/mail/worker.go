@@ -213,7 +213,7 @@ func (w *AccountWorker) waitWhileBackgroundPollPaused(ctx context.Context, acc *
 		if ctx.Err() != nil {
 			return false
 		}
-		latest, err := w.store.GetAccount(w.accountID)
+		latest, err := w.store.GetAccountConfig(w.accountID)
 		if err != nil {
 			return false
 		}
@@ -815,7 +815,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 				return
 			}
 			_, _ = w.consumeManualPending()
-			if latest, gErr := w.store.GetAccount(w.accountID); gErr == nil {
+			if latest, gErr := w.store.GetAccountConfig(w.accountID); gErr == nil {
 				if !latest.Enabled {
 					w.updateStatusIfChanged("disabled", "", false, false)
 					return
@@ -848,7 +848,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 		if err == nil {
 			bgPaused := acc.PauseBackgroundPoll
 			if !bgPaused {
-				if latest, gErr := w.store.GetAccount(w.accountID); gErr == nil && latest.PauseBackgroundPoll {
+				if latest, gErr := w.store.GetAccountConfig(w.accountID); gErr == nil && latest.PauseBackgroundPoll {
 					bgPaused = true
 				}
 			}

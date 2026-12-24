@@ -503,12 +503,17 @@ func (c *DesktopController) notifyBackendPowerMode(visible bool) {
 
 	c.mu.RLock()
 	notifyFn := c.powerModeNotifyFn
+	eng := c.engine
 	baseURL := strings.TrimRight(strings.TrimSpace(c.backendBaseURL), "/")
 	px := c.proxy
 	c.mu.RUnlock()
 
 	if notifyFn != nil {
 		notifyFn(mode)
+		return
+	}
+	if eng != nil {
+		_ = eng.SetPowerMode(mode)
 		return
 	}
 	if baseURL == "" {
@@ -1284,6 +1289,13 @@ func (c *DesktopController) RevealPath(target string) error {
 }
 
 func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.HostPrefsUpdate) (server.HostState, error) {
+	if req.HasUnsavedDraft != nil {
+		c.SetHasUnsavedDraft(*req.HasUnsavedDraft)
+		if req.CloseAction == nil && req.Autostart == nil && req.Language == nil && req.Theme == nil && req.Route == nil && req.ClassicLayout == nil {
+			return c.GetHostState(ctx)
+		}
+	}
+
 	c.mu.Lock()
 	langChanged := false
 	routeChanged := false

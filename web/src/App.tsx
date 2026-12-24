@@ -94,7 +94,7 @@ import {
   useWakeAutoSync,
 } from './hooks/useMailboxSSE';
 import { useI18n } from './i18n';
-import { onHostNavigate, syncHostRoute } from './platform/bridge';
+import { onHostNavigate, syncHostDraftState, syncHostRoute } from './platform/bridge';
 import { useTheme } from './theme';
 import type { ComposeMode, ComposeUndoSnapshot } from './tg/TelegramComposeModal';
 import {
@@ -431,6 +431,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   // 宿主路由与草稿防误休眠上报：挂载及草稿状态变化时同步
   useEffect(() => {
     syncHostRoute('/');
+    syncHostDraftState(hasUnsavedComposeDraft);
     reportHostDraftState({
       hasUnsavedDraft: hasUnsavedComposeDraft,
       route: '/',
@@ -440,6 +441,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   useEffect(() => {
     syncHostRoute('/');
     return () => {
+      syncHostDraftState(false);
       reportHostDraftState({ hasUnsavedDraft: false, route: '/' });
     };
   }, []);

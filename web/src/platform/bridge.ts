@@ -38,6 +38,7 @@ export interface HostPrefsUpdate {
   theme?: 'light' | 'dark' | 'system';
   route?: '/' | '/tg';
   classic_layout?: 'floating-paper' | 'tri-islands';
+  has_unsaved_draft?: boolean;
 }
 
 export interface HostNavigatePayload {
@@ -66,6 +67,7 @@ let dragHandlerInstalled = false;
 let hostFullscreenSyncInstalled = false;
 let lastSyncedHostRoute: '/' | '/tg' | null = null;
 let lastSyncedHostClassicLayout: 'floating-paper' | 'tri-islands' | null = null;
+let lastSyncedHostDraftState: boolean | null = null;
 
 function postNativeWindowMessage(message: string): boolean {
   if (typeof window === 'undefined' || window !== window.top) return false;
@@ -248,6 +250,16 @@ export function syncHostClassicLayout(
     if (lastSyncedHostClassicLayout === classicLayout) return;
     lastSyncedHostClassicLayout = classicLayout;
     void updateHostPrefs({ classic_layout: classicLayout });
+  });
+}
+
+export function syncHostDraftState(hasUnsavedDraft: boolean): void {
+  const next = Boolean(hasUnsavedDraft);
+  void initPlatformBridge().then((st) => {
+    if (!st.is_host) return;
+    if (lastSyncedHostDraftState === next) return;
+    lastSyncedHostDraftState = next;
+    void updateHostPrefs({ has_unsaved_draft: next });
   });
 }
 
