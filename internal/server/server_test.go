@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -3091,11 +3093,11 @@ func TestBatchExportEMLAndMessageAttachmentsAndSendersRead(t *testing.T) {
 }
 
 type failAfterBytesResponseWriter struct {
-	header  http.Header
-	buf     bytes.Buffer
-	limit   int
-	status  int
-	failed  bool
+	header http.Header
+	buf    bytes.Buffer
+	limit  int
+	status int
+	failed bool
 }
 
 func (f *failAfterBytesResponseWriter) Header() http.Header {
@@ -3214,5 +3216,242 @@ func TestSanitizeBatchFilenameUTF8WindowsReservedAndZipAbort(t *testing.T) {
 	srv.Handler().ServeHTTP(fw, req)
 	if _, zErr := zip.NewReader(bytes.NewReader(fw.buf.Bytes()), int64(fw.buf.Len())); zErr == nil {
 		t.Fatalf("中途写入失败的响应绝不应成为合法完整 ZIP")
+	}
+}
+
+func TestHandleSetPowerMode(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18893,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "power_mode.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+	srv := New(cfg, st, mgr, hub)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	postMode := func(body string) (int, map[string]any) {
+		t.Helper()
+		resp, pErr := http.Post(ts.URL+"/api/system/power-mode", "application/json", strings.NewReader(body))
+		if pErr != nil {
+			t.Fatalf("POST /api/system/power-mode 失败: %v", pErr)
+		}
+		defer resp.Body.Close()
+		var payload map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		return resp.StatusCode, payload
+	}
+
+	status, payload := postMode(`{"mode":"background"}`)
+	if status != http.StatusOK {
+		t.Fatalf("切换 background 预期 200，实际 %d payload=%v", status, payload)
+	}
+	if payload["ok"] != true || payload["mode"] != "background" {
+		t.Fatalf("background 响应异常: %v", payload)
+	}
+	if got := mgr.PowerMode(); got != mail.PowerModeBackground {
+		t.Fatalf("接口切换后 Manager 应为 background，实际 %q", got)
+	}
+
+	status, payload = postMode(`{"mode":"foreground"}`)
+	if status != http.StatusOK {
+		t.Fatalf("切换 foreground 预期 200，实际 %d payload=%v", status, payload)
+	}
+	if payload["ok"] != true || payload["mode"] != "foreground" {
+		t.Fatalf("foreground 响应异常: %v", payload)
+	}
+	if got := mgr.PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("接口切回后 Manager 应为 foreground，实际 %q", got)
+	}
+
+	// 大小写与首尾空白应被规范化
+	status, payload = postMode(`{"mode":" Background "}`)
+	if status != http.StatusOK || payload["mode"] != "background" {
+		t.Fatalf("规范化 background 失败: status=%d payload=%v", status, payload)
+	}
+	if got := mgr.PowerMode(); got != mail.PowerModeBackground {
+		t.Fatalf("规范化切换后 Manager 应为 background，实际 %q", got)
+	}
+	if status, _ := postMode(`{"mode":"foreground"}`); status != http.StatusOK {
+		t.Fatalf("恢复 foreground 失败: status=%d", status)
+	}
+
+	// 非法 mode 返回 400 且不改变当前模式
+	status, payload = postMode(`{"mode":"turbo"}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("非法 mode 预期 400，实际 %d payload=%v", status, payload)
+	}
+	if got := mgr.PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("非法 mode 不应改变当前模式，实际 %q", got)
+	}
+
+	// 空请求体（不允许空体）返回 400
+	status, _ = postMode(``)
+	if status != http.StatusBadRequest {
+		t.Fatalf("空请求体预期 400，实际 %d", status)
+	}
+
+	// AllowLAN 免密模式下非回环来源请求必须返回 403
+	if err := st.SaveSettings(store.SystemSettings{AllowLAN: true, IdleKeepaliveSec: 55}); err != nil {
+		t.Fatalf("SaveSettings 失败: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/system/power-mode", strings.NewReader(`{"mode":"background"}`))
+	req.RemoteAddr = "192.168.1.50:54321"
+	rec := httptest.NewRecorder()
+	srv.handleSetPowerMode(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("AllowLAN 免密非回环请求预期 403，实际 %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := mgr.PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("被拒绝的非回环请求不应改变运行模式，实际 %q", got)
+	}
+}
+
+func TestSSEWatermarkWatcherSingleton(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Host:       "127.0.0.1",
+		Port:       18894,
+		DataDir:    dir,
+		DisableKey: true,
+	}
+	_ = cfg.EnsureDirs()
+
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "sse_watch.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	defer mgr.Stop()
+	srv := New(cfg, st, mgr, hub)
+
+	var ticks atomic.Int32
+	srv.sseWatchMu.Lock()
+	srv.sseWatchTickHook = func() { ticks.Add(1) }
+	srv.sseWatchMu.Unlock()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	defer srv.StopSSEWatermarkWatcher()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	waitCond := func(timeout time.Duration, desc string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("等待超时: %s", desc)
+	}
+
+	const clientCount = 4
+	var readers sync.WaitGroup
+	for i := 0; i < clientCount; i++ {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+		if rErr != nil {
+			t.Fatalf("创建 SSE 请求失败: %v", rErr)
+		}
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatalf("建立 SSE 连接失败: %v", dErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			t.Fatalf("SSE 连接预期 200，实际 %d", resp.StatusCode)
+		}
+		readers.Add(1)
+		go func(body io.ReadCloser) {
+			defer readers.Done()
+			defer body.Close()
+			_, _ = io.Copy(io.Discard, body)
+		}(resp.Body)
+	}
+
+	waitCond(3*time.Second, "全部 SSE 客户端登记到单例巡检", func() bool {
+		srv.sseWatchMu.Lock()
+		defer srv.sseWatchMu.Unlock()
+		return srv.sseClientCount == clientCount && srv.sseWatchActive
+	})
+	if got := srv.sseWatermarkInterval(); got != 1500*time.Millisecond {
+		t.Fatalf("前台巡检间隔应为 1500ms，实际 %v", got)
+	}
+
+	// 多个客户端共享唯一巡检协程：首轮 1500ms 触发后 400ms 内仅应观测到 1 次 tick
+	waitCond(3*time.Second, "前台首轮水位巡检触发", func() bool { return ticks.Load() >= 1 })
+	time.Sleep(400 * time.Millisecond)
+	if got := ticks.Load(); got != 1 {
+		t.Fatalf("多个 SSE 客户端应共享单个巡检协程，400ms 内仅应触发 1 次 tick，实际 %d 次", got)
+	}
+
+	// 切入后台：巡检间隔应切换为 6s
+	if err := mgr.SetPowerMode("background"); err != nil {
+		t.Fatalf("切换 background 失败: %v", err)
+	}
+	srv.NotifyPowerModeChanged()
+	if got := srv.sseWatermarkInterval(); got != 6*time.Second {
+		t.Fatalf("后台巡检间隔应为 6s，实际 %v", got)
+	}
+	ticks.Store(0)
+	time.Sleep(2200 * time.Millisecond)
+	if got := ticks.Load(); got != 0 {
+		t.Fatalf("后台 6s 巡检间隔下 2.2s 内不应触发 tick，实际 %d 次", got)
+	}
+
+	// 切回前台：巡检间隔恢复 1.5s 并在预期时间内再次触发
+	if err := mgr.SetPowerMode("foreground"); err != nil {
+		t.Fatalf("切回 foreground 失败: %v", err)
+	}
+	srv.NotifyPowerModeChanged()
+	if got := srv.sseWatermarkInterval(); got != 1500*time.Millisecond {
+		t.Fatalf("切回前台后巡检间隔应为 1500ms，实际 %v", got)
+	}
+	waitCond(3*time.Second, "切回前台后水位巡检恢复触发", func() bool { return ticks.Load() >= 1 })
+	time.Sleep(250 * time.Millisecond)
+	if got := ticks.Load(); got != 1 {
+		t.Fatalf("切回前台后应仅由唯一巡检协程触发 1 次 tick，实际 %d 次", got)
+	}
+
+	// 全部客户端断开：巡检计数归零、协程退出
+	cancel()
+	readers.Wait()
+	waitCond(2*time.Second, "全部 SSE 客户端断开后巡检状态归零", func() bool {
+		srv.sseWatchMu.Lock()
+		defer srv.sseWatchMu.Unlock()
+		return srv.sseClientCount == 0 && !srv.sseWatchActive
+	})
+	srv.sseWatchMu.Lock()
+	done := srv.sseWatchDone
+	srv.sseWatchMu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("全部 SSE 客户端断开后水位巡检协程未退出")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mailbox-hub/internal/config"
+	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
 )
 
@@ -116,5 +117,65 @@ func TestEngineAutoPortFallback(t *testing.T) {
 	}
 	if notify.LocalServerPort() != eng.Port() {
 		t.Fatalf("回退端口未同步至 notify.LocalServerPort: got=%d want=%d", notify.LocalServerPort(), eng.Port())
+	}
+}
+
+func TestEnginePowerMode(t *testing.T) {
+	dir := t.TempDir()
+	eng, err := Start(Options{
+		Config: &config.Config{
+			Host:       "127.0.0.1",
+			Port:       0,
+			DataDir:    dir,
+			DisableKey: true,
+		},
+		SkipRuntimeFile: true,
+	})
+	if err != nil {
+		t.Fatalf("Engine Start 失败: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = eng.Close(ctx)
+	}()
+
+	if got := eng.PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("默认运行模式应为 foreground，实际 %q", got)
+	}
+	if got := eng.Manager().PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("默认 Manager 运行模式应为 foreground，实际 %q", got)
+	}
+
+	if err := eng.SetPowerMode("background"); err != nil {
+		t.Fatalf("切换到 background 失败: %v", err)
+	}
+	if got := eng.PowerMode(); got != mail.PowerModeBackground {
+		t.Fatalf("切换后 Engine 运行模式应为 background，实际 %q", got)
+	}
+	if got := eng.Manager().PowerMode(); got != mail.PowerModeBackground {
+		t.Fatalf("切换后 Manager 运行模式应为 background，实际 %q", got)
+	}
+
+	if err := eng.SetPowerMode("foreground"); err != nil {
+		t.Fatalf("切换到 foreground 失败: %v", err)
+	}
+	if got := eng.PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("切回后 Engine 运行模式应为 foreground，实际 %q", got)
+	}
+	if got := eng.Manager().PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("切回后 Manager 运行模式应为 foreground，实际 %q", got)
+	}
+
+	if err := eng.SetPowerMode("turbo"); err == nil {
+		t.Fatal("非法运行模式应返回错误")
+	}
+	if got := eng.PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("非法模式切换失败后不应改变当前模式: %q", got)
+	}
+
+	var nilEngine *Engine
+	if got := nilEngine.PowerMode(); got != mail.PowerModeForeground {
+		t.Fatalf("nil Engine 的 PowerMode 应返回 foreground，实际 %q", got)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mailbox-hub/internal/config"
+	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
@@ -143,6 +144,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	ch, unsubscribe := s.hub.Subscribe()
 	defer unsubscribe()
+	releaseWatcher := s.acquireSSEWatermarkWatcher()
+	defer releaseWatcher()
 	if r.URL.Query().Get("client") == "desktop_host" && isLoopbackRequest(r) {
 		untrack := s.hub.TrackDesktopClient()
 		defer untrack()
@@ -160,9 +163,6 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	pingTicker := time.NewTicker(20 * time.Second)
 	defer pingTicker.Stop()
-	// 轻量级数据库新邮件水位自愈巡检（防止多实例共享同一 SQLite 抢占游标导致当前实例漏推 SSE）
-	dbSyncTicker := time.NewTicker(1500 * time.Millisecond)
-	defer dbSyncTicker.Stop()
 
 	for {
 		select {
@@ -174,13 +174,39 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			}
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", msg)
 			flusher.Flush()
-		case <-dbSyncTicker.C:
-			s.reconcileExternalNewMessages()
 		case <-pingTicker.C:
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *Server) handleSetPowerMode(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRemoteAdminAuth(w, r, "切换系统运行模式") {
+		return
+	}
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, false, "请求体格式错误，需提供 mode 字段") {
+		return
+	}
+	mode, err := mail.NormalizePowerMode(req.Mode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.manager != nil {
+		if err := s.manager.SetPowerMode(mode); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	s.NotifyPowerModeChanged()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"mode": mode,
+	})
 }
 
 func (s *Server) reconcileExternalNewMessages() {

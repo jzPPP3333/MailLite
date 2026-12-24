@@ -61,7 +61,8 @@ func TestGraphFullSyncDuringInflightDeltaCannotBeOverwrittenByStaleCursor(t *tes
 	defer cancel()
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- wk.syncGraphFolder(ctx, acc, graphSyncFolderSpecs[0])
+		_, err := wk.syncGraphFolder(ctx, acc, graphSyncFolderSpecs[0])
+		errCh <- err
 	}()
 
 	select {

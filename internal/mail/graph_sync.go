@@ -650,6 +650,16 @@ func graphStartDeltaURL(gc *graphClient, spec graphFolderSpec, cur store.FolderC
 
 // ---- Worker Graph Sync ----
 
+func (w *AccountWorker) graphPollInterval() time.Duration {
+	if w.isHotWindow() {
+		return 5 * time.Second
+	}
+	if w.isBackgroundMode() {
+		return 60 * time.Second
+	}
+	return 30 * time.Second
+}
+
 func (w *AccountWorker) runGraphSyncSession(ctx context.Context, acc *store.Account) error {
 	if w.manager == nil {
 		return errors.New("Graph 同步未绑定 Manager")
@@ -657,10 +667,7 @@ func (w *AccountWorker) runGraphSyncSession(ctx context.Context, acc *store.Acco
 	if acc == nil {
 		return errors.New("邮箱账号不能为空")
 	}
-	_ = w.store.UpdateAccountStatus(acc.ID, "connecting", "", false)
-	if w.hub != nil {
-		w.broadcastAccountUpdate()
-	}
+	w.updateStatusIfChanged("connecting", "", false, false)
 
 	for {
 		if ctx.Err() != nil {
@@ -673,22 +680,20 @@ func (w *AccountWorker) runGraphSyncSession(ctx context.Context, acc *store.Acco
 		if !latest.Enabled {
 			return errAccountDisabled
 		}
-		if err := w.syncGraphAllFolders(ctx, latest); err != nil {
+		manualWakeup, _ := w.consumeManualPending()
+		fgRefresh := w.consumeForegroundRefreshPending()
+		includeSecondary := !w.isBackgroundMode() || manualWakeup || fgRefresh
+		changed, err := w.syncGraphAllFolders(ctx, latest, includeSecondary)
+		if err != nil {
 			return err
 		}
-		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
-		if w.hub != nil {
-			w.broadcastAccountUpdate()
-		}
+		w.updateStatusIfChanged("listening", "", true, changed)
 		w.notifySyncCompleted()
 		if latest.PauseBackgroundPoll {
 			return nil
 		}
 
-		interval := 30 * time.Second
-		if w.isHotWindow() {
-			interval = 5 * time.Second
-		}
+		interval := w.graphPollInterval()
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
@@ -696,32 +701,39 @@ func (w *AccountWorker) runGraphSyncSession(ctx context.Context, acc *store.Acco
 			return nil
 		case <-w.wakeupCh:
 			timer.Stop()
-			_, _ = w.consumeManualPending()
 		case <-w.resumeCh:
 			timer.Stop()
-			_, _ = w.consumeManualPending()
 		case <-timer.C:
 		}
 	}
 }
 
-func (w *AccountWorker) syncGraphAllFolders(ctx context.Context, acc *store.Account) error {
+func (w *AccountWorker) syncGraphAllFolders(ctx context.Context, acc *store.Account, includeSecondary bool) (bool, error) {
+	changed := false
 	for _, spec := range graphSyncFolderSpecs {
 		if err := ctx.Err(); err != nil {
-			return err
+			return changed, err
 		}
-		if err := w.syncGraphFolder(ctx, acc, spec); err != nil {
-			return err
+		if !includeSecondary && spec.FolderAPI != "inbox" {
+			continue
+		}
+		folderChanged, err := w.syncGraphFolder(ctx, acc, spec)
+		if folderChanged {
+			changed = true
+		}
+		if err != nil {
+			return changed, err
 		}
 	}
-	return nil
+	return changed, nil
 }
 
-func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account, spec graphFolderSpec) error {
+func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account, spec graphFolderSpec) (bool, error) {
 	gc, err := w.manager.newGraphClient(ctx, acc)
 	if err != nil {
-		return err
+		return false, err
 	}
+	changed := false
 	resynced := false
 	for {
 		cur, _ := w.store.GetFolderCursorState(acc.ID, spec.Mailbox)
@@ -731,51 +743,55 @@ func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account,
 			!cur.FullSyncDone
 		nextURL, err := graphStartDeltaURL(gc, spec, cur)
 		if err != nil {
-			return err
+			return changed, err
 		}
 		restart := false
 		superseded := false
 		for nextURL != "" {
 			if err := ctx.Err(); err != nil {
-				return err
+				return changed, err
 			}
 			resp, body, err := gc.doJSON(ctx, http.MethodGet, nextURL, nil, map[string]string{
 				"Prefer": fmt.Sprintf(`IdType="ImmutableId", odata.maxpagesize=%s`, graphDeltaPageSize),
 			})
 			if err != nil {
-				return err
+				return changed, err
 			}
 			if resp.StatusCode == http.StatusGone || (resp.StatusCode >= 400 && isGraphDeltaResyncRequired(body)) {
 				if resynced {
-					return fmt.Errorf("Graph delta 同步状态重置后仍被拒绝 (%s): %s", spec.Mailbox, graphResponseError(resp.StatusCode, body))
+					return changed, fmt.Errorf("Graph delta 同步状态重置后仍被拒绝 (%s): %s", spec.Mailbox, graphResponseError(resp.StatusCode, body))
 				}
 				resynced = true
 				if rErr := w.store.ResetGraphFolderCursor(acc.ID, spec.Mailbox); rErr != nil {
-					return rErr
+					return changed, rErr
 				}
 				restart = true
 				break
 			}
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 				if resp.StatusCode == http.StatusNotFound && spec.FolderAPI != "inbox" {
-					return nil
+					return changed, nil
 				}
-				return fmt.Errorf("Graph delta 同步失败 (%s): %s", spec.Mailbox, graphResponseError(resp.StatusCode, body))
+				return changed, fmt.Errorf("Graph delta 同步失败 (%s): %s", spec.Mailbox, graphResponseError(resp.StatusCode, body))
 			}
 			var page graphDeltaResponse
 			if err := json.Unmarshal(body, &page); err != nil {
-				return fmt.Errorf("解析 Graph delta 响应失败: %w", err)
+				return changed, fmt.Errorf("解析 Graph delta 响应失败: %w", err)
 			}
-			if err := w.applyGraphDeltaPage(ctx, gc, acc, spec, page.Value, isInitial); err != nil {
-				return err
+			pageChanged, err := w.applyGraphDeltaPage(ctx, gc, acc, spec, page.Value, isInitial)
+			if pageChanged {
+				changed = true
+			}
+			if err != nil {
+				return changed, err
 			}
 			if next := strings.TrimSpace(page.NextLink); next != "" {
 				if err := validateGraphURL(next, gc.partnerChina); err != nil {
-					return err
+					return changed, err
 				}
 				saved, err := w.store.SaveGraphFolderCursorIfEpoch(acc.ID, spec.Mailbox, "", next, false, syncEpoch)
 				if err != nil {
-					return err
+					return changed, err
 				}
 				if !saved {
 					// 同步期间发生了全量同步或游标重置：放弃旧会话的后续页面，回到外层用清空后的游标重新全量同步。
@@ -787,13 +803,13 @@ func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account,
 			}
 			if strings.TrimSpace(page.DeltaLink) != "" {
 				if err := validateGraphURL(page.DeltaLink, gc.partnerChina); err != nil {
-					return err
+					return changed, err
 				}
 			}
 			deltaToken := graphExtractDeltaToken(page.DeltaLink)
 			saved, err := w.store.SaveGraphFolderCursorIfEpoch(acc.ID, spec.Mailbox, deltaToken, "", true, syncEpoch)
 			if err != nil {
-				return err
+				return changed, err
 			}
 			if !saved {
 				superseded = true
@@ -808,7 +824,7 @@ func (w *AccountWorker) syncGraphFolder(ctx context.Context, acc *store.Account,
 		if restart {
 			continue
 		}
-		return nil
+		return changed, nil
 	}
 }
 
@@ -819,7 +835,8 @@ func (w *AccountWorker) applyGraphDeltaPage(
 	spec graphFolderSpec,
 	items []graphDeltaMessage,
 	isInitial bool,
-) error {
+) (bool, error) {
+	changed := false
 	live := make([]graphDeltaMessage, 0, len(items))
 	for _, item := range items {
 		if strings.TrimSpace(item.ID) == "" {
@@ -827,14 +844,15 @@ func (w *AccountWorker) applyGraphDeltaPage(
 		}
 		if item.Removed != nil {
 			if err := w.softDeleteLocalMessageByRemoteID(acc.ID, spec.Mailbox, item.ID); err != nil {
-				return err
+				return changed, err
 			}
+			changed = true
 			continue
 		}
 		live = append(live, item)
 	}
 	if len(live) == 0 {
-		return nil
+		return changed, nil
 	}
 
 	var needAttachmentMsgs []string
@@ -853,7 +871,7 @@ func (w *AccountWorker) applyGraphDeltaPage(
 		}
 		metaMap, err := w.fetchGraphAttachmentsBatch(ctx, gc, needAttachmentMsgs[start:end])
 		if err != nil {
-			return err
+			return changed, err
 		}
 		for msgID, list := range metaMap {
 			attachmentMeta[msgID] = list
@@ -871,17 +889,20 @@ func (w *AccountWorker) applyGraphDeltaPage(
 
 	_, summaries, err := w.store.SaveMessagesBatch(inserts)
 	if err != nil {
-		return err
+		return changed, err
 	}
-	if len(summaries) > 0 && w.hub != nil {
-		w.dispatchNewlyArrived(ctx, summaries, isInitial)
+	if len(summaries) > 0 {
+		changed = true
+		if w.hub != nil {
+			w.dispatchNewlyArrived(ctx, summaries, isInitial)
+		}
 	}
-	if w.hub != nil && w.store != nil {
+	if changed && w.hub != nil && w.store != nil {
 		if counts, cErr := w.store.GetOverviewCounts(); cErr == nil {
 			w.hub.Broadcast("overview_counts", counts)
 		}
 	}
-	return nil
+	return changed, nil
 }
 
 func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFolderSpec, msg graphDeltaMessage) store.MessageInsert {

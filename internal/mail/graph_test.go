@@ -403,7 +403,7 @@ func TestGraphDeltaSyncPaginationBatchUpgradeAnd410Resync(t *testing.T) {
 	defer func() { graphAPIBaseURL = origBase }()
 
 	ctx := context.Background()
-	if err := wk.syncGraphFolder(ctx, acc, graphSyncFolderSpecs[0]); err != nil {
+	if _, err := wk.syncGraphFolder(ctx, acc, graphSyncFolderSpecs[0]); err != nil {
 		t.Fatalf("首次 Graph inbox delta 同步失败: %v", err)
 	}
 
@@ -497,7 +497,7 @@ func TestGraphDeltaSyncPaginationBatchUpgradeAnd410Resync(t *testing.T) {
 	}
 
 	// 第二次同步：携带 tok1 请求返回 410 Gone，应自动清空游标重对齐并写入 tok2，同时处理 @removed 墓碑
-	if err := wk.syncGraphFolder(context.Background(), acc, graphSyncFolderSpecs[0]); err != nil {
+	if _, err := wk.syncGraphFolder(context.Background(), acc, graphSyncFolderSpecs[0]); err != nil {
 		t.Fatalf("410 重对齐同步失败: %v", err)
 	}
 	mu.Lock()
@@ -604,7 +604,7 @@ func TestGraphFolderMailboxMapping(t *testing.T) {
 	graphAPIBaseURL = srv.URL
 	defer func() { graphAPIBaseURL = origBase }()
 
-	if err := wk.syncGraphAllFolders(context.Background(), acc); err != nil {
+	if _, err := wk.syncGraphAllFolders(context.Background(), acc, true); err != nil {
 		t.Fatalf("syncGraphAllFolders 失败: %v", err)
 	}
 	junk := findGraphSummaryByRemoteID(t, st, acc.ID, "spam", "remote-junk")
