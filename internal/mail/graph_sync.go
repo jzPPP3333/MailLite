@@ -650,14 +650,13 @@ func graphStartDeltaURL(gc *graphClient, spec graphFolderSpec, cur store.FolderC
 
 // ---- Worker Graph Sync ----
 
+// graphPollInterval 返回 Graph Delta 轮询间隔；前后台统一 10 秒，热窗口保持 5 秒。
+// Graph Delta 无新邮件时只返回极小空 JSON，10 秒一次远低于微软单用户配额。
 func (w *AccountWorker) graphPollInterval() time.Duration {
 	if w.isHotWindow() {
 		return 5 * time.Second
 	}
-	if w.isBackgroundMode() {
-		return 60 * time.Second
-	}
-	return 30 * time.Second
+	return 10 * time.Second
 }
 
 func (w *AccountWorker) runGraphSyncSession(ctx context.Context, acc *store.Account) error {
@@ -669,6 +668,8 @@ func (w *AccountWorker) runGraphSyncSession(ctx context.Context, acc *store.Acco
 	}
 	w.updateStatusIfChanged("connecting", "", false, false)
 
+	lastSpamCheck := time.Time{}
+	lastSentCheck := time.Time{}
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -682,10 +683,18 @@ func (w *AccountWorker) runGraphSyncSession(ctx context.Context, acc *store.Acco
 		}
 		manualWakeup, _ := w.consumeManualPending()
 		fgRefresh := w.consumeForegroundRefreshPending()
-		includeSecondary := !w.isBackgroundMode() || manualWakeup || fgRefresh
-		changed, err := w.syncGraphAllFolders(ctx, latest, includeSecondary)
+		// 收件箱每轮必拉；垃圾箱后台永不暂停按 15～20 秒巡检；已发送后台降频到 120 秒，手动/回前台立即补拉
+		includeSpam := manualWakeup || fgRefresh || time.Since(lastSpamCheck) >= w.spamCheckInterval()
+		includeSent := manualWakeup || fgRefresh || time.Since(lastSentCheck) >= w.sentCheckInterval()
+		changed, err := w.syncGraphAllFolders(ctx, latest, includeSpam, includeSent)
 		if err != nil {
 			return err
+		}
+		if includeSpam {
+			lastSpamCheck = time.Now()
+		}
+		if includeSent {
+			lastSentCheck = time.Now()
 		}
 		w.updateStatusIfChanged("listening", "", true, changed)
 		w.notifySyncCompleted()
@@ -708,14 +717,27 @@ func (w *AccountWorker) runGraphSyncSession(ctx context.Context, acc *store.Acco
 	}
 }
 
-func (w *AccountWorker) syncGraphAllFolders(ctx context.Context, acc *store.Account, includeSecondary bool) (bool, error) {
+func (w *AccountWorker) syncGraphAllFolders(ctx context.Context, acc *store.Account, includeSpam, includeSent bool) (bool, error) {
 	changed := false
 	for _, spec := range graphSyncFolderSpecs {
 		if err := ctx.Err(); err != nil {
 			return changed, err
 		}
-		if !includeSecondary && spec.FolderAPI != "inbox" {
-			continue
+		switch spec.FolderAPI {
+		case "inbox":
+			// 收件箱每轮必拉
+		case "junkemail":
+			if !includeSpam {
+				continue
+			}
+		case "sentitems":
+			if !includeSent {
+				continue
+			}
+		default:
+			if !includeSpam && !includeSent {
+				continue
+			}
 		}
 		folderChanged, err := w.syncGraphFolder(ctx, acc, spec)
 		if folderChanged {

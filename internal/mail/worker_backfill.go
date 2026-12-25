@@ -700,7 +700,8 @@ func (w *AccountWorker) discoverSpamMailbox(ctx context.Context, client *imapcli
 	return "", nil
 }
 
-// syncSpamFolder 复用当前 IMAP 连接低频只读扫描垃圾箱增量新邮件（防验证码误入垃圾箱漏收），执行完毕后恢复选中 INBOX
+// syncSpamFolder 复用当前 IMAP 连接巡检垃圾箱增量新邮件（防验证码误入垃圾箱漏收）。
+// 已有游标时先发 STATUS 在保持 INBOX 选中状态下轻量探测；仅当 UIDValidity 变化或 UIDNext 增长时才 SELECT 切箱拉取。
 func (w *AccountWorker) syncSpamFolder(
 	ctx context.Context,
 	client *imapclient.Client,
@@ -721,6 +722,27 @@ func (w *AccountWorker) syncSpamFolder(
 		return inboxData, nil
 	}
 
+	savedValidity, lastUID, exists := w.store.GetFolderCursor(acc.ID, spamMailbox)
+	if exists {
+		var statusData *imap.StatusData
+		probeErr := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
+			var e error
+			statusData, e = client.Status(spamMailbox, &imap.StatusOptions{
+				NumMessages: true,
+				UIDNext:     true,
+				UIDValidity: true,
+			}).Wait()
+			return e
+		})
+		if probeErr == nil && statusData != nil &&
+			savedValidity != 0 && statusData.UIDValidity != 0 && savedValidity == statusData.UIDValidity &&
+			statusData.UIDNext > 0 && uint32(statusData.UIDNext-1) <= lastUID {
+			// 无新垃圾邮件：零切箱、零写库直接返回，INBOX 保持选中（UIDNext == 0 表示服务器未返回该字段，回退 SELECT）
+			return nil, nil
+		}
+		// UIDValidity 变化、UIDNext 增长或服务器不支持 STATUS 时，回退到原有 SELECT 增量流程
+	}
+
 	var spamData *imap.SelectData
 	err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 		var e error
@@ -734,7 +756,7 @@ func (w *AccountWorker) syncSpamFolder(
 		return reselectInbox()
 	}
 
-	savedValidity, lastUID, exists := w.store.GetFolderCursor(acc.ID, spamMailbox)
+	savedValidity, lastUID, exists = w.store.GetFolderCursor(acc.ID, spamMailbox)
 	if exists && savedValidity != 0 && spamData.UIDValidity != 0 && savedValidity != spamData.UIDValidity {
 		if _, rErr := w.store.ResetMailboxUIDsForValidityChange(acc.ID, spamMailbox, spamData.UIDValidity); rErr != nil {
 			log.Printf("[worker:%s] 重置垃圾箱 %s UIDValidity 失败: %v", acc.Email, spamMailbox, rErr)

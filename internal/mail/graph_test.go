@@ -604,7 +604,7 @@ func TestGraphFolderMailboxMapping(t *testing.T) {
 	graphAPIBaseURL = srv.URL
 	defer func() { graphAPIBaseURL = origBase }()
 
-	if _, err := wk.syncGraphAllFolders(context.Background(), acc, true); err != nil {
+	if _, err := wk.syncGraphAllFolders(context.Background(), acc, true, true); err != nil {
 		t.Fatalf("syncGraphAllFolders 失败: %v", err)
 	}
 	junk := findGraphSummaryByRemoteID(t, st, acc.ID, "spam", "remote-junk")
@@ -1348,5 +1348,83 @@ func TestGraphSecurityAndHeaderOrderHardening(t *testing.T) {
 		IMAPHost: "imap.attacker.tld",
 	}); uErr == nil {
 		t.Fatalf("修改 OAuth2 账号 imap_host 未重授权应报错阻断")
+	}
+}
+
+func TestGraphSyncAllFoldersDecouplesSpamAndSent(t *testing.T) {
+	st, mgr, _ := setupMailOAuthTestEnv(t)
+	acc := newGraphTestAccount(t, st)
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), mgr.attachmentsDir, nil)
+	wk.manager = mgr
+
+	var mu sync.Mutex
+	var requested []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requested = append(requested, r.URL.Path)
+		mu.Unlock()
+		folder := "inbox"
+		switch {
+		case strings.Contains(r.URL.Path, "/mailFolders/junkemail/messages/delta"):
+			folder = "junkemail"
+		case strings.Contains(r.URL.Path, "/mailFolders/sentitems/messages/delta"):
+			folder = "sentitems"
+		}
+		writeGraphJSON(w, 200, map[string]any{
+			"value":            []any{},
+			"@odata.deltaLink": srv.URL + "/v1.0/me/mailFolders/" + folder + "/messages/delta?$deltatoken=" + folder + "tok",
+		})
+	}))
+	defer srv.Close()
+
+	origBase := graphAPIBaseURL
+	graphAPIBaseURL = srv.URL
+	defer func() { graphAPIBaseURL = origBase }()
+
+	countFolder := func(list []string, folder string) int {
+		n := 0
+		for _, p := range list {
+			if strings.Contains(p, "/mailFolders/"+folder+"/messages/delta") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// 后台轮次：只拉收件箱与垃圾箱，不拉已发送
+	if _, err := wk.syncGraphAllFolders(context.Background(), acc, true, false); err != nil {
+		t.Fatalf("syncGraphAllFolders(includeSpam=true, includeSent=false) 失败: %v", err)
+	}
+	mu.Lock()
+	if got := countFolder(requested, "inbox"); got != 1 {
+		mu.Unlock()
+		t.Fatalf("收件箱每轮必拉，期望 1 次，实际 %d", got)
+	}
+	if got := countFolder(requested, "junkemail"); got != 1 {
+		mu.Unlock()
+		t.Fatalf("垃圾箱后台照常巡检，期望 1 次，实际 %d", got)
+	}
+	if got := countFolder(requested, "sentitems"); got != 0 {
+		mu.Unlock()
+		t.Fatalf("后台轮次不应拉取已发送，实际 %d 次", got)
+	}
+	requested = nil
+	mu.Unlock()
+
+	// 仅拉已发送的轮次：不应重复拉垃圾箱
+	if _, err := wk.syncGraphAllFolders(context.Background(), acc, false, true); err != nil {
+		t.Fatalf("syncGraphAllFolders(includeSpam=false, includeSent=true) 失败: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := countFolder(requested, "inbox"); got != 1 {
+		t.Fatalf("收件箱应始终拉取，期望 1 次，实际 %d", got)
+	}
+	if got := countFolder(requested, "junkemail"); got != 0 {
+		t.Fatalf("非垃圾箱轮次不应拉取垃圾箱，实际 %d 次", got)
+	}
+	if got := countFolder(requested, "sentitems"); got != 1 {
+		t.Fatalf("已发送轮次应拉取 sentitems，期望 1 次，实际 %d", got)
 	}
 }
