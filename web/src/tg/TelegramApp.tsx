@@ -49,7 +49,7 @@ import {
   type MemoryReleaseStats,
 } from '../utils/renderMemory';
 import { onHostNavigate, syncHostDraftState, syncHostRoute } from '../platform/bridge';
-import { buildTGResumeRoute } from '../utils/resumeRoute';
+import { buildTGResumeRoute, nextTelegramResumeURL } from '../utils/resumeRoute';
 import { useTheme } from '../theme';
 import {
   computeSilentRefreshLimit,
@@ -185,6 +185,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const initialRoute = useMemo(() => parseInitialChatFromLocation(), []);
+  // 地址栏同步会把一次性 message_id 参数替换成当前会话路由，挂载前先记下待定位邮件
+  const initialFocusTarget = useMemo(() => peekFocusMessageFromLocation(), []);
   const [viewMode, setViewModePersisted] = usePersistedState<TGViewMode>(
     'mh_tg_view_mode',
     (raw) =>
@@ -519,6 +521,16 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   useEffect(() => {
     syncHostRoute(tgResumeRoute);
+    if (typeof window === 'undefined') return;
+    // 地址栏同步为当前会话路由：切换会话后按 Cmd+R 重新加载不会回跳到初始 URL 里的旧会话
+    const nextURL = nextTelegramResumeURL(
+      window.location.pathname,
+      window.location.search,
+      tgResumeRoute
+    );
+    if (nextURL) {
+      window.history.replaceState(window.history.state, '', nextURL);
+    }
   }, [tgResumeRoute]);
 
   // 草稿防误休眠上报：挂载及草稿状态变化时同步
@@ -2176,9 +2188,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   focusMessageByIdRef.current = focusMessageById;
 
   useEffect(() => {
-    const initialTarget = peekFocusMessageFromLocation();
-    if (initialTarget !== null) {
-      focusMessageByIdRef.current(initialTarget);
+    if (initialFocusTarget !== null) {
+      focusMessageByIdRef.current(initialFocusTarget);
     }
     const onPopState = () => {
       const popTarget = peekFocusMessageFromLocation();
