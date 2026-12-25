@@ -100,6 +100,10 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		MinHeight:        640,
 		URL:              targetURL,
 		BackgroundColour: bg,
+		// 必须以 Hidden: true 创建窗口：Wails v3.1.0 macOS 的 WebViewDidFinishNavigation
+		// 闭包捕获了创建时的 options.Hidden 值拷贝，若为 false，后台导航 about:blank
+		// 释放内存完成后会被 Wails 强行 w.show() 弹回屏幕。后续由显式 showWindow 控制展示。
+		Hidden: true,
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHidden,
 			InvisibleTitleBarHeight: 0,
@@ -219,7 +223,9 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	c.mainWinTargetURL = targetURL
 	c.mu.Unlock()
 
-	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
+	// 首次 Show 触发 Wails w.Run() 完成原生窗口创建（以 Hidden:true 锁定内部回调闭包），
+	// 第二次 Show 将窗口显式展示到前台。
+	c.showWindow(win)
 	c.showWindow(win)
 	win.Focus()
 	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
