@@ -1,4 +1,13 @@
-import React, { startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  startTransition,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import {
   api, ApiRequestError, copyText, type Account, type ArchivedSummary, type Attachment, type ChannelThread,
@@ -33,6 +42,12 @@ import {
   useWakeAutoSync,
 } from '../hooks/useMailboxSSE';
 import { useI18n } from '../i18n';
+import {
+  MEMORY_RELEASED_EVENT,
+  registerMemoryReleaser,
+  setRenderScope,
+  type MemoryReleaseStats,
+} from '../utils/renderMemory';
 import { onHostNavigate, syncHostDraftState, syncHostRoute } from '../platform/bridge';
 import { useTheme } from '../theme';
 import {
@@ -564,6 +579,33 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     };
   }, []);
 
+  // 会话切换即释放上一会话的已渲染正文与快照缓存，不再等 60s 后台裁剪：
+  // 每份 HTML 正文都会留下一份解析文档与监听器，跨会话累积是内存上涨的主要来源。
+  const renderScopeKey = useMemo(
+    () =>
+      'tg:' +
+      (messagesChatIdentity ||
+        (activeChat ? getChatIdentity(activeChat) : '') ||
+        'idle'),
+    [messagesChatIdentity, activeChat]
+  );
+
+  useLayoutEffect(() => {
+    setRenderScope(renderScopeKey);
+    streamCacheRef.current.pruneExcept(
+      loadedStreamKeyRef.current || targetStreamKeyRef.current || null
+    );
+  }, [renderScopeKey]);
+
+  // 宿主「释放内存」时同步裁剪会话快照缓存
+  useEffect(() => {
+    return registerMemoryReleaser(() =>
+      streamCacheRef.current.pruneExcept(
+        loadedStreamKeyRef.current || targetStreamKeyRef.current || null
+      )
+    );
+  }, []);
+
   const [outboxToast, setOutboxToast] = useState<{
     id: number;
     message: string;
@@ -654,6 +696,26 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       if (outboxToastTimerRef.current) clearTimeout(outboxToastTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    const onReleased = (ev: Event) => {
+      const detail = (ev as CustomEvent<MemoryReleaseStats>).detail;
+      const bodies =
+        detail && typeof detail.releasedBodies === 'number' ? detail.releasedBodies : 0;
+      showQuickToast(
+        bodies > 0
+          ? tr(
+              '已释放内存：' + bodies + ' 处正文已回收',
+              'Memory released: ' + bodies + ' bodies reclaimed'
+            )
+          : tr('已释放内存', 'Memory released'),
+        2200
+      );
+    };
+    window.addEventListener(MEMORY_RELEASED_EVENT, onReleased);
+    return () => window.removeEventListener(MEMORY_RELEASED_EVENT, onReleased);
+  }, [showQuickToast, tr]);
+
 
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [accountModalTab, setAccountModalTab] = useState<'single' | 'batch' | 'backup'>('single');

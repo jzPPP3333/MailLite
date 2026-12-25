@@ -99,6 +99,7 @@ import {
 import { MessageAttachmentTray } from './MessageAttachmentTray';
 import { SenderAvatar } from './SenderAvatar';
 import { EmptyStageMood } from './EmptyStageMood';
+import { setRenderScope } from '../utils/renderMemory';
 
 const THREAD_PAGE_SIZE = 16;
 const MAX_AUTO_FOCUS_PAGES = 4;
@@ -276,6 +277,12 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const scopeKey = `${senderKey}|${selectedAccountId}`;
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
+
+  // 切换联系人线程即把上一线程已渲染的正文整批释放。子组件的登记发生在被动 effect，
+  // 这里用 layout effect 先落地新作用域，避免误释放新线程刚挂载的正文。
+  useLayoutEffect(() => {
+    setRenderScope('classic:' + scopeKey);
+  }, [scopeKey]);
   const prevRevealedScopeRef = useRef<string>('');
 
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);

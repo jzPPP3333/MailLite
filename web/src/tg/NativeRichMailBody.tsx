@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import type { Attachment } from '../api/client';
@@ -20,6 +20,13 @@ import {
   shouldUseEagerImageLoad,
 } from '../utils/richMailStability';
 import { resolveStableRichCollapseState } from '../utils/tgScrollState';
+import {
+  getRenderScope,
+  isRenderedBodyVisible,
+  registerRenderedBody,
+  setRenderedBodyVisible,
+  touchRenderedBody,
+} from '../utils/renderMemory';
 import {
   adaptCssDeclarationsForDark,
   buildMailDOMPurifyConfig,
@@ -1011,6 +1018,97 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   const allowRemoteImagesFlag = effectiveRemoteImageMode !== 'strict';
   const hostRef = useRef<HTMLDivElement | null>(null);
   const measureTargetRef = useRef<HTMLDivElement | null>(null);
+
+  // 已渲染正文的内存预算：超出全局预算或切换会话时丢掉 Shadow DOM，回退成轻量占位，
+  // 重新进入视口再按需重建，避免解析文档、事件监听与排版对象跨会话无限累积。
+  const renderedBodyId = useMemo(
+    () => 'rich:' + messageId + ':' + variant,
+    [messageId, variant]
+  );
+  const [bodyReleased, setBodyReleased] = useState(false);
+  const bodyReleasedRef = useRef(false);
+  bodyReleasedRef.current = bodyReleased;
+  const releasedHeightRef = useRef(0);
+  // 释放后用于把仍可见的正文重新拉回挂载态：重新布防 IntersectionObserver
+  // 会再收到一次初始回调，从而在原位重建正文，不会一直停在空白占位上。
+  const rebuildReleasedBodyRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const unregister = registerRenderedBody({
+      id: renderedBodyId,
+      scope: getRenderScope(),
+      isLive: () => !bodyReleasedRef.current,
+      // 预读余量与 IO 的 rootMargin 保持一致，屏幕上正在看的正文绝不被预算回收
+      isVisible: () => {
+        const host = hostRef.current;
+        if (!host || typeof window === 'undefined') return false;
+        const rect = host.getBoundingClientRect();
+        if (rect.height <= 0) return false;
+        return rect.bottom > -320 && rect.top < window.innerHeight + 320;
+      },
+      release: () => {
+        if (bodyReleasedRef.current) return false;
+        const host = hostRef.current;
+        if (host) {
+          const height = host.getBoundingClientRect().height;
+          if (height > 0) {
+            releasedHeightRef.current = Math.round(height);
+          }
+        }
+        bodyReleasedRef.current = true;
+        setBodyReleased(true);
+        // 兜底：正文若正处在视口内（调用方未跳过可见项），立刻重新布防以便原位重建，
+        // 避免用户面前的正文一直停在空白占位上。
+        if (
+          typeof IntersectionObserver === 'undefined' ||
+          isRenderedBodyVisible(renderedBodyId)
+        ) {
+          rebuildReleasedBodyRef.current?.();
+        }
+        return true;
+      },
+    });
+    return unregister;
+  }, [renderedBodyId]);
+
+  // 记录视口可见性：预算回收跳过视口内正文，已释放的正文重新进入视口时再重建
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setRenderedBodyVisible(renderedBodyId, true);
+      rebuildReleasedBodyRef.current = () => setBodyReleased(false);
+      return () => {
+        rebuildReleasedBodyRef.current = null;
+        setRenderedBodyVisible(renderedBodyId, false);
+      };
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const visible = entry.isIntersecting;
+          setRenderedBodyVisible(renderedBodyId, visible);
+          if (visible && bodyReleasedRef.current) {
+            touchRenderedBody(renderedBodyId);
+            setBodyReleased(false);
+          }
+        }
+      },
+      { rootMargin: '320px 0px' }
+    );
+    observer.observe(host);
+    rebuildReleasedBodyRef.current = () => {
+      const currentHost = hostRef.current;
+      if (!currentHost) return;
+      observer.unobserve(currentHost);
+      observer.observe(currentHost);
+    };
+    return () => {
+      rebuildReleasedBodyRef.current = null;
+      observer.disconnect();
+      setRenderedBodyVisible(renderedBodyId, false);
+    };
+  }, [renderedBodyId]);
   const onContentResizeRef = useRef(onContentResize);
   onContentResizeRef.current = onContentResize;
   const expandedRef = useRef(expanded);
@@ -1083,6 +1181,13 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     if (!host) return;
 
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+    if (bodyReleased) {
+      if (shadow.childNodes.length > 0) {
+        shadow.replaceChildren();
+      }
+      measureTargetRef.current = null;
+      return;
+    }
     const parser = new DOMParser();
     const purifiedHtml = DOMPurify.sanitize(html || '', buildMailDOMPurifyConfig());
     const parsedDoc = parser.parseFromString(purifiedHtml, 'text/html');
@@ -1955,6 +2060,14 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       }
       recheckCollapseRef.current = null;
       ro?.disconnect();
+      // 卸载/重建前清空 Shadow DOM：解析文档与事件监听不随组件闭包残留
+      if (shadow.childNodes.length > 0) {
+        try {
+          shadow.replaceChildren();
+        } catch {
+          // Shadow DOM 已被宿主回收时忽略
+        }
+      }
     };
   }, [
     html,
@@ -1966,6 +2079,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     resolvedTheme,
     isOriginalPaper,
     adaptDarkColors,
+    bodyReleased,
   ]);
 
   // 当用户实时调节消息气泡最大高度或切换自动折叠开关时，原位重测折叠状态而不销毁重建 Shadow DOM
@@ -2116,7 +2230,17 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         }
         className={`tg-body-expand-stage${shouldClamp ? ' tg-fade-mask pb-5' : ''}`}
       >
-        <div ref={hostRef} data-privacy="rich" className="w-full min-w-0" />
+        <div
+          ref={hostRef}
+          data-privacy="rich"
+          data-body-released={bodyReleased ? '1' : undefined}
+          style={
+            bodyReleased && releasedHeightRef.current > 0
+              ? { minHeight: releasedHeightRef.current + 'px' }
+              : undefined
+          }
+          className="w-full min-w-0"
+        />
       </div>
 
       {isLongRichBody &&
