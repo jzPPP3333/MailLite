@@ -185,6 +185,8 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		c.saveWindowBounds(win)
 
 		if action == closeActionQuit {
+			e.Cancel()
+			c.hideWindow(win)
 			go c.quitApplication()
 			return
 		}
@@ -435,10 +437,16 @@ func (c *DesktopController) requestGracefulQuit(delay, stopTimeout, forceExitAft
 		return
 	}
 	c.quitting = true
+	mainWin := c.mainWin
 	wailsApp := c.wailsApp
 	quitFn := c.quitAppFn
 	exitFn := c.forceExitFn
 	c.mu.Unlock()
+
+	if delay == 0 && mainWin != nil {
+		// 退出时先立即隐藏主窗，避免停机断连或卸载 WebView 期间闪白/残留窗口
+		c.hideWindow(mainWin)
+	}
 
 	if exitFn == nil {
 		exitFn = os.Exit

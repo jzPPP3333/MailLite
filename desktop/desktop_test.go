@@ -2221,6 +2221,11 @@ func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
 
 	var mu sync.Mutex
 	var steps []string
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) {
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, "hide")
+	}
 	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -2263,8 +2268,8 @@ func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if strings.Join(steps, ",") != "release,blank" {
-		t.Fatalf("应先请求释放正文再换空白页，实际步骤=%s", strings.Join(steps, ","))
+	if strings.Join(steps, ",") != "hide,release,blank" {
+		t.Fatalf("关闭释放应先立即隐藏窗口再释放正文并换空白页（防闪白），实际步骤=%s", strings.Join(steps, ","))
 	}
 }
 
@@ -2379,8 +2384,8 @@ func TestReopenCancelsInFlightWebviewReleaseBeforeStage(t *testing.T) {
 	mu.Lock()
 	got := strings.Join(steps, ",")
 	mu.Unlock()
-	if got != "release,show" {
-		t.Fatalf("重开后应只保留释放广播与显示窗口，不得继续清页或隐藏，实际步骤=%s", got)
+	if got != "hide,release,show" {
+		t.Fatalf("关闭时应先隐藏并发释放广播，重开后仅显示窗口且不得继续清页或二次隐藏，实际步骤=%s", got)
 	}
 	ctrl.mu.Lock()
 	blank := ctrl.mainWinBlank
