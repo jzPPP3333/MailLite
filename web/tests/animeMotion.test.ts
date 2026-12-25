@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { JSAnimation, WAAPIAnimation } from 'animejs';
 import {
   ANIME_SPRINGS,
@@ -265,4 +268,21 @@ await (async () => {
   assert.match(fallbackToClassic.transform[0], /translate3d\(-18px,/);
   assert.ok(fallbackToTG.settleSafetyMs > fallbackToTG.durationMs);
   assert.ok(fallbackToClassic.settleSafetyMs > fallbackToClassic.durationMs);
+
+  // 8. 回归守卫：`/` ⇄ `/tg` 切换不得再按 DOM 节点数量熔断 ViewTransition，避免工作台常驻数千节点时退化成左右平移兜底
+  const testsDir = path.dirname(fileURLToPath(import.meta.url));
+  const mainTsxSrc = fs.readFileSync(
+    path.resolve(testsDir, '../src/main.tsx'),
+    'utf8'
+  );
+  assert.doesNotMatch(
+    mainTsxSrc,
+    /WORKBENCH_VT_MAX_DOM_ELEMENTS|domTooHeavyForViewTransition/,
+    '不得按 DOM 节点数禁用工作台 ViewTransition 光圈过渡'
+  );
+  assert.match(
+    mainTsxSrc,
+    /if\s*\(\s*typeof\s+docWithVT\.startViewTransition\s*===\s*'function'\s*\)/,
+    '支持 startViewTransition 时应直接走工作台双向光学光圈过渡'
+  );
 })();
