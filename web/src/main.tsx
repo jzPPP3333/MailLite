@@ -24,6 +24,7 @@ import {
   safeRevertAnimations,
 } from './utils/animeMotion';
 import { applyPrivacyMaskDomAttrs, readPrivacyMaskPrefs } from './utils/privacyPrefs';
+import { notifyMemoryReleased, releaseRuntimeMemory } from './utils/renderMemory';
 import './index.css';
 
 // 首帧挂载前同步隐私屏蔽属性，避免录屏途中刷新页面闪露真实邮箱
@@ -518,6 +519,10 @@ const RootRouter: React.FC = () => {
 
   useEffect(() => {
     return onHostNavigate((payload) => {
+      // 宿主菜单「释放内存」：只释放已渲染正文与缓存，不重新加载界面、不丢当前会话
+      if (payload.release_memory) {
+        notifyMemoryReleased(releaseRuntimeMemory());
+      }
       const rawRoute = typeof payload.route === 'string' ? payload.route.trim() : '';
       let targetPath: '/' | '/tg' | null = null;
       const params = new URLSearchParams();
