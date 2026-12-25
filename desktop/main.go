@@ -117,9 +117,13 @@ func main() {
 	ctrl.installAppMenu()
 	ctrl.initSystemTray()
 
-	// 等 Cocoa / Win32 / GTK 主消息循环就绪后再初始化原生通知权限与 Dock 角标，避免主线程 dispatch_sync 死锁
+	// 等 Cocoa / Win32 / GTK 主消息循环就绪后再初始化原生通知权限、Dock 角标与首窗展示，
+	// 避免主线程 dispatch_sync 死锁，并确保以 Hidden:true 创建的主窗能由显式 showWindow 稳定展示。
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
 		ctrl.markAppStarted()
+		if !startHidden {
+			ctrl.ensureMainWindow("")
+		}
 	})
 
 	// 系统休眠/唤醒联动 IMAP Pause/Resume，彻底根治合盖开盖后的 TCP 半开死连接
@@ -142,10 +146,6 @@ func main() {
 	wailsApp.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
 		ctrl.ensureMainWindow("")
 	})
-
-	if !startHidden {
-		ctrl.ensureMainWindow("")
-	}
 
 	if err := wailsApp.Run(); err != nil {
 		log.Fatalf("MailLite 桌面端运行异常: %v", err)
