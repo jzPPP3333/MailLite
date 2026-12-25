@@ -227,9 +227,15 @@ func (c *DesktopController) releaseMainWindowMemoryNow() {
 // 不能直接调用 Close()：Wails 的 Close 只关闭 NSWindow 而不销毁 WKWebView，窗口关掉后
 // 整棵 DOM 仍留在常驻的 WebContent 进程里（实测关闭 100s 后仍有 40+ 文档），下次重开还会
 // 再开一个新进程，反复开关只会越攒越多。改为卸载到空白页并隐藏窗口，重开时重新加载目标地址。
+// 当 reason == "close" 时，必须先立即隐藏窗口再在后台清 DOM/跳 about:blank，避免窗口仍可见时闪白。
 func (c *DesktopController) unloadMainWindowToReuse(win *application.WebviewWindow, reason string) {
 	if win == nil {
 		return
+	}
+	hideBeforeRelease := reason == "close"
+	if hideBeforeRelease {
+		c.hideWindow(win)
+		c.onWindowVisibilityChanged(false)
 	}
 	c.beginWebviewReleaseTracked(win, reason, func(gen uint64) {
 		c.mu.Lock()
@@ -242,17 +248,19 @@ func (c *DesktopController) unloadMainWindowToReuse(win *application.WebviewWind
 		c.mainWinBlank = true
 		c.mu.Unlock()
 
-		c.hideWindow(win)
-		// 若隐藏期间窗口已被重开（代次被取消），立即恢复显示，避免刚打开的窗口消失
-		c.mu.Lock()
-		reopened := c.releaseGen != gen
-		c.mu.Unlock()
-		if reopened {
-			c.showWindow(win)
-			c.onWindowVisibilityChanged(true)
-			return
+		if !hideBeforeRelease {
+			c.hideWindow(win)
+			// 若隐藏期间窗口已被重开（代次被取消），立即恢复显示，避免刚打开的窗口消失
+			c.mu.Lock()
+			reopened := c.releaseGen != gen
+			c.mu.Unlock()
+			if reopened {
+				c.showWindow(win)
+				c.onWindowVisibilityChanged(true)
+				return
+			}
+			c.onWindowVisibilityChanged(false)
 		}
-		c.onWindowVisibilityChanged(false)
 		log.Printf("[desktop] 已卸载界面 WebView 页面并隐藏窗口（%s），重开时恢复原路由", reason)
 	})
 }
