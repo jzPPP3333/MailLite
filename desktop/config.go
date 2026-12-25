@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -190,17 +191,37 @@ func loadDesktopConfig(paths DesktopPaths) DesktopConfig {
 	return cfg
 }
 
+var desktopConfigSaveMu sync.Mutex
+
 func saveDesktopConfig(paths DesktopPaths, cfg DesktopConfig) error {
 	normalizeDesktopConfig(&cfg)
-	if err := os.MkdirAll(filepath.Dir(paths.ConfigFile), 0o700); err != nil {
+	dir := filepath.Dir(paths.ConfigFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := paths.ConfigFile + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
+	// 串行化写盘并使用独立临时文件：并发请求共用固定 .tmp 会互踩改名失败或覆盖新配置。
+	desktopConfigSaveMu.Lock()
+	defer desktopConfigSaveMu.Unlock()
+
+	tmpFile, err := os.CreateTemp(dir, "desktop.json.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	defer os.Remove(tmp)
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(append(raw, '\n')); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, paths.ConfigFile)

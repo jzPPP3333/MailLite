@@ -102,6 +102,7 @@ import {
 } from './hooks/useMailboxSSE';
 import { useI18n } from './i18n';
 import { onHostNavigate, syncHostDraftState, syncHostRoute } from './platform/bridge';
+import { buildClassicResumeRoute } from './utils/resumeRoute';
 import { useTheme } from './theme';
 import type { ComposeMode, ComposeUndoSnapshot } from './tg/TelegramComposeModal';
 import {
@@ -257,7 +258,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [syncingAccountId, setSyncingAccountId] = useState<number | null>(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
 
-  const [selectedMessageId, setSelectedMessageId] = useState<number | null>(null);
+  const [selectedMessageId, setSelectedMessageId] = useState<number | null>(() => {
+    const initial = peekFocusMessageFromLocation();
+    return typeof initial === 'number' && initial > 0 ? initial : null;
+  });
   const selectedMessageIdRef = useRef<number | null>(selectedMessageId);
   selectedMessageIdRef.current = selectedMessageId;
   const [highlightedMessageId, setHighlightedMessageId] = useState<number | null>(null);
@@ -435,9 +439,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     composeConfig.open && (composeDirty || hasInitialComposeDraft)
   );
 
-  // 宿主路由与草稿防误休眠上报：挂载及草稿状态变化时同步
+  // 宿主路由同步带上当前选中的邮件 id，关窗卸载或休眠后重开能重新打开同一封邮件
+  const classicResumeRoute = buildClassicResumeRoute(selectedMessageId);
+
   useEffect(() => {
-    syncHostRoute('/');
+    syncHostRoute(classicResumeRoute);
+  }, [classicResumeRoute]);
+
+  useEffect(() => {
     syncHostDraftState(hasUnsavedComposeDraft);
     reportHostDraftState({
       hasUnsavedDraft: hasUnsavedComposeDraft,
@@ -446,7 +455,6 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   }, [hasUnsavedComposeDraft]);
 
   useEffect(() => {
-    syncHostRoute('/');
     return () => {
       syncHostDraftState(false);
       reportHostDraftState({ hasUnsavedDraft: false, route: '/' });

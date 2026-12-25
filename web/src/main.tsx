@@ -14,7 +14,7 @@ import { PrivacyModePill } from './components/PrivacyModePill';
 import { IS_LITE_EDITION } from './edition';
 import { useGlobalPrivacyMaskShortcut } from './hooks/usePrivacyMask';
 import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
-import { initPlatformBridge, onHostNavigate, syncHostRoute } from './platform/bridge';
+import { initPlatformBridge, onHostNavigate, syncRouteRootClasses } from './platform/bridge';
 import { TelegramApp } from './tg/TelegramApp';
 import {
   buildWorkbenchFallbackPlan,
@@ -433,7 +433,7 @@ const RootRouter: React.FC = () => {
     }
 
     syncRouteHeadBranding(isTG, tr);
-    syncHostRoute(isTG ? '/tg' : '/');
+    syncRouteRootClasses(isTG);
     const prevState =
       window.history.state && typeof window.history.state === 'object'
         ? (window.history.state as Record<string, unknown>)

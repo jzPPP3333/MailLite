@@ -15,6 +15,9 @@ import (
 
 func effectiveWindowRoute(route string) string {
 	r := strings.TrimSpace(route)
+	if i := strings.IndexAny(r, "?#"); i >= 0 {
+		r = r[:i]
+	}
 	if r == "/tg" || r == "/" {
 		return r
 	}
@@ -31,6 +34,23 @@ func effectiveClassicLayout(layout string) string {
 	return "floating-paper"
 }
 
+// mainWindowTargetURL 计算主窗口打开或从空白页恢复时应加载的完整地址与基础路由。
+// initialRoute 为空（点 Dock 图标、托盘「打开」等无特定目标）时回退到最近记录的路由（含会话/邮件参数）。
+func mainWindowTargetURL(uiBase, lastRoute, initialRoute string) (targetURL, baseRoute string) {
+	route := strings.TrimSpace(initialRoute)
+	if route == "" {
+		route = strings.TrimSpace(lastRoute)
+	}
+	if !strings.HasPrefix(route, "/") || strings.HasPrefix(route, "//") {
+		route = ""
+	}
+	baseRoute = route
+	if i := strings.IndexAny(baseRoute, "?#"); i >= 0 {
+		baseRoute = baseRoute[:i]
+	}
+	return strings.TrimRight(uiBase, "/") + route, baseRoute
+}
+
 func (c *DesktopController) ensureMainWindow(initialRoute string) *application.WebviewWindow {
 	c.windowMu.Lock()
 	defer c.windowMu.Unlock()
@@ -42,19 +62,7 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	cfg := c.cfg
 	c.mu.Unlock()
 
-	targetURL := strings.TrimRight(uiBase, "/")
-	route := strings.TrimSpace(initialRoute)
-	if route == "" {
-		route = strings.TrimSpace(cfg.LastRoute)
-	}
-	if !strings.HasPrefix(route, "/") || strings.HasPrefix(route, "//") {
-		route = ""
-	}
-	baseRoute := route
-	if qIdx := strings.IndexByte(baseRoute, '?'); qIdx >= 0 {
-		baseRoute = baseRoute[:qIdx]
-	}
-	targetURL += route
+	targetURL, baseRoute := mainWindowTargetURL(uiBase, cfg.LastRoute, initialRoute)
 
 	if existing != nil {
 		c.mu.Lock()
@@ -64,6 +72,7 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		if blank {
 			// 上次关闭时已卸载成空白页：按目标地址整页重新加载回应用界面
 			existing.SetURL(targetURL)
+			log.Printf("[desktop] 从已释放状态重开窗口，重新加载地址：%s", targetURL)
 		}
 		existing.Show()
 		existing.Focus()
@@ -235,6 +244,13 @@ func (c *DesktopController) toggleMainWindow() {
 		c.saveWindowBounds(win)
 		win.Hide()
 		c.onWindowVisibilityChanged(false)
+		return
+	}
+	c.mu.RLock()
+	blank := c.mainWinBlank
+	c.mu.RUnlock()
+	if blank {
+		c.ensureMainWindow("")
 		return
 	}
 	win.Show()

@@ -100,6 +100,7 @@ type DesktopController struct {
 	idleReleasingWin            *application.WebviewWindow
 	closingAfterRelease         *application.WebviewWindow
 	mainWinBlank                bool
+	configWriteMu               sync.Mutex
 	execJSFn                    func(win *application.WebviewWindow, js string)
 	setURLFn                    func(win *application.WebviewWindow, url string)
 	releaseStageDelayOverride   time.Duration
@@ -385,6 +386,30 @@ func normalizeLastRoute(route string) string {
 		return ""
 	}
 	return r
+}
+
+// normalizeHostResumeRoute 校验并归一化前端上报的完整恢复路由（允许 / 与 /tg 携带查询参数）。
+func normalizeHostResumeRoute(route string) (string, bool) {
+	r := normalizeLastRoute(route)
+	if r == "" || len(r) > 1024 {
+		return "", false
+	}
+	for _, ch := range r {
+		if ch < 32 || ch == 127 || ch == '\\' {
+			return "", false
+		}
+	}
+	base := r
+	if i := strings.IndexAny(base, "?#"); i >= 0 {
+		base = base[:i]
+	}
+	if base != "/" && base != "/tg" {
+		return "", false
+	}
+	if i := strings.IndexByte(r, '#'); i >= 0 {
+		r = r[:i]
+	}
+	return r, true
 }
 
 // SetLastRoute 记录并持久化前端最近访问的站内路由（保留查询参数）
@@ -1296,6 +1321,8 @@ func (c *DesktopController) RevealPath(target string) error {
 }
 
 func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.HostPrefsUpdate) (server.HostState, error) {
+	c.configWriteMu.Lock()
+	defer c.configWriteMu.Unlock()
 	if req.HasUnsavedDraft != nil {
 		c.SetHasUnsavedDraft(*req.HasUnsavedDraft)
 		if req.CloseAction == nil && req.Autostart == nil && req.Language == nil && req.Theme == nil && req.Route == nil && req.ClassicLayout == nil {
@@ -1322,10 +1349,12 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	if req.Theme != nil && (*req.Theme == "light" || *req.Theme == "dark" || *req.Theme == "system") {
 		c.cfg.Theme = *req.Theme
 	}
-	if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") {
-		if c.cfg.LastRoute != *req.Route {
-			c.cfg.LastRoute = *req.Route
-			routeChanged = true
+	if req.Route != nil {
+		full, ok := normalizeHostResumeRoute(*req.Route)
+		if ok && c.cfg.LastRoute != full {
+			baseChanged := effectiveWindowRoute(c.cfg.LastRoute) != effectiveWindowRoute(full)
+			c.cfg.LastRoute = full
+			routeChanged = baseChanged
 		}
 	}
 	if req.ClassicLayout != nil && (*req.ClassicLayout == "floating-paper" || *req.ClassicLayout == "tri-islands") {
@@ -1369,9 +1398,6 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	}
 	if (req.Route != nil || classicLayoutChanged) && win != nil {
 		targetRoute := cfgCopy.LastRoute
-		if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") {
-			targetRoute = *req.Route
-		}
 		syncMacTrafficLights(win, targetRoute, cfgCopy.ClassicLayout)
 	}
 
