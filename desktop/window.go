@@ -231,8 +231,17 @@ func (c *DesktopController) handleMainWindowShown(win *application.WebviewWindow
 	if win == nil {
 		return
 	}
+	// 过滤滞后到达的系统原生 WindowShow/WindowFocus 事件：窗口已处于隐藏态时不得误判为唤醒重载
+	if !c.isWindowVisible(win) {
+		return
+	}
 	c.mu.Lock()
 	isMain := c.mainWin == win
+	// 用户刚点关闭触发关窗释放期间，忽略滞后的原生聚焦/显示事件（主动重开会走 ensureMainWindow 先清除 closingAfterRelease）
+	if isMain && c.closingAfterRelease == win {
+		c.mu.Unlock()
+		return
+	}
 	blank := isMain && c.mainWinBlank
 	if isMain {
 		c.cancelInFlightReleaseLocked(win)
