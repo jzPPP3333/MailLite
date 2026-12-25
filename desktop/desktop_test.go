@@ -2263,3 +2263,71 @@ func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
 		t.Fatalf("应先请求释放正文再换空白页，实际步骤=%s", strings.Join(steps, ","))
 	}
 }
+
+func TestNormalizeHostResumeRouteAndEffectiveWindowRoute(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantOK  bool
+		wantEff string
+	}{
+		{"/tg", "/tg", true, "/tg"},
+		{"/tg?sender=no-reply%40accounts.google.com", "/tg?sender=no-reply%40accounts.google.com", true, "/tg"},
+		{"/?ui=classic&message_id=123", "/?ui=classic&message_id=123", true, "/"},
+		{"/?ui=classic&message_id=123#frag", "/?ui=classic&message_id=123", true, "/"},
+		{"//evil.example.com/tg", "", false, "/"},
+		{"/admin?x=1", "", false, "/"},
+		{"/tg\nSet-Cookie:x", "", false, "/"},
+	}
+	for _, tc := range cases {
+		got, ok := normalizeHostResumeRoute(tc.in)
+		if got != tc.want || ok != tc.wantOK {
+			t.Fatalf("normalizeHostResumeRoute(%q)=(%q,%v)，期望(%q,%v)", tc.in, got, ok, tc.want, tc.wantOK)
+		}
+		if gotEff := effectiveWindowRoute(tc.in); gotEff != tc.wantEff {
+			t.Fatalf("effectiveWindowRoute(%q)=%q，期望 %q", tc.in, gotEff, tc.wantEff)
+		}
+	}
+	longRoute := "/tg?sender=" + strings.Repeat("a", 1100)
+	if _, ok := normalizeHostResumeRoute(longRoute); ok {
+		t.Fatal("超长恢复路由应被拒绝")
+	}
+}
+
+func TestUpdateHostPrefsStoresFullResumeRoute(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctx := context.Background()
+
+	full := "/tg?sender=no-reply%40accounts.google.com"
+	if _, err := ctrl.UpdateHostPrefs(ctx, server.HostPrefsUpdate{Route: &full}); err != nil {
+		t.Fatalf("UpdateHostPrefs 带参 /tg 路由失败: %v", err)
+	}
+	if got := ctrl.LastRoute(); got != full {
+		t.Fatalf("LastRoute 应保留完整会话参数，实际=%q", got)
+	}
+
+	bad := "/admin?x=1"
+	if _, err := ctrl.UpdateHostPrefs(ctx, server.HostPrefsUpdate{Route: &bad}); err != nil {
+		t.Fatalf("非法路由返回错误但不应写入配置: %v", err)
+	}
+	if got := ctrl.LastRoute(); got != full {
+		t.Fatalf("非法路由不得覆盖已有 LastRoute，实际=%q", got)
+	}
+}
+
+func TestMainWindowTargetURLRestoresLastFullRoute(t *testing.T) {
+	base := "http://127.0.0.1:18892"
+	u, br := mainWindowTargetURL(base, "/tg?sender=apple%40apple.com", "")
+	if u != "http://127.0.0.1:18892/tg?sender=apple%40apple.com" || br != "/tg" {
+		t.Fatalf("无特定初始路由时应恢复完整会话地址，实际 targetURL=%q base=%q", u, br)
+	}
+	u, br = mainWindowTargetURL(base, "/tg?sender=apple%40apple.com", "/")
+	if u != "http://127.0.0.1:18892/" || br != "/" {
+		t.Fatalf("显式指定路由时应尊重显式目标，实际 targetURL=%q base=%q", u, br)
+	}
+	u, br = mainWindowTargetURL(base+"/", "//evil.example", "//evil.example")
+	if strings.Contains(u, "evil.example") {
+		t.Fatalf("非法双斜杠路由不得拼入目标地址，实际=%q", u)
+	}
+}

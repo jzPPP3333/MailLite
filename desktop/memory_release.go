@@ -154,5 +154,6 @@ func (c *DesktopController) unloadMainWindowToReuse(win *application.WebviewWind
 		c.mu.Unlock()
 		win.Hide()
 		c.onWindowVisibilityChanged(false)
+		log.Printf("[desktop] 已卸载界面 WebView 页面并隐藏窗口（%s），重开时恢复原路由", reason)
 	})
 }

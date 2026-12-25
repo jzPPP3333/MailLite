@@ -49,6 +49,7 @@ import {
   type MemoryReleaseStats,
 } from '../utils/renderMemory';
 import { onHostNavigate, syncHostDraftState, syncHostRoute } from '../platform/bridge';
+import { buildTGResumeRoute } from '../utils/resumeRoute';
 import { useTheme } from '../theme';
 import {
   computeSilentRefreshLimit,
@@ -513,9 +514,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     composeOpen && (composeDirty || hasInitialComposeDraft)
   );
 
-  // 宿主路由与草稿防误休眠上报：挂载及草稿状态变化时同步
+  // 宿主路由同步带当前会话参数（sender / channel / chat），关窗卸载或休眠后重开能恢复同一聊天
+  const tgResumeRoute = useMemo(() => buildTGResumeRoute(activeChat), [activeChat]);
+
   useEffect(() => {
-    syncHostRoute('/tg');
+    syncHostRoute(tgResumeRoute);
+  }, [tgResumeRoute]);
+
+  // 草稿防误休眠上报：挂载及草稿状态变化时同步
+  useEffect(() => {
     syncHostDraftState(hasUnsavedComposeDraft);
     reportHostDraftState({
       hasUnsavedDraft: hasUnsavedComposeDraft,
@@ -524,7 +531,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   }, [hasUnsavedComposeDraft]);
 
   useEffect(() => {
-    syncHostRoute('/tg');
     return () => {
       syncHostDraftState(false);
       reportHostDraftState({ hasUnsavedDraft: false, route: '/tg' });
