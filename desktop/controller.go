@@ -98,6 +98,14 @@ type DesktopController struct {
 	idleTimerGen                uint64
 	freeOSMemTimer              *time.Timer
 	idleReleasingWin            *application.WebviewWindow
+	closingAfterRelease         *application.WebviewWindow
+	mainWinBlank                bool
+	execJSFn                    func(win *application.WebviewWindow, js string)
+	setURLFn                    func(win *application.WebviewWindow, url string)
+	releaseStageDelayOverride   time.Duration
+	releaseBlankDelayOverride   time.Duration
+	releaseFreeDelayOverride    time.Duration
+	emitMemoryReleaseFn         func()
 	idleReleaseDurationOverride time.Duration
 	freeOSMemoryDelayOverride   time.Duration
 	emitVisibilityFn            func(visible bool)
@@ -581,7 +589,7 @@ func (c *DesktopController) handleIdleReleaseTimer(gen uint64) {
 	}
 }
 
-// releaseMainWindowForIdle 主动关闭并释放当前主窗口 WebView（放行 WindowClosing，不触发 Hide）
+// releaseMainWindowForIdle 主动释放当前主窗口 WebView 页面并隐藏保留复用（不触发用户关闭策略）
 func (c *DesktopController) releaseMainWindowForIdle() bool {
 	c.windowMu.Lock()
 	defer c.windowMu.Unlock()
@@ -593,12 +601,11 @@ func (c *DesktopController) releaseMainWindowForIdle() bool {
 	}
 	win := c.mainWin
 	c.idleReleasingWin = win
-	c.mainWin = nil
 	c.idleReleaseTimer = nil
 	c.mu.Unlock()
 
-	win.Close()
-	log.Println("[desktop] 窗口长时间隐藏且无未保存草稿，已主动释放 WebView 降低内存占用")
+	c.unloadMainWindowToReuse(win, "idle")
+	log.Println("[desktop] 窗口长时间隐藏且无未保存草稿，已主动卸载 WebView 页面降低内存占用")
 	return true
 }
 

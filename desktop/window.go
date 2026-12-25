@@ -42,19 +42,6 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	cfg := c.cfg
 	c.mu.Unlock()
 
-	if existing != nil {
-		existing.Show()
-		existing.Focus()
-		c.onWindowVisibilityChanged(true)
-		if initialRoute != "" {
-			c.navigateWindowRoute(existing, initialRoute)
-		}
-		return existing
-	}
-	if wailsApp == nil {
-		return nil
-	}
-
 	targetURL := strings.TrimRight(uiBase, "/")
 	route := strings.TrimSpace(initialRoute)
 	if route == "" {
@@ -68,6 +55,27 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		baseRoute = baseRoute[:qIdx]
 	}
 	targetURL += route
+
+	if existing != nil {
+		c.mu.Lock()
+		blank := c.mainWinBlank
+		c.mainWinBlank = false
+		c.mu.Unlock()
+		if blank {
+			// 上次关闭时已卸载成空白页：按目标地址整页重新加载回应用界面
+			existing.SetURL(targetURL)
+		}
+		existing.Show()
+		existing.Focus()
+		c.onWindowVisibilityChanged(true)
+		if initialRoute != "" && !blank {
+			c.navigateWindowRoute(existing, initialRoute)
+		}
+		return existing
+	}
+	if wailsApp == nil {
+		return nil
+	}
 
 	bg := c.resolveWindowBackgroundColour(cfg.Theme)
 
@@ -170,14 +178,18 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		}
 
 		if action == closeActionDestroyWebview {
-			// 允许关闭并销毁当前 WebView 释放前端渲染内存，仅保留进程内 Go 邮箱引擎后台驻留
+			// 关闭即释放 WebView 页面内存：卸载到空白页并隐藏窗口保留复用（不能直接 Close，
+			// Wails 的 Close 不会销毁 WKWebView，页面会留在常驻进程里白占内存）。
 			c.mu.Lock()
-			if c.mainWin == win {
-				c.mainWin = nil
+			alreadyReleasing := c.closingAfterRelease == win
+			if !alreadyReleasing {
+				c.closingAfterRelease = win
 			}
 			c.mu.Unlock()
-			log.Println("[desktop] 已关闭界面释放 WebView 内存，MailLite 邮箱内核继续在托盘后台低耗电驻留")
-			c.onWindowVisibilityChanged(false)
+			e.Cancel()
+			if !alreadyReleasing {
+				c.unloadMainWindowToReuse(win, "close")
+			}
 			return
 		}
 

@@ -1344,7 +1344,7 @@ func TestStaticSPARoutesAndCacheControl(t *testing.T) {
 	srv := New(cfg, st, nil, notify.NewHub())
 	handler := srv.Handler()
 
-	// 1. / 与 /tg SPA 入口必须返回 200 HTML 且携带 Cache-Control: no-cache, must-revalidate
+	// 1. / 与 /tg SPA 入口必须返回 200 HTML 且携带 Cache-Control: no-store
 	for _, route := range []string{"/", "/tg", "/?ui=classic"} {
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892"+route, nil)
 		req.RemoteAddr = "127.0.0.1:51001"
@@ -1353,8 +1353,8 @@ func TestStaticSPARoutesAndCacheControl(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s expected 200, got %d", route, rec.Code)
 		}
-		if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-cache, must-revalidate" {
-			t.Fatalf("GET %s expected Cache-Control no-cache, must-revalidate, got %q", route, gotCC)
+		if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-store" {
+			t.Fatalf("GET %s expected Cache-Control no-store, got %q", route, gotCC)
 		}
 	}
 

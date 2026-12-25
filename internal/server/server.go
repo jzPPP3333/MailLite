@@ -179,7 +179,11 @@ func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
 				if info, statErr := fs.Stat(distFS, targetPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(targetPath, ".") {
 					if strings.HasPrefix(targetPath, "assets/") {
 						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-					} else if targetPath == "index.html" || strings.HasSuffix(targetPath, ".webmanifest") || isPublicPWAAsset("/"+cleanPath) {
+					} else if targetPath == "index.html" {
+						// 入口 HTML 用 no-store：no-cache 仍允许 WebKit 把整页放进后退/前进页面缓存，
+						// 关闭前换空白页时旧 DOM 会被它钉在 WebContent 里不放。
+						w.Header().Set("Cache-Control", "no-store")
+					} else if strings.HasSuffix(targetPath, ".webmanifest") || isPublicPWAAsset("/"+cleanPath) {
 						w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 					}
 					if targetPath != cleanPath {
@@ -210,8 +214,8 @@ func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
 			_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
 			return
 		}
-		// SPA 前端路由（如 / 与 /tg）回退至 index.html，禁止 WebKit/浏览器启发式强缓存旧入口 HTML
-		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		// SPA 前端路由（如 / 与 /tg）回退至 index.html：no-store 同时禁止强缓存与页面缓存（bfcache）保留旧 DOM
+		w.Header().Set("Cache-Control", "no-store")
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/"
 		r2.URL.RawPath = ""
