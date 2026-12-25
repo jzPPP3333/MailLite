@@ -717,15 +717,29 @@ func (w *AccountWorker) effectiveIdleKeepalive(configuredSec int) time.Duration 
 	return time.Duration(configuredSec) * time.Second
 }
 
-// idlelessPollInterval 返回不支持 IDLE 的邮局（如 QQ 邮箱）的快照轮询间隔
+// idlelessPollInterval 返回不支持 IDLE 的邮局（如 QQ 邮箱）的快照轮询间隔。
+// 前后台统一保持 5 秒：复用已建立的 TLS 长连接做轻量轮询，无新邮件时零写库、零正文解析。
 func (w *AccountWorker) idlelessPollInterval() time.Duration {
+	return 5 * time.Second
+}
+
+// spamCheckInterval 返回垃圾箱（防漏码）巡检间隔；后台永不暂停，与前台一致，热窗口进一步收紧。
+func (w *AccountWorker) spamCheckInterval() time.Duration {
 	if w.isHotWindow() {
-		return 5 * time.Second
+		return 15 * time.Second
+	}
+	return 20 * time.Second
+}
+
+// sentCheckInterval 返回“已发送”文件夹巡检间隔；后台降频到 120 秒，回前台后立即补拉。
+func (w *AccountWorker) sentCheckInterval() time.Duration {
+	if w.isHotWindow() {
+		return 15 * time.Second
 	}
 	if w.isBackgroundMode() {
-		return 20 * time.Second
+		return 120 * time.Second
 	}
-	return 5 * time.Second
+	return 45 * time.Second
 }
 
 func (w *AccountWorker) setSyncProgress(syncing bool, synced, total int) {
@@ -1158,19 +1172,21 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		reselected, sErr := w.syncSpamFolder(ctx, client, rawConn, acc, spamMailbox)
 		if sErr != nil {
 			return sErr
-		} else if reselected != nil {
-			mbox = reselected
-			lastSpamCheck = time.Now()
 		}
+		if reselected != nil {
+			mbox = reselected
+		}
+		lastSpamCheck = time.Now()
 	}
 	if sentMailbox != "" {
 		reselected, sErr := w.syncSentFolder(ctx, client, rawConn, acc, sentMailbox)
 		if sErr != nil {
 			return sErr
-		} else if reselected != nil {
-			mbox = reselected
-			lastSentCheck = time.Now()
 		}
+		if reselected != nil {
+			mbox = reselected
+		}
+		lastSentCheck = time.Now()
 	}
 	if w.hasPendingSentAppends() {
 		reselected, nextSent, aErr := w.flushSentAppendOps(ctx, client, rawConn, acc, sentMailbox)
@@ -1272,11 +1288,21 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 
 		gotUnilateral := false
 		if supportsIdle {
-			if err := w.waitInIdle(ctx, client, rawConn, unilateralCh, keepalive); err != nil {
+			idleWait := keepalive
+			if spamMailbox != "" {
+				// 缩短本次 IDLE 阻塞上限，确保到期后能退出 IDLE 做一次垃圾箱防漏码巡检
+				if remain := w.spamCheckInterval() - time.Since(lastSpamCheck); remain < idleWait {
+					if remain < time.Second {
+						remain = time.Second
+					}
+					idleWait = remain
+				}
+			}
+			if err := w.waitInIdle(ctx, client, rawConn, unilateralCh, idleWait); err != nil {
 				return err
 			}
 		} else {
-			// QQ 邮箱 (imap.qq.com) 等不支持 IDLE 的邮局按前台 5s / 后台 20s 间隔轮询（刚收信的热敏窗口保持 5s）
+			// QQ 邮箱 (imap.qq.com) 等不支持 IDLE 的邮局前后台统一按 5s 间隔轻量轮询
 			pollInterval := w.idlelessPollInterval()
 			timer := time.NewTimer(pollInterval)
 			select {
@@ -1426,16 +1452,11 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			}
 		}
 
-		// 手动点击同步、前台补拉或前台常态时扫描垃圾箱（防漏码）与已发送（同步跨端发件）；
-		// 后台低功耗态暂停周期性切换这两个文件夹，降低服务端请求与耗电。
-		spamInterval := 60 * time.Second
-		sentInterval := 45 * time.Second
-		if w.isHotWindow() {
-			spamInterval = 30 * time.Second
-			sentInterval = 15 * time.Second
-		}
-		allowSecondaryFolders := !w.isBackgroundMode() || manualWakeup || fgRefresh
-		if allowSecondaryFolders && spamMailbox != "" && (manualWakeup || fgRefresh || time.Since(lastSpamCheck) >= spamInterval) {
+		// 垃圾箱（防漏码）后台永不暂停：前后台统一每 15～20 秒巡检一次（先用 STATUS 轻量探测，有新邮件才切箱）；
+		// 已发送（同步跨端发件）：后台降频到 120 秒，手动同步或回前台补拉时立即执行。
+		spamInterval := w.spamCheckInterval()
+		sentInterval := w.sentCheckInterval()
+		if spamMailbox != "" && (manualWakeup || fgRefresh || time.Since(lastSpamCheck) >= spamInterval) {
 			latestAcc, gErr := w.store.GetAccount(acc.ID)
 			if gErr == nil {
 				freshAcc = latestAcc
@@ -1450,7 +1471,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			}
 			lastSpamCheck = time.Now()
 		}
-		if allowSecondaryFolders && sentMailbox != "" && (manualWakeup || fgRefresh || time.Since(lastSentCheck) >= sentInterval) {
+		if sentMailbox != "" && (manualWakeup || fgRefresh || time.Since(lastSentCheck) >= sentInterval) {
 			latestAcc, gErr := w.store.GetAccount(acc.ID)
 			if gErr == nil {
 				freshAcc = latestAcc

@@ -1973,8 +1973,8 @@ func TestPowerModeIntervalsAndFreeOSMemory(t *testing.T) {
 	if got := wk.idlelessPollInterval(); got != 5*time.Second {
 		t.Fatalf("前台无 IDLE 轮询间隔应为 5s，实际 %v", got)
 	}
-	if got := wk.graphPollInterval(); got != 30*time.Second {
-		t.Fatalf("前台 Graph 轮询间隔应为 30s，实际 %v", got)
+	if got := wk.graphPollInterval(); got != 10*time.Second {
+		t.Fatalf("前台 Graph 轮询间隔应为 10s，实际 %v", got)
 	}
 
 	// 热敏窗口下前台间隔：无 IDLE 5s、Graph 5s
@@ -1984,6 +1984,12 @@ func TestPowerModeIntervalsAndFreeOSMemory(t *testing.T) {
 	}
 	if got := wk.graphPollInterval(); got != 5*time.Second {
 		t.Fatalf("前台热敏窗口 Graph 轮询间隔应为 5s，实际 %v", got)
+	}
+	if got := wk.spamCheckInterval(); got != 15*time.Second {
+		t.Fatalf("前台热敏窗口垃圾箱巡检间隔应为 15s，实际 %v", got)
+	}
+	if got := wk.sentCheckInterval(); got != 15*time.Second {
+		t.Fatalf("前台热敏窗口已发送巡检间隔应为 15s，实际 %v", got)
 	}
 	wk.mu.Lock()
 	wk.lastHotAt = time.Time{}
@@ -1999,11 +2005,18 @@ func TestPowerModeIntervalsAndFreeOSMemory(t *testing.T) {
 	if mgr.PowerMode() != PowerModeBackground {
 		t.Fatalf("切换后运行模式应为 background，实际 %q", mgr.PowerMode())
 	}
-	if got := wk.idlelessPollInterval(); got != 20*time.Second {
-		t.Fatalf("后台无 IDLE 轮询间隔应为 20s，实际 %v", got)
+	if got := wk.idlelessPollInterval(); got != 5*time.Second {
+		t.Fatalf("后台无 IDLE 轮询间隔应保持 5s（取消后台降频），实际 %v", got)
 	}
-	if got := wk.graphPollInterval(); got != 60*time.Second {
-		t.Fatalf("后台 Graph 轮询间隔应为 60s，实际 %v", got)
+	if got := wk.graphPollInterval(); got != 10*time.Second {
+		t.Fatalf("后台 Graph 轮询间隔应为 10s（取消 60s 降频），实际 %v", got)
+	}
+	// 垃圾箱防漏码后台永不暂停；已发送后台降频到 120s
+	if got := wk.spamCheckInterval(); got != 20*time.Second {
+		t.Fatalf("后台垃圾箱巡检间隔应为 20s（不暂停），实际 %v", got)
+	}
+	if got := wk.sentCheckInterval(); got != 120*time.Second {
+		t.Fatalf("后台已发送巡检间隔应为 120s，实际 %v", got)
 	}
 	wk.markHotActivity()
 	if got := wk.idlelessPollInterval(); got != 5*time.Second {
@@ -2011,6 +2024,12 @@ func TestPowerModeIntervalsAndFreeOSMemory(t *testing.T) {
 	}
 	if got := wk.graphPollInterval(); got != 5*time.Second {
 		t.Fatalf("后台热敏窗口 Graph 轮询间隔应保持 5s，实际 %v", got)
+	}
+	if got := wk.spamCheckInterval(); got != 15*time.Second {
+		t.Fatalf("后台热敏窗口垃圾箱巡检间隔应为 15s，实际 %v", got)
+	}
+	if got := wk.sentCheckInterval(); got != 15*time.Second {
+		t.Fatalf("后台热敏窗口已发送巡检间隔应为 15s，实际 %v", got)
 	}
 	wk.mu.Lock()
 	wk.lastHotAt = time.Time{}
@@ -2103,5 +2122,253 @@ func TestPowerModeIntervalsAndFreeOSMemory(t *testing.T) {
 	}
 	if mgr.PowerMode() != PowerModeForeground {
 		t.Fatalf("非法模式切换失败后不应改变当前模式: %q", mgr.PowerMode())
+	}
+}
+
+func TestSyncSpamFolderStatusProbeSkipsSelectWhenNoNewMail(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "spam_probe.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:             "alex.demo@qq.com",
+		Provider:          "qq",
+		IMAPHost:          "imap.qq.com",
+		IMAPPort:          993,
+		Password:          "dummysecret123456",
+		ProxyMode:         "direct",
+		InitialFetchLimit: 50,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	if err := st.UpdateFolderCursor(acc.ID, "Junk", 401, 500); err != nil {
+		t.Fatalf("UpdateFolderCursor 失败: %v", err)
+	}
+
+	var mu sync.Mutex
+	var sawStatus, sawJunkSelect bool
+	serve := func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1 SPECIAL-USE] QQ XMIMAP4Server ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case strings.HasPrefix(upper, "STATUS "):
+				mu.Lock()
+				sawStatus = true
+				mu.Unlock()
+				// 无新垃圾邮件：UIDNEXT 501 表示最后一个 UID 仍为 500
+				_, _ = fmt.Fprintf(conn, "* STATUS \"Junk\" (MESSAGES 12 UIDNEXT 501 UIDVALIDITY 401)\r\n%s OK STATUS completed\r\n", tag)
+			case strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE "):
+				if strings.Contains(upper, "JUNK") {
+					mu.Lock()
+					sawJunkSelect = true
+					mu.Unlock()
+				}
+				_, _ = fmt.Fprintf(conn, "* 0 EXISTS\r\n* OK [UIDVALIDITY 401] ok\r\n* OK [UIDNEXT 501] ok\r\n%s OK [READ-ONLY] SELECT completed\r\n", tag)
+			default:
+				_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+			}
+		}
+	}
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	cli, rawConn := dialMockIMAPSession(t, serve)
+	defer cli.Close()
+
+	reselected, err := wk.syncSpamFolder(context.Background(), cli, rawConn, acc, "Junk")
+	if err != nil {
+		t.Fatalf("syncSpamFolder 失败: %v", err)
+	}
+	if reselected != nil {
+		t.Fatalf("无新垃圾邮件时不应切箱，reselected 应为 nil，实际 %+v", reselected)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawStatus {
+		t.Fatal("syncSpamFolder 应先发送 STATUS 轻量探测")
+	}
+	if sawJunkSelect {
+		t.Fatal("垃圾箱无新邮件时不应执行 SELECT 切箱")
+	}
+}
+
+func TestSyncSpamFolderStatusProbeSelectsOnNewMail(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "spam_probe_new.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:             "alex.demo@qq.com",
+		Provider:          "qq",
+		IMAPHost:          "imap.qq.com",
+		IMAPPort:          993,
+		Password:          "dummysecret123456",
+		ProxyMode:         "direct",
+		InitialFetchLimit: 50,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	if err := st.UpdateFolderCursor(acc.ID, "Junk", 401, 500); err != nil {
+		t.Fatalf("UpdateFolderCursor 失败: %v", err)
+	}
+
+	var mu sync.Mutex
+	var sawJunkSelect, sawInboxReselect bool
+	serve := func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1 SPECIAL-USE] QQ XMIMAP4Server ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case strings.HasPrefix(upper, "STATUS "):
+				// UIDNEXT 502 表示最后 UID 增长为 501，确认有新的垃圾邮件
+				_, _ = fmt.Fprintf(conn, "* STATUS \"Junk\" (MESSAGES 13 UIDNEXT 502 UIDVALIDITY 401)\r\n%s OK STATUS completed\r\n", tag)
+			case strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE "):
+				if strings.Contains(upper, "JUNK") {
+					mu.Lock()
+					sawJunkSelect = true
+					mu.Unlock()
+					// 空箱返回以便验证随后恢复选中 INBOX
+					_, _ = fmt.Fprintf(conn, "* 0 EXISTS\r\n* OK [UIDVALIDITY 401] ok\r\n* OK [UIDNEXT 502] ok\r\n%s OK [READ-ONLY] SELECT completed\r\n", tag)
+				} else {
+					mu.Lock()
+					sawInboxReselect = true
+					mu.Unlock()
+					_, _ = fmt.Fprintf(conn, "* 0 EXISTS\r\n* OK [UIDVALIDITY 101] ok\r\n* OK [UIDNEXT 1] ok\r\n%s OK [READ-WRITE] SELECT completed\r\n", tag)
+				}
+			default:
+				_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+			}
+		}
+	}
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	cli, rawConn := dialMockIMAPSession(t, serve)
+	defer cli.Close()
+
+	reselected, err := wk.syncSpamFolder(context.Background(), cli, rawConn, acc, "Junk")
+	if err != nil {
+		t.Fatalf("syncSpamFolder 失败: %v", err)
+	}
+	if reselected == nil {
+		t.Fatal("垃圾箱有新邮件并切箱后应返回重新选中的 INBOX 数据")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawJunkSelect {
+		t.Fatal("STATUS 探测到 UIDNEXT 增长后应 SELECT 垃圾箱拉取增量")
+	}
+	if !sawInboxReselect {
+		t.Fatal("扫描完垃圾箱后应切回 INBOX")
+	}
+}
+
+func TestSyncSpamFolderStatusProbeMissingUIDNextFallsBackToSelect(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "spam_probe_missing_uidnext.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(store.AccountInput{
+		Email:             "alex.demo@qq.com",
+		Provider:          "qq",
+		IMAPHost:          "imap.qq.com",
+		IMAPPort:          993,
+		Password:          "dummysecret123456",
+		ProxyMode:         "direct",
+		InitialFetchLimit: 50,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	if err := st.UpdateFolderCursor(acc.ID, "Junk", 401, 500); err != nil {
+		t.Fatalf("UpdateFolderCursor 失败: %v", err)
+	}
+
+	var mu sync.Mutex
+	var sawJunkSelect, sawInboxReselect bool
+	serve := func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1 SPECIAL-USE] Mock IMAP ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			upper := strings.ToUpper(rest)
+			switch {
+			case strings.HasPrefix(upper, "STATUS "):
+				// 服务端未返回 UIDNEXT（解析后 UIDNext == 0），不得误判为无新邮件
+				_, _ = fmt.Fprintf(conn, "* STATUS \"Junk\" (MESSAGES 13 UIDVALIDITY 401)\r\n%s OK STATUS completed\r\n", tag)
+			case strings.HasPrefix(upper, "SELECT ") || strings.HasPrefix(upper, "EXAMINE "):
+				if strings.Contains(upper, "JUNK") {
+					mu.Lock()
+					sawJunkSelect = true
+					mu.Unlock()
+					_, _ = fmt.Fprintf(conn, "* 0 EXISTS\r\n* OK [UIDVALIDITY 401] ok\r\n* OK [UIDNEXT 502] ok\r\n%s OK [READ-ONLY] SELECT completed\r\n", tag)
+				} else {
+					mu.Lock()
+					sawInboxReselect = true
+					mu.Unlock()
+					_, _ = fmt.Fprintf(conn, "* 0 EXISTS\r\n* OK [UIDVALIDITY 101] ok\r\n* OK [UIDNEXT 1] ok\r\n%s OK [READ-WRITE] SELECT completed\r\n", tag)
+				}
+			default:
+				_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+			}
+		}
+	}
+
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	cli, rawConn := dialMockIMAPSession(t, serve)
+	defer cli.Close()
+
+	reselected, err := wk.syncSpamFolder(context.Background(), cli, rawConn, acc, "Junk")
+	if err != nil {
+		t.Fatalf("syncSpamFolder 失败: %v", err)
+	}
+	if reselected == nil {
+		t.Fatal("STATUS 缺失 UIDNEXT 时应回退 SELECT 垃圾箱并恢复选中 INBOX")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !sawJunkSelect || !sawInboxReselect {
+		t.Fatalf("STATUS 缺失 UIDNEXT 时必须回退 SELECT 并切回 INBOX，sawJunkSelect=%v sawInboxReselect=%v", sawJunkSelect, sawInboxReselect)
 	}
 }
