@@ -71,6 +71,9 @@ func (c *DesktopController) installAppMenu() {
 			win.ForceReload()
 		}
 	})
+	viewMenu.Add(tr("释放内存", "Release Memory")).SetAccelerator("CmdOrCtrl+Shift+M").OnClick(func(_ *application.Context) {
+		c.releaseMainWindowMemoryNow()
+	})
 	viewMenu.AddSeparator()
 	viewMenu.Add(tr("打开偏好设置", "Settings...")).SetAccelerator("CmdOrCtrl+,").OnClick(func(_ *application.Context) {
 		c.ensureMainWindow("")

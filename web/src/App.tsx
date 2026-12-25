@@ -3,6 +3,7 @@ import React, {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,6 +34,12 @@ import {
   MessageDetail,
   type MailTranslationPatch,
 } from './components/MessageDetail';
+import {
+  MEMORY_RELEASED_EVENT,
+  registerMemoryReleaser,
+  setRenderScope,
+  type MemoryReleaseStats,
+} from './utils/renderMemory';
 import {
   ClassicContactThreadView,
   clearClassicThreadCache,
@@ -3369,6 +3376,46 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       window.removeEventListener('maillite:host-visibility', onHostVisibility);
     };
   }, []);
+
+  // 宿主菜单「释放内存」：裁剪单封详情缓存与聚合会话快照（不重新加载界面、不丢当前会话）
+  useEffect(() => {
+    return registerMemoryReleaser(() => {
+      const freedDetail = detailCacheRef.current.pruneExcept(
+        selectedMessageIdRef.current
+      );
+      const activeScopeKey = activeClassicScopeKeyRef.current;
+      if (activeScopeKey) {
+        return freedDetail + pruneClassicThreadCacheExcept(activeScopeKey);
+      }
+      clearClassicThreadCache();
+      return freedDetail;
+    });
+  }, []);
+
+  // 单封详情切换邮件时释放上一封已渲染的正文；聚合线程视图自己管理作用域
+  useLayoutEffect(() => {
+    if (detailViewMode === 'thread' && detailContactTarget) return;
+    setRenderScope('classic:single:' + (selectedMessageId || 0));
+  }, [detailViewMode, detailContactTarget, selectedMessageId]);
+
+  useEffect(() => {
+    const onReleased = (ev: Event) => {
+      const detail = (ev as CustomEvent<MemoryReleaseStats>).detail;
+      const bodies =
+        detail && typeof detail.releasedBodies === 'number' ? detail.releasedBodies : 0;
+      showQuickToast(
+        bodies > 0
+          ? tr(
+              '已释放内存：' + bodies + ' 处正文已回收',
+              'Memory released: ' + bodies + ' bodies reclaimed'
+            )
+          : tr('已释放内存', 'Memory released'),
+        2200
+      );
+    };
+    window.addEventListener(MEMORY_RELEASED_EVENT, onReleased);
+    return () => window.removeEventListener(MEMORY_RELEASED_EVENT, onReleased);
+  }, [showQuickToast, tr]);
 
   // 根组件卸载（如切到 /tg）时彻底释放模块级聚合会话缓存
   useEffect(() => {

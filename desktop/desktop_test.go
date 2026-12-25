@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	"mailbox-hub/internal/app"
@@ -2108,5 +2109,157 @@ func TestLastRoutePersistenceAndRuntimeMemoryDefaults(t *testing.T) {
 	}
 	if got := debug.SetGCPercent(90); got != 90 {
 		t.Fatalf("显式设置 GOGC 时不应覆盖 GC 百分比，实际=%d", got)
+	}
+}
+
+// 「关闭即销毁 WebView」与「释放内存」共用的两阶段释放：先让页面卸载正文，再换成空白页，最后关闭窗口。
+func TestBeginWebviewReleaseUnloadsFrontendThenBlanksPage(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseStageDelayOverride = 10 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 10 * time.Millisecond
+
+	var mu sync.Mutex
+	var steps []string
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.Contains(js, "release_memory"):
+			steps = append(steps, "unload")
+		case strings.Contains(js, "replaceChildren"):
+			steps = append(steps, "strip")
+		default:
+			t.Errorf("释放流程注入了未预期的脚本，实际=%s", js)
+		}
+	}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, content string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if content != blankWindowURL {
+			t.Errorf("释放流程应把页面换成空白页，实际=%s", content)
+		}
+		steps = append(steps, "blank")
+	}
+
+	done := make(chan struct{})
+	ctrl.beginWebviewRelease(&application.WebviewWindow{}, "close", func() {
+		mu.Lock()
+		steps = append(steps, "close")
+		mu.Unlock()
+		close(done)
+	})
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("两阶段释放未在预期时间内完成")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(steps, ","); got != "unload,strip,blank,close" {
+		t.Fatalf("释放顺序应为 unload→strip→blank→close，实际=%s", got)
+	}
+}
+
+// 菜单「释放内存」：通知页面释放正文与缓存，随后触发一次 Go 堆回收，且不重新加载界面。
+func TestReleaseMainWindowMemoryNowEmitsReleaseAndFreesHeap(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.mainWin = &application.WebviewWindow{}
+	ctrl.releaseFreeDelayOverride = 10 * time.Millisecond
+	t.Cleanup(ctrl.markQuitting)
+
+	var emits atomic.Int32
+	var frees atomic.Int32
+	ctrl.emitMemoryReleaseFn = func() { emits.Add(1) }
+	ctrl.freeOSMemoryFn = func() { frees.Add(1) }
+
+	ctrl.releaseMainWindowMemoryNow()
+	deadline := time.Now().Add(2 * time.Second)
+	for frees.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if emits.Load() != 1 {
+		t.Fatalf("释放内存应向前端广播一次 release_memory，实际=%d", emits.Load())
+	}
+	if frees.Load() != 1 {
+		t.Fatalf("释放内存应触发一次 Go 堆回收，实际=%d", frees.Load())
+	}
+}
+
+// 没有主窗口时（仅托盘驻留）也应完成一次堆回收，不得因缺少窗口而跳过。
+func TestReleaseMainWindowMemoryNowWithoutWindowStillFrees(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseFreeDelayOverride = 10 * time.Millisecond
+	t.Cleanup(ctrl.markQuitting)
+
+	var frees atomic.Int32
+	ctrl.freeOSMemoryFn = func() { frees.Add(1) }
+
+	ctrl.releaseMainWindowMemoryNow()
+	deadline := time.Now().Add(2 * time.Second)
+	for frees.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if frees.Load() != 1 {
+		t.Fatalf("无窗口时也应触发一次 Go 堆回收，实际=%d", frees.Load())
+	}
+}
+
+func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseStageDelayOverride = 5 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 5 * time.Millisecond
+
+	var mu sync.Mutex
+	var steps []string
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(js, "release_memory") {
+			steps = append(steps, "release")
+		}
+	}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if target == blankWindowURL {
+			steps = append(steps, "blank")
+		}
+	}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.closingAfterRelease = win
+	ctrl.mu.Unlock()
+	ctrl.unloadMainWindowToReuse(win, "close")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ctrl.mu.RLock()
+		blank := ctrl.mainWinBlank
+		ctrl.mu.RUnlock()
+		if blank {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	ctrl.mu.Lock()
+	kept := ctrl.mainWin == win
+	blank := ctrl.mainWinBlank
+	busy := ctrl.closingAfterRelease != nil
+	ctrl.mu.Unlock()
+	if !kept || !blank || busy {
+		t.Fatalf("关闭后应保留窗口句柄并标记待重载：kept=%v blank=%v busy=%v", kept, blank, busy)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(steps, ",") != "release,blank" {
+		t.Fatalf("应先请求释放正文再换空白页，实际步骤=%s", strings.Join(steps, ","))
 	}
 }

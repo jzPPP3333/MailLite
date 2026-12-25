@@ -51,6 +51,8 @@ export interface HostNavigatePayload {
   open_palette?: boolean;
   compose?: boolean;
   fullscreen?: boolean;
+  /** 宿主菜单「释放内存」请求：释放已渲染正文与缓存，但不重新加载界面 */
+  release_memory?: boolean;
 }
 
 const DEFAULT_WEB_STATE: HostState = {
