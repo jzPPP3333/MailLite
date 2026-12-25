@@ -2737,3 +2737,45 @@ func TestHandleMainWindowShownReloadsBlankAndCancelsRelease(t *testing.T) {
 		t.Fatalf("非空白窗口再次聚焦不应重复 SetURL，实际=%v", reloadedURLs)
 	}
 }
+
+// 点击关闭按钮后窗口已隐藏或正处于关窗释放期时，滞后到达的 WindowFocus/WindowShow 不得误判为唤醒重载。
+func TestHandleMainWindowShownIgnoresHiddenOrClosingWindow(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg"
+
+	var reloadedURLs []string
+	ctrl.setURLFn = func(_ *application.WebviewWindow, u string) {
+		reloadedURLs = append(reloadedURLs, u)
+	}
+	visible := false
+	ctrl.isWinVisibleFn = func(_ *application.WebviewWindow) bool { return visible }
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.closingAfterRelease = win
+	ctrl.mu.Unlock()
+
+	// 1. 窗口已隐藏时，滞后的聚焦/显示事件必须被忽略
+	ctrl.handleMainWindowShown(win)
+	if len(reloadedURLs) != 0 {
+		t.Fatalf("隐藏态收到滞后显示事件不得重载页面，实际=%v", reloadedURLs)
+	}
+	ctrl.mu.RLock()
+	stillBlank := ctrl.mainWinBlank
+	stillClosing := ctrl.closingAfterRelease == win
+	ctrl.mu.RUnlock()
+	if !stillBlank || !stillClosing {
+		t.Fatalf("隐藏态滞后事件不得清除空白或关窗释放标记：blank=%v closing=%v", stillBlank, stillClosing)
+	}
+
+	// 2. 即使可见性回调尚未刷新，关窗释放进行中也不得被原生事件抢断重载
+	visible = true
+	ctrl.handleMainWindowShown(win)
+	if len(reloadedURLs) != 0 {
+		t.Fatalf("关窗释放期收到滞后原生事件不得重载页面，实际=%v", reloadedURLs)
+	}
+}
