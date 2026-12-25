@@ -119,16 +119,20 @@ static const void *kMailLiteTrafficLightAdjusterKey = &kMailLiteTrafficLightAdju
 		requiredHeight = 28.0;
 	}
 
+	BOOL changed = NO;
+
 	NSRect themeBounds = [themeFrame bounds];
 	CGFloat containerY = [themeFrame isFlipped] ? 0.0 : (themeBounds.size.height - requiredHeight);
 	NSRect desiredContainerFrame = NSMakeRect(0.0, containerY, themeBounds.size.width, requiredHeight);
 	if (!NSEqualRects([titlebarContainer frame], desiredContainerFrame)) {
 		[titlebarContainer setFrame:desiredContainerFrame];
+		changed = YES;
 	}
 
 	NSRect desiredTitlebarFrame = [titlebarContainer bounds];
 	if (!NSEqualRects([titlebarView frame], desiredTitlebarFrame)) {
 		[titlebarView setFrame:desiredTitlebarFrame];
+		changed = YES;
 	}
 
 	CGFloat btnY = [titlebarView isFlipped]
@@ -143,13 +147,16 @@ static const void *kMailLiteTrafficLightAdjusterKey = &kMailLiteTrafficLightAdju
 		NSPoint nextOrigin = NSMakePoint(self.leftInset + (buttonStep * (CGFloat)i), btnY);
 		if (!NSEqualPoints(cur.origin, nextOrigin)) {
 			[btn setFrameOrigin:nextOrigin];
+			changed = YES;
 		}
 	}
 
-	if ([titlebarView respondsToSelector:@selector(updateTrackingAreas)]) {
-		[titlebarView updateTrackingAreas];
+	if (changed) {
+		if ([titlebarView respondsToSelector:@selector(updateTrackingAreas)]) {
+			[titlebarView updateTrackingAreas];
+		}
+		[titlebarView setNeedsDisplay:YES];
 	}
-	[titlebarView setNeedsDisplay:YES];
 
 	self.adjusting = NO;
 }

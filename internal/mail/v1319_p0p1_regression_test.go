@@ -144,11 +144,11 @@ func TestGraphDeltaSyncPoisonSubjectDoesNotLoopOrFail(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := wk.syncGraphFolder(ctx, acc, graphSyncFolderSpecs[0]); err != nil {
+	if _, err := wk.syncGraphFolder(ctx, acc, graphSyncFolderSpecs[0]); err != nil {
 		t.Fatalf("含毒丸文本的正常邮件不应导致同步失败: %v", err)
 	}
 	// 第二次同步应直接使用 tok1 游标，而不是重新全量拉取
-	if err := wk.syncGraphFolder(ctx, acc, graphSyncFolderSpecs[0]); err != nil {
+	if _, err := wk.syncGraphFolder(ctx, acc, graphSyncFolderSpecs[0]); err != nil {
 		t.Fatalf("二次同步失败: %v", err)
 	}
 	mu.Lock()

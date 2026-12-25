@@ -1198,10 +1198,6 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
     color 0.2s ease;
 }
 
-.tg-optical-trigger {
-  will-change: width;
-}
-
 .tg-optical-pill[data-motion-ready="1"] .tg-optical-trigger {
   transition:
     width 0.32s cubic-bezier(0.32, 0.72, 0, 1),
@@ -1403,7 +1399,7 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
   border-radius: 11px;
   background-color: rgba(0, 0, 0, 0.048);
   pointer-events: none;
-  will-change: transform, height, opacity;
+  will-change: transform, opacity;
   z-index: 0;
 }
 
@@ -1422,7 +1418,7 @@ html:not([data-mh-pane-animating="1"]) .tg-genie-stage[data-genie-ready="1"] .tg
   background-color: rgba(18, 115, 222, 0.11);
   border: 1px solid rgba(18, 115, 222, 0.2);
   pointer-events: none;
-  will-change: transform, height, opacity;
+  will-change: transform, opacity;
   transition:
     transform 0.24s cubic-bezier(0.32, 0.72, 0, 1),
     height 0.24s cubic-bezier(0.32, 0.72, 0, 1),
@@ -1878,7 +1874,6 @@ html[data-mh-pane-resizing="1"] .tg-left-pane-shell,
 html[data-mh-pane-resizing="1"] .classic-sidebar-shell,
 html[data-mh-pane-snapping] .tg-left-pane-shell,
 html[data-mh-pane-snapping] .classic-sidebar-shell {
-  will-change: width;
   contain: layout paint;
 }
 
@@ -6398,7 +6393,6 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
   transition:
     grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
     opacity 0.26s ease;
-  will-change: grid-template-rows, opacity;
 }
 .classic-batch-bar[data-open='true'] {
   grid-template-rows: 1fr;
@@ -6444,7 +6438,6 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
     width 0.44s cubic-bezier(0.32, 0.72, 0, 1),
     background-color 0.3s ease,
     border-color 0.3s ease;
-  will-change: width;
 }
 .dark .classic-search-capsule {
   background-color: rgba(255, 255, 255, 0.08);
@@ -6505,7 +6498,6 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-se
   transition:
     grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
     opacity 0.26s ease;
-  will-change: grid-template-rows, opacity;
 }
 .classic-fold-grid[data-open='true'] {
   grid-template-rows: 1fr;
@@ -6539,7 +6531,6 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-se
   transition:
     flex-grow 0.44s cubic-bezier(0.32, 0.72, 0, 1),
     opacity 0.22s ease;
-  will-change: flex-grow;
 }
 .classic-accounts-list-fold[data-open='true'] {
   flex-grow: 1;
@@ -6609,7 +6600,7 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-se
   z-index: 0;
   pointer-events: none;
   opacity: 0;
-  will-change: transform, width, height;
+  will-change: transform;
   transition: opacity 0.16s ease, background-color 0.2s ease, box-shadow 0.2s ease;
 }
 .anime-sliding-pill-fullwidth {
@@ -6767,4 +6758,12 @@ html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-classic']::view-tran
   html[data-mh-workbench-vt]::view-transition-new(root) {
     animation: none !important;
   }
+}
+
+/* 后台隐藏态（document 隐藏或桌面宿主不可见）：暂停所有动画并归零过渡时长，避免后台空转占用 CPU/GPU */
+html[data-mh-hidden="1"] *,
+html[data-mh-hidden="1"] *::before,
+html[data-mh-hidden="1"] *::after {
+  animation-play-state: paused !important;
+  transition-duration: 0s !important;
 }

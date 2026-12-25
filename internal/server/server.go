@@ -73,6 +73,14 @@ type Server struct {
 	shareLimitMu  sync.Mutex
 	shareLimiters map[string]*shareIPBucket
 	sharePollSem  *semaphore.Weighted
+
+	sseWatchMu       sync.Mutex
+	sseClientCount   int
+	sseWatchActive   bool
+	sseWatchWake     chan struct{}
+	sseWatchStop     chan struct{}
+	sseWatchDone     chan struct{}
+	sseWatchTickHook func()
 }
 
 // New 创建并注册全部 HTTP 路由
@@ -171,7 +179,11 @@ func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
 				if info, statErr := fs.Stat(distFS, targetPath); statErr == nil && !info.IsDir() && !strings.HasPrefix(targetPath, ".") {
 					if strings.HasPrefix(targetPath, "assets/") {
 						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-					} else if targetPath == "index.html" || strings.HasSuffix(targetPath, ".webmanifest") || isPublicPWAAsset("/"+cleanPath) {
+					} else if targetPath == "index.html" {
+						// 入口 HTML 用 no-store：no-cache 仍允许 WebKit 把整页放进后退/前进页面缓存，
+						// 关闭前换空白页时旧 DOM 会被它钉在 WebContent 里不放。
+						w.Header().Set("Cache-Control", "no-store")
+					} else if strings.HasSuffix(targetPath, ".webmanifest") || isPublicPWAAsset("/"+cleanPath) {
 						w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 					}
 					if targetPath != cleanPath {
@@ -202,8 +214,8 @@ func newStaticFrontendHandler(distFS fs.FS, hasIndex bool) http.Handler {
 			_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><title>MailLite</title></head><body><p>Frontend bundle not built yet. Run <code>make build</code> first.</p></body></html>"))
 			return
 		}
-		// SPA 前端路由（如 / 与 /tg）回退至 index.html，禁止 WebKit/浏览器启发式强缓存旧入口 HTML
-		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		// SPA 前端路由（如 / 与 /tg）回退至 index.html：no-store 同时禁止强缓存与页面缓存（bfcache）保留旧 DOM
+		w.Header().Set("Cache-Control", "no-store")
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/"
 		r2.URL.RawPath = ""
@@ -1072,6 +1084,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
 	s.mux.HandleFunc("GET /api/system/version", s.handleSystemVersion)
+	s.mux.HandleFunc("POST /api/system/power-mode", s.handleSetPowerMode)
 	s.mux.HandleFunc("GET /api/system/update/config", s.handleGetUpdateConfig)
 	s.mux.HandleFunc("PUT /api/system/update/config", s.handleSaveUpdateConfig)
 
@@ -1159,5 +1172,137 @@ func (s *Server) registerRoutes() {
 		s.mux.Handle("/", embeddedUI)
 	} else if distFS, err := distSubFS(); err == nil {
 		s.mux.Handle("/", newStaticFrontendHandler(distFS, false))
+	}
+}
+
+// sseWatermarkInterval 返回 SSE 全局水位巡检的当前轮询间隔：后台模式降频至 6 秒，前台保持 1.5 秒
+func (s *Server) sseWatermarkInterval() time.Duration {
+	if s.manager != nil && s.manager.PowerMode() == mail.PowerModeBackground {
+		return 6 * time.Second
+	}
+	return 1500 * time.Millisecond
+}
+
+// acquireSSEWatermarkWatcher 登记一个 SSE 客户端；首个客户端连接时启动全局唯一的巡检协程，
+// 返回幂等的释放函数，最后一个客户端断开后立即停止巡检协程，无客户端时零协程休眠。
+func (s *Server) acquireSSEWatermarkWatcher() func() {
+	s.sseWatchMu.Lock()
+	s.sseClientCount++
+	if !s.sseWatchActive {
+		wake := make(chan struct{}, 1)
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		s.sseWatchWake = wake
+		s.sseWatchStop = stop
+		s.sseWatchDone = done
+		s.sseWatchActive = true
+		go s.runSSEWatermarkWatcher(wake, stop, done)
+	}
+	s.sseWatchMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.sseWatchMu.Lock()
+			if s.sseClientCount > 0 {
+				s.sseClientCount--
+			}
+			if s.sseClientCount > 0 {
+				s.sseWatchMu.Unlock()
+				return
+			}
+			s.sseClientCount = 0
+			var stop chan struct{}
+			if s.sseWatchActive {
+				s.sseWatchActive = false
+				stop = s.sseWatchStop
+				s.sseWatchStop = nil
+				s.sseWatchWake = nil
+			}
+			s.sseWatchMu.Unlock()
+			if stop != nil {
+				close(stop)
+			}
+		})
+	}
+}
+
+// NotifyPowerModeChanged 通知正在运行的 SSE 水位巡检协程按最新运行模式重置定时器
+func (s *Server) NotifyPowerModeChanged() {
+	if s == nil {
+		return
+	}
+	s.sseWatchMu.Lock()
+	active := s.sseWatchActive
+	wake := s.sseWatchWake
+	s.sseWatchMu.Unlock()
+	if active && wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// StopSSEWatermarkWatcher 停止并等待 SSE 全局水位巡检协程退出（用于服务关闭与测试清理）
+func (s *Server) StopSSEWatermarkWatcher() {
+	if s == nil {
+		return
+	}
+	s.sseWatchMu.Lock()
+	s.sseClientCount = 0
+	active := s.sseWatchActive
+	var stop chan struct{}
+	var done chan struct{}
+	if active {
+		s.sseWatchActive = false
+		stop = s.sseWatchStop
+		s.sseWatchStop = nil
+		s.sseWatchWake = nil
+	}
+	done = s.sseWatchDone
+	s.sseWatchMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// runSSEWatermarkWatcher 为全部 SSE 客户端共享的唯一数据库水位巡检循环
+func (s *Server) runSSEWatermarkWatcher(wake <-chan struct{}, stop <-chan struct{}, done chan struct{}) {
+	defer close(done)
+	timer := time.NewTimer(s.sseWatermarkInterval())
+	stopAndDrain := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}
+	for {
+		select {
+		case <-stop:
+			stopAndDrain()
+			return
+		case <-wake:
+			stopAndDrain()
+			timer.Reset(s.sseWatermarkInterval())
+		case <-timer.C:
+			s.invokeSSEWatchTickHook()
+			s.reconcileExternalNewMessages()
+			timer.Reset(s.sseWatermarkInterval())
+		}
+	}
+}
+
+func (s *Server) invokeSSEWatchTickHook() {
+	s.sseWatchMu.Lock()
+	hook := s.sseWatchTickHook
+	s.sseWatchMu.Unlock()
+	if hook != nil {
+		hook()
 	}
 }

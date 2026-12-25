@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,11 @@ const (
 	maxOnDemandRFC822Bytes int64 = maxOnDemandAttachmentBytes*4/3 + 4*1024*1024
 	// 全局并发 IMAP 附件按需拉取槽位上限，防止并发 Range/视频请求挤占内存与连接池
 	maxConcurrentAttachmentFetch = 3
+)
+
+const (
+	PowerModeForeground = "foreground"
+	PowerModeBackground = "background"
 )
 
 var (
@@ -55,6 +61,10 @@ type Manager struct {
 	workers        map[int64]*AccountWorker
 	fullGate       *fullSyncGate
 	paused         bool
+	powerMode      string
+	freeMemTimer   *time.Timer
+	freeMemDelay   time.Duration
+	freeMemFn      func()
 	desktopManaged bool
 	notifyFn       func(notify.DesktopNotifyPayload)
 	graphFlagQueue GraphFlagQueue
@@ -135,6 +145,98 @@ func (m *Manager) IsPaused() bool {
 	return m.paused
 }
 
+// NormalizePowerMode 规范化运行模式字符串，仅接受 foreground 与 background
+func NormalizePowerMode(mode string) (string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(mode))
+	switch normalized {
+	case PowerModeForeground, PowerModeBackground:
+		return normalized, nil
+	default:
+		return "", fmt.Errorf("无效的运行模式 %q：仅支持 %s（前台）或 %s（后台）", mode, PowerModeForeground, PowerModeBackground)
+	}
+}
+
+// PowerMode 返回当前系统运行模式（未初始化时默认前台）
+func (m *Manager) PowerMode() string {
+	if m == nil {
+		return PowerModeForeground
+	}
+	m.mu.RLock()
+	mode := m.powerMode
+	m.mu.RUnlock()
+	if mode == "" {
+		return PowerModeForeground
+	}
+	return mode
+}
+
+// SetPowerMode 切换前台/后台运行模式：
+// 切入后台时延迟释放一次 OS 内存并降频后台巡检；切回前台时取消待释放定时器并唤醒全部活跃协程补拉。
+func (m *Manager) SetPowerMode(mode string) error {
+	normalized, err := NormalizePowerMode(mode)
+	if err != nil {
+		return err
+	}
+	if normalized == PowerModeBackground {
+		m.mu.Lock()
+		if m.powerMode == PowerModeBackground {
+			m.mu.Unlock()
+			return nil
+		}
+		m.powerMode = PowerModeBackground
+		if m.freeMemTimer != nil {
+			m.freeMemTimer.Stop()
+			m.freeMemTimer = nil
+		}
+		delay := m.freeMemDelay
+		if delay <= 0 {
+			delay = 15 * time.Second
+		}
+		freeFn := m.freeMemFn
+		if freeFn == nil {
+			freeFn = debug.FreeOSMemory
+		}
+		var timer *time.Timer
+		timer = time.AfterFunc(delay, func() {
+			m.mu.Lock()
+			shouldFree := !m.stopped && m.powerMode == PowerModeBackground && m.freeMemTimer == timer
+			if shouldFree {
+				m.freeMemTimer = nil
+			}
+			m.mu.Unlock()
+			if shouldFree {
+				freeFn()
+			}
+		})
+		m.freeMemTimer = timer
+		m.mu.Unlock()
+		return nil
+	}
+
+	m.mu.Lock()
+	wasBackground := m.powerMode == PowerModeBackground
+	if m.freeMemTimer != nil {
+		m.freeMemTimer.Stop()
+		m.freeMemTimer = nil
+	}
+	m.powerMode = PowerModeForeground
+	var workers []*AccountWorker
+	if wasBackground {
+		workers = make([]*AccountWorker, 0, len(m.workers))
+		for _, wk := range m.workers {
+			workers = append(workers, wk)
+		}
+	}
+	m.mu.Unlock()
+
+	if wasBackground {
+		for _, wk := range workers {
+			wk.WakeForForegroundRefresh()
+		}
+	}
+	return nil
+}
+
 // NewManager 创建多邮箱协程池管理器
 func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -145,6 +247,9 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 		ctx:            ctx,
 		cancel:         cancel,
 		workers:        make(map[int64]*AccountWorker),
+		powerMode:      PowerModeForeground,
+		freeMemDelay:   15 * time.Second,
+		freeMemFn:      debug.FreeOSMemory,
 		attFetchSem:    make(chan struct{}, maxConcurrentAttachmentFetch),
 	}
 	m.fullGate = newFullSyncGate(maxConcurrentFullSync, func(nextAccountID int64) {
@@ -190,6 +295,10 @@ func (m *Manager) Stop() {
 	m.mu.Lock()
 	m.stopped = true
 	m.cancel()
+	if m.freeMemTimer != nil {
+		m.freeMemTimer.Stop()
+		m.freeMemTimer = nil
+	}
 	list := make([]*AccountWorker, 0, len(m.workers))
 	for _, w := range m.workers {
 		list = append(list, w)

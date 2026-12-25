@@ -21,6 +21,7 @@ import {
   Sunrise,
   Sunset,
 } from 'lucide-react';
+import { useAppVisibility } from '../hooks/useAppVisibility';
 import { useEmptyMoodPrefs } from '../hooks/useEmptyMoodPrefs';
 import { usePrivacyMask } from '../hooks/usePrivacyMask';
 import { useI18n } from '../i18n';
@@ -105,6 +106,7 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
   const { isEn, tr } = useI18n();
   const { enabled: moodEnabled } = useEmptyMoodPrefs();
   const { enabled: privacyMasked } = usePrivacyMask();
+  const appVisible = useAppVisibility();
 
   const [scene] = useState<EmptyMoodScene>(() => pickNextSceneForMount());
   const [now, setNow] = useState<Date>(() => new Date());
@@ -230,7 +232,7 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
 
   // 分钟级精准对齐刷新时钟
   useEffect(() => {
-    if (!moodEnabled) return;
+    if (!moodEnabled || !appVisible) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const scheduleNextMinute = () => {
       const msUntilNextMinute = Math.max(500, 60_000 - (Date.now() % 60_000) + 50);
@@ -239,11 +241,12 @@ export const EmptyStageMood: React.FC<EmptyStageMoodProps> = ({
         scheduleNextMinute();
       }, msUntilNextMinute);
     };
+    setNow(new Date());
     scheduleNextMinute();
     return () => {
       if (timer) clearTimeout(timer);
     };
-  }, [moodEnabled]);
+  }, [moodEnabled, appVisible]);
 
   // 15 秒呼吸引导（仅轻点表盘时启动，驱动 SVG 进度圆环连续描绘，随时可再次点击中止）
   const breatheWasActiveRef = useRef(false);

@@ -31,6 +31,7 @@ import {
   usePopoverPresence,
   useRetainedValue,
 } from '../hooks/useAnimeMotion';
+import { useAppVisibility } from '../hooks/useAppVisibility';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
@@ -1826,6 +1827,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const [pinCycleIdx, setPinCycleIdx] = useState(0);
   const [unreadKeyCursor, setUnreadKeyCursor] = useState(0);
   const [nowUnixMs, setNowUnixMs] = useState(() => Date.now());
+  const appVisible = useAppVisibility();
 
   useEffect(() => {
     setBotWizardStep('');
@@ -1863,11 +1865,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   }, []);
 
   useEffect(() => {
-    if (activeChat?.kind !== 'otp_bot') return;
+    if (activeChat?.kind !== 'otp_bot' || !appVisible) return;
     setNowUnixMs(Date.now());
     const timer = window.setInterval(() => setNowUnixMs(Date.now()), 15000);
     return () => window.clearInterval(timer);
-  }, [activeChat?.kind]);
+  }, [activeChat?.kind, appVisible]);
 
   const freshPinnedCandidates = useMemo<FreshPinnedCandidate[]>(() => {
     if (activeChat?.kind !== 'otp_bot') return [];

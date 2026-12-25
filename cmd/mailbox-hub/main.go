@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -24,11 +25,27 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.19"
+var version = "v1.3.20"
 
 var startupExePath string
 
+const (
+	defaultGoMemLimitBytes int64 = 192 << 20 // 192 MiB
+	defaultGoGCPercent           = 75
+)
+
+// applyDefaultRuntimeMemoryLimits 在未显式配置环境变量时施加保守的 Go 运行时内存软上限与 GC 目标
+func applyDefaultRuntimeMemoryLimits(getenv func(string) string, setMemLimit func(int64) int64, setGCPercent func(int) int) {
+	if strings.TrimSpace(getenv("GOMEMLIMIT")) == "" {
+		setMemLimit(defaultGoMemLimitBytes)
+	}
+	if strings.TrimSpace(getenv("GOGC")) == "" {
+		setGCPercent(defaultGoGCPercent)
+	}
+}
+
 func main() {
+	applyDefaultRuntimeMemoryLimits(os.Getenv, debug.SetMemoryLimit, debug.SetGCPercent)
 	config.Version = version
 	if rawExe, err := os.Executable(); err == nil {
 		if resolved, rErr := filepath.EvalSymlinks(rawExe); rErr == nil && resolved != "" {

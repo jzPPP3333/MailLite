@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +19,19 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.19"
+var version = "v1.3.20"
+
+func configureDesktopRuntimeMemory() {
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) == "" {
+		debug.SetMemoryLimit(192 << 20)
+	}
+	if strings.TrimSpace(os.Getenv("GOGC")) == "" {
+		debug.SetGCPercent(75)
+	}
+}
 
 func main() {
+	configureDesktopRuntimeMemory()
 	config.Version = version
 	_ = os.Setenv("MAILLITE_DESKTOP_MANAGED", "1")
 

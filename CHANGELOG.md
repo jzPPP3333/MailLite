@@ -8,6 +8,34 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.20] - 2026-12-25
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **桌面端「释放内存」菜单与正文渲染上限**：视图菜单新增「释放内存」（`Cmd/Ctrl+Shift+M`），可按需回收非可见邮件正文、裁剪缓存并释放 Go 堆内存，不刷新页面也不丢失当前会话与草稿；默认最多保留 12 份已渲染正文，切会话或超限时自动回收视口外正文。
+- **窗口离屏两级休眠与后台内存控制**：窗口隐藏或最小化后自动转入后台模式，无未保存草稿且长时间离屏时自动卸载界面 WebView（重开后自动恢复原会话或选中邮件）；后端跳过无实际变化的同步写库，并为服务端与桌面进程配置默认 Go 内存软上限。
+- **后台实时收信与垃圾箱轻量探测**：后台挂机保持收件箱实时到达（无 IDLE 邮局 5 秒、Microsoft Graph 10 秒/热窗口 5 秒），垃圾箱每 15～20 秒用 IMAP `STATUS` 零切箱探测并有新邮件才拉取，仅将「已发送」后台降频至 120 秒。
+- **前端缓存字节预算与离屏事件合并**：为邮件详情与会话快照缓存增加字节上限并在隐藏 60 秒后裁剪非当前缓存；窗口不可见时暂停后台定时器与动画，合并离屏期间的实时推送事件，回到前台后统一刷新。
+- **托盘刷新防抖、流式代理与数据库索引优化**：桌面托盘菜单与角标更新改为防抖合并，本地代理附件下载改为流式转发减少内存峰值，并补充 SQLite 复合索引与连接池调优以加快大邮箱检索。
+
+#### 问题修复
+- **修复关闭窗口未释放 WebView 内存的问题**：「关闭时释放 WebView」模式改为先卸载正文与页面节点并切换至空白页后再隐藏复用窗口，同时为入口页面返回 `Cache-Control: no-store`，避免旧 DOM 滞留在常驻 WebContent 进程中。
+
+### What's New (English)
+
+#### Added & Changed
+- **Release Memory Menu Action & Rendered Body Cap**: Added a View menu "Release Memory" action (`Cmd/Ctrl+Shift+M`) to reclaim offscreen mail bodies, caches, and Go heap without reloading or losing drafts; capped rendered bodies at 12 with LRU eviction on chat switch.
+- **Two-Stage Idle Hibernation & Runtime Memory Limits**: Unloaded the WebView after extended idle when no draft is open (restoring the previous chat or mail on reopen), skipped no-op sync writes, and set default Go memory limits.
+- **Realtime Background Mail & Lightweight Spam Probing**: Kept inbox polling fast in background mode (5s non-IDLE IMAP, 10s Microsoft Graph / 5s hot window), checked spam every 15-20s via IMAP `STATUS` without switching folders, and slowed only Sent to 120s.
+- **Byte-Budgeted Caches & Hidden-Window Coalescing**: Bounded mail detail and chat stream caches by byte budget and pruned non-active caches after 60s hidden; paused background timers and animations while coalescing hidden SSE events until foreground resume.
+- **Tray Debouncing, Streaming Proxy & SQLite Tuning**: Debounced desktop tray refreshes, streamed proxied downloads to avoid buffering whole files in memory, and added SQLite covering indexes and pool tuning for faster large-mailbox queries.
+
+#### Fixed
+- **WebView Memory Retention on Window Close**: Unloaded rendered bodies and DOM to `about:blank` before hiding the reusable window under "destroy WebView on close", and served entry HTML with `Cache-Control: no-store` to prevent bfcache retention.
+
+---
+
 ## [v1.3.19] - 2026-12-24
 
 ### 更新说明（简体中文）

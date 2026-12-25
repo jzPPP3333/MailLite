@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	"mailbox-hub/internal/app"
@@ -1777,5 +1779,956 @@ func TestWindowsNSISScriptAvoidsProcessTreeSelfKill(t *testing.T) {
 	}
 	if !strings.Contains(script, `Rename "$INSTDIR\${EXEC_NAME}" "$INSTDIR\${EXEC_NAME}.old"`) {
 		t.Fatal("NSIS 脚本覆盖前应先 Rename 旧二进制腾位防止 Windows 映像锁写失败")
+	}
+}
+
+func TestWindowVisibilityDedupAndBroadcast(t *testing.T) {
+	// 1. 验证生产路径对后端 404 的静默兼容（不 panic、不阻塞，正常发出 POST 请求）
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/system/power-mode" {
+			hits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	prodCtrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "prod.json")}, tmp)
+	prodCtrl.backendBaseURL = srv.URL
+	t.Cleanup(prodCtrl.markQuitting)
+
+	prodCtrl.onWindowVisibilityChanged(false)
+	prodCtrl.onWindowVisibilityChanged(true)
+	deadline := time.Now().Add(2 * time.Second)
+	for hits.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("生产电源模式通知应向后端发送 background/foreground 请求，实际命中次数=%d", got)
+	}
+	prodCtrl.markQuitting()
+
+	// 2. 验证注入钩子下的去重与 foreground/background 事件广播
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "hook.json")}, tmp)
+	ctrl.cfg.CloseAction = closeActionHide
+	t.Cleanup(ctrl.markQuitting)
+
+	var mu sync.Mutex
+	var visEvents []bool
+	var modes []string
+	ctrl.emitVisibilityFn = func(visible bool) {
+		mu.Lock()
+		visEvents = append(visEvents, visible)
+		mu.Unlock()
+	}
+	ctrl.powerModeNotifyFn = func(mode string) {
+		mu.Lock()
+		modes = append(modes, mode)
+		mu.Unlock()
+	}
+
+	// 并发读写下草稿标记，检验 c.mu 保护无竞态
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				ctrl.SetHasUnsavedDraft((i+j)%2 == 0)
+				_ = ctrl.HasUnsavedDraft()
+			}
+		}(i)
+	}
+	wg.Wait()
+	ctrl.SetHasUnsavedDraft(false)
+
+	// 初始状态 windowVisible=false 但 windowVisibilityKnown=false，首次 false 仍需广播一次
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.onWindowVisibilityChanged(true)
+	ctrl.onWindowVisibilityChanged(true)
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.onWindowVisibilityChanged(false)
+
+	mu.Lock()
+	gotVis := append([]bool(nil), visEvents...)
+	gotModes := append([]string(nil), modes...)
+	mu.Unlock()
+
+	wantVis := []bool{false, true, false}
+	if len(gotVis) != len(wantVis) {
+		t.Fatalf("可见性事件去重失败: got=%v want=%v", gotVis, wantVis)
+	}
+	for i := range wantVis {
+		if gotVis[i] != wantVis[i] {
+			t.Fatalf("可见性事件序列不匹配: got=%v want=%v", gotVis, wantVis)
+		}
+	}
+	wantModes := []string{"background", "foreground", "background"}
+	if len(gotModes) != len(wantModes) {
+		t.Fatalf("电源模式通知去重失败: got=%v want=%v", gotModes, wantModes)
+	}
+	for i := range wantModes {
+		if gotModes[i] != wantModes[i] {
+			t.Fatalf("电源模式通知序列不匹配: got=%v want=%v", gotModes, wantModes)
+		}
+	}
+}
+
+func TestIdleReleaseTimerDestroysWebviewWhenHiddenWithoutDraft(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.cfg.CloseAction = closeActionHide
+	ctrl.cfg.IdleReleaseMinutes = 5
+	ctrl.idleReleaseDurationOverride = 60 * time.Millisecond
+	ctrl.freeOSMemoryDelayOverride = 5 * time.Second // 隔离后台 2s FreeOSMemory 定时器干扰
+	t.Cleanup(ctrl.markQuitting)
+
+	var releases atomic.Int32
+	var frees atomic.Int32
+	ctrl.releaseMainWindowFn = func() bool {
+		releases.Add(1)
+		return true
+	}
+	ctrl.freeOSMemoryFn = func() {
+		frees.Add(1)
+	}
+
+	ctrl.onWindowVisibilityChanged(false)
+	deadline := time.Now().Add(2 * time.Second)
+	for (releases.Load() < 1 || frees.Load() < 1) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if releases.Load() != 1 {
+		t.Fatalf("hide 模式隐藏到期应触发一次 WebView 释放，实际 releases=%d", releases.Load())
+	}
+	if frees.Load() < 1 {
+		t.Fatalf("WebView 释放成功后应触发 FreeOSMemory，实际 frees=%d", frees.Load())
+	}
+
+	// 验证 IdleReleaseMinutes <= 0 时禁用自动释放定时器
+	for _, disabledVal := range []int{0, -3} {
+		ctrlDisabled := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "disabled.json")}, tmp)
+		ctrlDisabled.cfg.CloseAction = closeActionHide
+		ctrlDisabled.cfg.IdleReleaseMinutes = disabledVal
+		ctrlDisabled.freeOSMemoryDelayOverride = 5 * time.Second
+		var disabledReleases atomic.Int32
+		ctrlDisabled.releaseMainWindowFn = func() bool {
+			disabledReleases.Add(1)
+			return true
+		}
+		ctrlDisabled.onWindowVisibilityChanged(false)
+		ctrlDisabled.mu.RLock()
+		timer := ctrlDisabled.idleReleaseTimer
+		ctrlDisabled.mu.RUnlock()
+		if timer != nil {
+			t.Fatalf("IdleReleaseMinutes=%d 时不应启动 idleReleaseTimer", disabledVal)
+		}
+		time.Sleep(100 * time.Millisecond)
+		ctrlDisabled.markQuitting()
+		if disabledReleases.Load() != 0 {
+			t.Fatalf("IdleReleaseMinutes=%d 禁用时不应触发释放，实际=%d", disabledVal, disabledReleases.Load())
+		}
+	}
+}
+
+func TestIdleReleaseTimerSkipsWhenUnsavedDraftPresent(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.cfg.CloseAction = closeActionHide
+	ctrl.idleReleaseDurationOverride = 50 * time.Millisecond
+	ctrl.freeOSMemoryDelayOverride = 5 * time.Second
+	t.Cleanup(ctrl.markQuitting)
+
+	var releases atomic.Int32
+	ctrl.releaseMainWindowFn = func() bool {
+		releases.Add(1)
+		return true
+	}
+
+	ctrl.SetHasUnsavedDraft(true)
+	if !ctrl.HasUnsavedDraft() {
+		t.Fatal("SetHasUnsavedDraft(true) 后 HasUnsavedDraft() 应返回 true")
+	}
+
+	ctrl.onWindowVisibilityChanged(false)
+	time.Sleep(200 * time.Millisecond)
+
+	if got := releases.Load(); got != 0 {
+		t.Fatalf("存在未保存草稿时必须跳过 WebView 释放，实际触发 %d 次", got)
+	}
+	ctrl.mu.RLock()
+	timer := ctrl.idleReleaseTimer
+	ctrl.mu.RUnlock()
+	if timer != nil {
+		t.Fatal("跳过本次空闲释放后应清空 idleReleaseTimer 引用")
+	}
+}
+
+func TestIdleReleaseTimerCancelledWhenWindowShownAgain(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.cfg.CloseAction = closeActionHide
+	ctrl.idleReleaseDurationOverride = 200 * time.Millisecond
+	ctrl.freeOSMemoryDelayOverride = 5 * time.Second
+
+	var releases atomic.Int32
+	ctrl.releaseMainWindowFn = func() bool {
+		releases.Add(1)
+		return true
+	}
+
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.mu.RLock()
+	scheduled := ctrl.idleReleaseTimer != nil
+	ctrl.mu.RUnlock()
+	if !scheduled {
+		t.Fatal("窗口隐藏后应成功调度空闲释放定时器")
+	}
+
+	time.Sleep(40 * time.Millisecond)
+	ctrl.onWindowVisibilityChanged(true)
+	ctrl.mu.RLock()
+	cancelled := ctrl.idleReleaseTimer == nil
+	ctrl.mu.RUnlock()
+	if !cancelled {
+		t.Fatal("窗口恢复可见后应立即取消空闲释放定时器")
+	}
+
+	time.Sleep(260 * time.Millisecond)
+	if got := releases.Load(); got != 0 {
+		t.Fatalf("恢复可见后原定时器不应再触发释放，实际触发 %d 次", got)
+	}
+
+	// 再次隐藏后退出应用：markQuitting 必须取消所有挂起定时器
+	ctrl.onWindowVisibilityChanged(false)
+	ctrl.markQuitting()
+	ctrl.mu.RLock()
+	idleNil := ctrl.idleReleaseTimer == nil
+	freeNil := ctrl.freeOSMemTimer == nil
+	ctrl.mu.RUnlock()
+	if !idleNil || !freeNil {
+		t.Fatalf("markQuitting 后所有定时器均应停止并置 nil: idleNil=%v freeNil=%v", idleNil, freeNil)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if got := releases.Load(); got != 0 {
+		t.Fatalf("markQuitting 后不应触发释放，实际触发 %d 次", got)
+	}
+}
+
+func TestLastRoutePersistenceAndRuntimeMemoryDefaults(t *testing.T) {
+	tmp := t.TempDir()
+	paths := DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json"), DefaultDataDir: tmp}
+	ctrl := newDesktopController(paths, tmp)
+
+	if def := defaultDesktopConfig(); def.IdleReleaseMinutes != 5 {
+		t.Fatalf("默认 IdleReleaseMinutes 应为 5，实际=%d", def.IdleReleaseMinutes)
+	}
+	if ctrl.cfg.IdleReleaseMinutes != 5 {
+		t.Fatalf("新控制器默认 IdleReleaseMinutes 应为 5，实际=%d", ctrl.cfg.IdleReleaseMinutes)
+	}
+
+	ctrl.SetLastRoute("  /tg?thread=123  ")
+	if got := ctrl.LastRoute(); got != "/tg?thread=123" {
+		t.Fatalf("LastRoute() 规范化不符: got=%q want=%q", got, "/tg?thread=123")
+	}
+	if disk := loadDesktopConfig(paths); disk.LastRoute != "/tg?thread=123" {
+		t.Fatalf("LastRoute 未持久化到磁盘: got=%q", disk.LastRoute)
+	}
+
+	// 非法路由（非 / 开头或 // 协议相对地址）应被拒绝且不影响原内存值
+	for _, bad := range []string{"", "   ", "//evil.example", "https://evil.example", "tg"} {
+		ctrl.SetLastRoute(bad)
+		if got := ctrl.LastRoute(); got != "/tg?thread=123" {
+			t.Fatalf("非法路由 %q 不应覆盖 LastRoute，当前=%q", bad, got)
+		}
+	}
+
+	// IdleReleaseMinutes <= 0 必须原样持久化（不加 omitempty，不被 normalize 改回 5）
+	for _, val := range []int{0, -5} {
+		cfg := defaultDesktopConfig()
+		cfg.IdleReleaseMinutes = val
+		if err := saveDesktopConfig(paths, cfg); err != nil {
+			t.Fatalf("保存 IdleReleaseMinutes=%d 失败: %v", val, err)
+		}
+		raw, err := os.ReadFile(paths.ConfigFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["idle_release_minutes"]; !ok {
+			t.Fatalf("持久化 JSON 必须显式包含 idle_release_minutes 字段（含 0）: %s", string(raw))
+		}
+		if loaded := loadDesktopConfig(paths); loaded.IdleReleaseMinutes != val {
+			t.Fatalf("IdleReleaseMinutes=%d 持久化回读错误: got=%d", val, loaded.IdleReleaseMinutes)
+		}
+	}
+
+	// 旧配置文件缺少该字段时保留默认值 5
+	legacyJSON := `{"mode":"local","local_port":18888,"close_action":"hide","theme":"system","language":"zh"}`
+	if err := os.WriteFile(paths.ConfigFile, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if loaded := loadDesktopConfig(paths); loaded.IdleReleaseMinutes != 5 {
+		t.Fatalf("旧配置缺少 idle_release_minutes 字段时应回退默认 5，实际=%d", loaded.IdleReleaseMinutes)
+	}
+
+	// configureDesktopRuntimeMemory：环境变量未设置时应用默认上限与 GOGC
+	prevMem := debug.SetMemoryLimit(300 << 20)
+	defer debug.SetMemoryLimit(prevMem)
+	prevGC := debug.SetGCPercent(100)
+	defer debug.SetGCPercent(prevGC)
+
+	t.Setenv("GOMEMLIMIT", "")
+	t.Setenv("GOGC", "")
+	debug.SetMemoryLimit(300 << 20)
+	debug.SetGCPercent(100)
+	configureDesktopRuntimeMemory()
+	if got := debug.SetMemoryLimit(-1); got != 192<<20 {
+		t.Fatalf("未设置 GOMEMLIMIT 时应将内存上限设为 192MiB，实际=%d", got)
+	}
+	if got := debug.SetGCPercent(75); got != 75 {
+		t.Fatalf("未设置 GOGC 时应将 GC 百分比设为 75，实际=%d", got)
+	}
+
+	// 用户显式设置环境变量时不得覆盖
+	t.Setenv("GOMEMLIMIT", "256MiB")
+	t.Setenv("GOGC", "120")
+	debug.SetMemoryLimit(150 << 20)
+	debug.SetGCPercent(90)
+	configureDesktopRuntimeMemory()
+	if got := debug.SetMemoryLimit(-1); got != 150<<20 {
+		t.Fatalf("显式设置 GOMEMLIMIT 时不应覆盖运行时内存上限，实际=%d", got)
+	}
+	if got := debug.SetGCPercent(90); got != 90 {
+		t.Fatalf("显式设置 GOGC 时不应覆盖 GC 百分比，实际=%d", got)
+	}
+}
+
+// 「关闭即销毁 WebView」与「释放内存」共用的两阶段释放：先让页面卸载正文，再换成空白页，最后关闭窗口。
+func TestBeginWebviewReleaseUnloadsFrontendThenBlanksPage(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseStageDelayOverride = 10 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 10 * time.Millisecond
+
+	var mu sync.Mutex
+	var steps []string
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.Contains(js, "release_memory"):
+			steps = append(steps, "unload")
+		case strings.Contains(js, "replaceChildren"):
+			steps = append(steps, "strip")
+		default:
+			t.Errorf("释放流程注入了未预期的脚本，实际=%s", js)
+		}
+	}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, content string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if content != blankWindowURL {
+			t.Errorf("释放流程应把页面换成空白页，实际=%s", content)
+		}
+		steps = append(steps, "blank")
+	}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mu.Unlock()
+	done := make(chan struct{})
+	ctrl.beginWebviewRelease(win, "close", func() {
+		mu.Lock()
+		steps = append(steps, "close")
+		mu.Unlock()
+		close(done)
+	})
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("两阶段释放未在预期时间内完成")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := strings.Join(steps, ","); got != "unload,strip,blank,close" {
+		t.Fatalf("释放顺序应为 unload→strip→blank→close，实际=%s", got)
+	}
+}
+
+// 菜单「释放内存」：通知页面释放正文与缓存，随后触发一次 Go 堆回收，且不重新加载界面。
+func TestReleaseMainWindowMemoryNowEmitsReleaseAndFreesHeap(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.mainWin = &application.WebviewWindow{}
+	ctrl.releaseFreeDelayOverride = 10 * time.Millisecond
+	t.Cleanup(ctrl.markQuitting)
+
+	var emits atomic.Int32
+	var frees atomic.Int32
+	ctrl.emitMemoryReleaseFn = func() { emits.Add(1) }
+	ctrl.freeOSMemoryFn = func() { frees.Add(1) }
+
+	ctrl.releaseMainWindowMemoryNow()
+	deadline := time.Now().Add(2 * time.Second)
+	for frees.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if emits.Load() != 1 {
+		t.Fatalf("释放内存应向前端广播一次 release_memory，实际=%d", emits.Load())
+	}
+	if frees.Load() != 1 {
+		t.Fatalf("释放内存应触发一次 Go 堆回收，实际=%d", frees.Load())
+	}
+}
+
+// 没有主窗口时（仅托盘驻留）也应完成一次堆回收，不得因缺少窗口而跳过。
+func TestReleaseMainWindowMemoryNowWithoutWindowStillFrees(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseFreeDelayOverride = 10 * time.Millisecond
+	t.Cleanup(ctrl.markQuitting)
+
+	var frees atomic.Int32
+	ctrl.freeOSMemoryFn = func() { frees.Add(1) }
+
+	ctrl.releaseMainWindowMemoryNow()
+	deadline := time.Now().Add(2 * time.Second)
+	for frees.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if frees.Load() != 1 {
+		t.Fatalf("无窗口时也应触发一次 Go 堆回收，实际=%d", frees.Load())
+	}
+}
+
+func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseStageDelayOverride = 5 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 5 * time.Millisecond
+
+	var mu sync.Mutex
+	var steps []string
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(js, "release_memory") {
+			steps = append(steps, "release")
+		}
+	}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if target == blankWindowURL {
+			steps = append(steps, "blank")
+		}
+	}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.closingAfterRelease = win
+	ctrl.mu.Unlock()
+	ctrl.unloadMainWindowToReuse(win, "close")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ctrl.mu.RLock()
+		finished := ctrl.mainWinBlank && ctrl.closingAfterRelease == nil
+		ctrl.mu.RUnlock()
+		if finished {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	ctrl.mu.Lock()
+	kept := ctrl.mainWin == win
+	blank := ctrl.mainWinBlank
+	busy := ctrl.closingAfterRelease != nil
+	ctrl.mu.Unlock()
+	if !kept || !blank || busy {
+		t.Fatalf("关闭后应保留窗口句柄并标记待重载：kept=%v blank=%v busy=%v", kept, blank, busy)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(steps, ",") != "release,blank" {
+		t.Fatalf("应先请求释放正文再换空白页，实际步骤=%s", strings.Join(steps, ","))
+	}
+}
+
+func TestNormalizeHostResumeRouteAndEffectiveWindowRoute(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantOK  bool
+		wantEff string
+	}{
+		{"/tg", "/tg", true, "/tg"},
+		{"/tg?sender=no-reply%40accounts.google.com", "/tg?sender=no-reply%40accounts.google.com", true, "/tg"},
+		{"/?ui=classic&message_id=123", "/?ui=classic&message_id=123", true, "/"},
+		{"/?ui=classic&message_id=123#frag", "/?ui=classic&message_id=123", true, "/"},
+		{"//evil.example.com/tg", "", false, "/"},
+		{"/admin?x=1", "", false, "/"},
+		{"/tg\nSet-Cookie:x", "", false, "/"},
+	}
+	for _, tc := range cases {
+		got, ok := normalizeHostResumeRoute(tc.in)
+		if got != tc.want || ok != tc.wantOK {
+			t.Fatalf("normalizeHostResumeRoute(%q)=(%q,%v)，期望(%q,%v)", tc.in, got, ok, tc.want, tc.wantOK)
+		}
+		if gotEff := effectiveWindowRoute(tc.in); gotEff != tc.wantEff {
+			t.Fatalf("effectiveWindowRoute(%q)=%q，期望 %q", tc.in, gotEff, tc.wantEff)
+		}
+	}
+	longRoute := "/tg?sender=" + strings.Repeat("a", 1100)
+	if _, ok := normalizeHostResumeRoute(longRoute); ok {
+		t.Fatal("超长恢复路由应被拒绝")
+	}
+}
+
+func TestUpdateHostPrefsStoresFullResumeRoute(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctx := context.Background()
+
+	full := "/tg?sender=no-reply%40accounts.google.com"
+	if _, err := ctrl.UpdateHostPrefs(ctx, server.HostPrefsUpdate{Route: &full}); err != nil {
+		t.Fatalf("UpdateHostPrefs 带参 /tg 路由失败: %v", err)
+	}
+	if got := ctrl.LastRoute(); got != full {
+		t.Fatalf("LastRoute 应保留完整会话参数，实际=%q", got)
+	}
+
+	bad := "/admin?x=1"
+	if _, err := ctrl.UpdateHostPrefs(ctx, server.HostPrefsUpdate{Route: &bad}); err != nil {
+		t.Fatalf("非法路由返回错误但不应写入配置: %v", err)
+	}
+	if got := ctrl.LastRoute(); got != full {
+		t.Fatalf("非法路由不得覆盖已有 LastRoute，实际=%q", got)
+	}
+}
+
+func TestMainWindowTargetURLRestoresLastFullRoute(t *testing.T) {
+	base := "http://127.0.0.1:18892"
+	u, br := mainWindowTargetURL(base, "/tg?sender=apple%40apple.com", "")
+	if u != "http://127.0.0.1:18892/tg?sender=apple%40apple.com" || br != "/tg" {
+		t.Fatalf("无特定初始路由时应恢复完整会话地址，实际 targetURL=%q base=%q", u, br)
+	}
+	u, br = mainWindowTargetURL(base, "/tg?sender=apple%40apple.com", "/")
+	if u != "http://127.0.0.1:18892/" || br != "/" {
+		t.Fatalf("显式指定路由时应尊重显式目标，实际 targetURL=%q base=%q", u, br)
+	}
+	u, br = mainWindowTargetURL(base+"/", "//evil.example", "//evil.example")
+	if strings.Contains(u, "evil.example") {
+		t.Fatalf("非法双斜杠路由不得拼入目标地址，实际=%q", u)
+	}
+}
+
+// 关窗释放的 580ms 窗口期内重开窗口：必须取消在途释放，旧定时器不得再清空或隐藏刚打开的窗口。
+func TestReopenCancelsInFlightWebviewReleaseBeforeStage(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseStageDelayOverride = 40 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 40 * time.Millisecond
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+
+	var mu sync.Mutex
+	var steps []string
+	record := func(step string) {
+		mu.Lock()
+		steps = append(steps, step)
+		mu.Unlock()
+	}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		switch {
+		case strings.Contains(js, "release_memory"):
+			record("release")
+		case strings.Contains(js, "replaceChildren"):
+			record("strip")
+		}
+	}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		record("url:" + target)
+	}
+	ctrl.showWinFn = func(_ *application.WebviewWindow) { record("show") }
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) { record("hide") }
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.closingAfterRelease = win
+	ctrl.mu.Unlock()
+
+	ctrl.unloadMainWindowToReuse(win, "close")
+	// 180ms 尚未到点就重新打开窗口
+	ctrl.ensureMainWindow("")
+	time.Sleep(200 * time.Millisecond)
+
+	mu.Lock()
+	got := strings.Join(steps, ",")
+	mu.Unlock()
+	if got != "release,show" {
+		t.Fatalf("重开后应只保留释放广播与显示窗口，不得继续清页或隐藏，实际步骤=%s", got)
+	}
+	ctrl.mu.Lock()
+	blank := ctrl.mainWinBlank
+	busy := ctrl.closingAfterRelease != nil
+	ctrl.mu.Unlock()
+	if blank || busy {
+		t.Fatalf("重开后应复位空白标记与释放繁忙态：blank=%v busy=%v", blank, busy)
+	}
+}
+
+// 页面已被清空（180ms 阶段已执行）但尚未隐藏（400ms 阶段未到）时重开：应取消隐藏并按完整路由重新加载。
+func TestReopenBetweenStageAndHideRestoresWindow(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseStageDelayOverride = 20 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 150 * time.Millisecond
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?sender=linnea.chen%40studio-nord.io"
+
+	var mu sync.Mutex
+	var steps []string
+	record := func(step string) {
+		mu.Lock()
+		steps = append(steps, step)
+		mu.Unlock()
+	}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		switch {
+		case strings.Contains(js, "release_memory"):
+			record("release")
+		case strings.Contains(js, "replaceChildren"):
+			record("strip")
+		}
+	}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		record("url:" + target)
+	}
+	ctrl.showWinFn = func(_ *application.WebviewWindow) { record("show") }
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) { record("hide") }
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.idleReleasingWin = win
+	ctrl.windowVisible = false
+	ctrl.windowVisibilityKnown = true
+	ctrl.mu.Unlock()
+
+	ctrl.unloadMainWindowToReuse(win, "idle")
+	if !waitForCondition(func() bool {
+		ctrl.mu.RLock()
+		defer ctrl.mu.RUnlock()
+		return ctrl.mainWinBlank
+	}, time.Second) {
+		t.Fatal("清空 DOM 前应先把窗口标记为空白页")
+	}
+
+	// 隐藏定时器到点前重新打开窗口
+	ctrl.ensureMainWindow("")
+	time.Sleep(260 * time.Millisecond)
+
+	mu.Lock()
+	got := strings.Join(steps, ",")
+	mu.Unlock()
+	if strings.Contains(got, "hide") {
+		t.Fatalf("重开后旧定时器不得隐藏窗口，实际步骤=%s", got)
+	}
+	if !strings.Contains(got, "url:http://127.0.0.1:18892/tg?sender=linnea.chen%40studio-nord.io") {
+		t.Fatalf("重开空白窗口应按最近路由整页重载，实际步骤=%s", got)
+	}
+	if !strings.HasSuffix(got, "show") {
+		t.Fatalf("重开窗口应以显示收尾，实际步骤=%s", got)
+	}
+	ctrl.mu.Lock()
+	blank := ctrl.mainWinBlank
+	busy := ctrl.idleReleasingWin != nil
+	visible := ctrl.windowVisible
+	ctrl.mu.Unlock()
+	if blank || busy || !visible {
+		t.Fatalf("重开后状态应恢复为可见且非释放中：blank=%v busy=%v visible=%v", blank, busy, visible)
+	}
+}
+
+// 窗口已卸载成空白页时点击普通新邮件通知：应按 ui=classic 目标地址整页重载并派发定位事件，而不是回到旧路由。
+func TestNotificationClickFromBlankWindowLoadsClassicMessageRoute(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/?ui=classic&message_id=3"
+
+	var mu sync.Mutex
+	var urls []string
+	var jsLog []string
+	ctrl.showWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		mu.Lock()
+		urls = append(urls, target)
+		mu.Unlock()
+	}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		mu.Lock()
+		jsLog = append(jsLog, js)
+		mu.Unlock()
+	}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.notifTargets["n-blank"] = notify.DesktopNotifyPayload{MessageID: 8, Title: "new mail"}
+	ctrl.mu.Unlock()
+
+	ctrl.handleNotificationClick("n-blank")
+
+	ctrl.mu.RLock()
+	blank := ctrl.mainWinBlank
+	ctrl.mu.RUnlock()
+	if blank {
+		t.Fatal("重载后应清除空白页标记")
+	}
+	mu.Lock()
+	gotURLs := append([]string(nil), urls...)
+	mu.Unlock()
+	wantURL := "http://127.0.0.1:18892/?ui=classic&message_id=8"
+	if len(gotURLs) == 0 || gotURLs[len(gotURLs)-1] != wantURL {
+		t.Fatalf("空白窗口通知点击应整页重载到 %q，实际=%v", wantURL, gotURLs)
+	}
+	if !waitForCondition(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, js := range jsLog {
+			if strings.Contains(js, "maillite:host-navigate") && strings.Contains(js, `"message_id":8`) {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second) {
+		t.Fatal("应派发携带 message_id 的宿主定位事件")
+	}
+}
+
+// 休眠释放进行中点击普通新邮件通知：视作无可用窗口，按带参路由导航且取消在途释放。
+func TestNotificationClickDuringIdleReleaseNavigatesWithRoute(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?sender=old%40example.com"
+	ctrl.releaseStageDelayOverride = 30 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 30 * time.Millisecond
+
+	var mu sync.Mutex
+	var jsLog []string
+	ctrl.showWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, _ string) {}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		mu.Lock()
+		jsLog = append(jsLog, js)
+		mu.Unlock()
+	}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.idleReleasingWin = win
+	ctrl.notifTargets["n-release"] = notify.DesktopNotifyPayload{SenderKey: "new@example.com", MessageID: 9}
+	ctrl.mu.Unlock()
+
+	ctrl.handleNotificationClick("n-release")
+	time.Sleep(120 * time.Millisecond)
+
+	mu.Lock()
+	copied := append([]string(nil), jsLog...)
+	mu.Unlock()
+	joined := strings.Join(copied, "\n")
+	if strings.Contains(joined, "replaceChildren") || strings.Contains(joined, "about:blank") {
+		t.Fatalf("通知唤醒后不得继续执行释放清页，实际 JS=%s", joined)
+	}
+	routes := collectHostNavigateRoutes(copied)
+	found := false
+	for _, route := range routes {
+		if route == "/tg?message_id=9&sender=new%40example.com" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应通过带参路由直达新邮件所在会话，实际路由=%v JS=%s", routes, joined)
+	}
+	ctrl.mu.Lock()
+	busy := ctrl.idleReleasingWin != nil
+	ctrl.mu.Unlock()
+	if busy {
+		t.Fatal("通知唤醒应取消在途休眠释放")
+	}
+}
+
+// 菜单/托盘按带参路由打开窗口：LastRoute 必须完整保留参数并落盘，不能截断成基础路由。
+func TestOpenMainWindowAtRouteKeepsFullRouteAndPersists(t *testing.T) {
+	tmp := t.TempDir()
+	cfgFile := filepath.Join(tmp, "desktop.json")
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: cfgFile}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.showWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, _ string) {}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mu.Unlock()
+
+	ctrl.openMainWindowAtRoute("/tg?chat=otp")
+	if got := ctrl.LastRoute(); got != "/tg?chat=otp" {
+		t.Fatalf("按带参路由打开后 LastRoute 不应被截断，实际=%q", got)
+	}
+	raw, err := os.ReadFile(cfgFile)
+	if err != nil {
+		t.Fatalf("应持久化桌面配置: %v", err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatalf("解析桌面配置失败: %v", err)
+	}
+	if saved["last_route"] != "/tg?chat=otp" {
+		t.Fatalf("落盘配置应保留完整带参路由，实际=%v", saved["last_route"])
+	}
+}
+
+// WebContent 崩溃重载 / 切换后端后重载：必须按 LastRoute 恢复完整参数，而不是只回到基础地址。
+func TestReloadMainWindowRestoresLastRouteParams(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?chat=otp"
+
+	var mu sync.Mutex
+	var urls []string
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		mu.Lock()
+		urls = append(urls, target)
+		mu.Unlock()
+	}
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mu.Unlock()
+
+	ctrl.reloadMainWindowToCurrentBaseURL()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(urls) != 1 || urls[0] != "http://127.0.0.1:18892/tg?chat=otp" {
+		t.Fatalf("重载应恢复 LastRoute 的完整参数，实际=%v", urls)
+	}
+}
+
+// 空白窗口 + 最近路由为 TeleMail：普通新邮件通知应整页重载到带 sender/message_id 的 /tg 地址。
+func TestNotificationClickFromBlankWindowBuildsTGInitRoute(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?sender=old%40example.com"
+
+	var mu sync.Mutex
+	var urls []string
+	ctrl.showWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		mu.Lock()
+		urls = append(urls, target)
+		mu.Unlock()
+	}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, _ string) {}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.notifTargets["n-tg"] = notify.DesktopNotifyPayload{SenderKey: "new@example.com", MessageID: 9}
+	ctrl.mu.Unlock()
+
+	ctrl.handleNotificationClick("n-tg")
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := "http://127.0.0.1:18892/tg?message_id=9&sender=new%40example.com"
+	if len(urls) == 0 || urls[len(urls)-1] != want {
+		t.Fatalf("空白窗口通知点击应整页重载到 %q，实际=%v", want, urls)
+	}
+}
+
+// collectHostNavigateRoutes 从记录下来的注入脚本中解析 host-navigate 事件的 route 字段。
+func collectHostNavigateRoutes(jsLog []string) []string {
+	var routes []string
+	for _, js := range jsLog {
+		const marker = "{ detail: "
+		idx := strings.Index(js, marker)
+		if idx < 0 || !strings.Contains(js, "maillite:host-navigate") {
+			continue
+		}
+		rest := js[idx+len(marker):]
+		if end := strings.LastIndex(rest, " }));"); end >= 0 {
+			rest = rest[:end]
+		}
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(rest), &detail); err != nil {
+			continue
+		}
+		if r, ok := detail["route"].(string); ok {
+			routes = append(routes, r)
+		}
+	}
+	return routes
+}
+
+// 系统原生唤醒（Windows/Linux 任务栏恢复、Alt+Tab / Cmd+Tab）触发 WindowShow/WindowRestore/WindowFocus 时：
+// 若窗口已休眠卸载成空白页，必须自动按 LastRoute 重载并取消任何在途释放，防止三端白屏。
+func TestHandleMainWindowShownReloadsBlankAndCancelsRelease(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?sender=linnea.chen%40studio-nord.io"
+
+	var reloadedURLs []string
+	ctrl.setURLFn = func(_ *application.WebviewWindow, u string) {
+		reloadedURLs = append(reloadedURLs, u)
+	}
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.idleReleasingWin = win
+	ctrl.mu.Unlock()
+
+	ctrl.handleMainWindowShown(win)
+
+	if len(reloadedURLs) != 1 || reloadedURLs[0] != "http://127.0.0.1:18892/tg?sender=linnea.chen%40studio-nord.io" {
+		t.Fatalf("系统原生唤醒空白窗口应自动按 LastRoute 重载，实际=%v", reloadedURLs)
+	}
+	ctrl.mu.RLock()
+	stillBlank := ctrl.mainWinBlank
+	stillIdleReleasing := ctrl.idleReleasingWin != nil
+	ctrl.mu.RUnlock()
+	if stillBlank || stillIdleReleasing {
+		t.Fatalf("原生唤醒后应清除空白标记并取消在途释放，stillBlank=%v stillIdleReleasing=%v", stillBlank, stillIdleReleasing)
+	}
+
+	// 再次收到 WindowFocus 时（已非空白）不得重复重载
+	ctrl.handleMainWindowShown(win)
+	if len(reloadedURLs) != 1 {
+		t.Fatalf("非空白窗口再次聚焦不应重复 SetURL，实际=%v", reloadedURLs)
 	}
 }

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -45,16 +48,16 @@ type DesktopController struct {
 	// windowMu 串行化主窗口延迟创建与唤醒，防止托盘/通知/Activate 并发触发重复建窗（禁止在已持 mu 时获取 windowMu）
 	windowMu sync.Mutex
 
-	mu          sync.RWMutex
-	wailsApp    *application.App
-	dockSvc     *dock.DockService
-	notifySvc   *notifications.NotificationService
-	tray        *application.SystemTray
-	mainWin     *application.WebviewWindow
-	paths       DesktopPaths
-	cliDataDir  string
-	cliPort     int
-	cfg         DesktopConfig
+	mu         sync.RWMutex
+	wailsApp   *application.App
+	dockSvc    *dock.DockService
+	notifySvc  *notifications.NotificationService
+	tray       *application.SystemTray
+	mainWin    *application.WebviewWindow
+	paths      DesktopPaths
+	cliDataDir string
+	cliPort    int
+	cfg        DesktopConfig
 
 	// 运行时后端态
 	activeMode     string // local | attach | remote
@@ -86,6 +89,34 @@ type DesktopController struct {
 	serviceStatusGetter   func() service.Status
 	quitAppFn             func()
 	forceExitFn           func(int)
+
+	// 窗口可见性与两级渐进休眠状态（均受 c.mu 保护）
+	windowVisible               bool
+	windowVisibilityKnown       bool
+	hasUnsavedDraft             bool
+	idleReleaseTimer            *time.Timer
+	idleTimerGen                uint64
+	freeOSMemTimer              *time.Timer
+	idleReleasingWin            *application.WebviewWindow
+	closingAfterRelease         *application.WebviewWindow
+	mainWinBlank                bool
+	mainWinTargetURL            string
+	releaseGen                  uint64
+	configWriteMu               sync.Mutex
+	execJSFn                    func(win *application.WebviewWindow, js string)
+	setURLFn                    func(win *application.WebviewWindow, url string)
+	showWinFn                   func(win *application.WebviewWindow)
+	hideWinFn                   func(win *application.WebviewWindow)
+	releaseStageDelayOverride   time.Duration
+	releaseBlankDelayOverride   time.Duration
+	releaseFreeDelayOverride    time.Duration
+	emitMemoryReleaseFn         func()
+	idleReleaseDurationOverride time.Duration
+	freeOSMemoryDelayOverride   time.Duration
+	emitVisibilityFn            func(visible bool)
+	powerModeNotifyFn           func(mode string)
+	releaseMainWindowFn         func() bool
+	freeOSMemoryFn              func()
 }
 
 func (c *DesktopController) markAppStarted() {
@@ -328,7 +359,285 @@ func (c *DesktopController) startRemoteBackend(remoteURL string) error {
 func (c *DesktopController) markQuitting() {
 	c.mu.Lock()
 	c.quitting = true
+	c.idleTimerGen++
+	if c.idleReleaseTimer != nil {
+		c.idleReleaseTimer.Stop()
+		c.idleReleaseTimer = nil
+	}
+	if c.freeOSMemTimer != nil {
+		c.freeOSMemTimer.Stop()
+		c.freeOSMemTimer = nil
+	}
 	c.mu.Unlock()
+}
+
+// SetHasUnsavedDraft 同步前端是否存在未保存草稿（供空闲释放前保护判断）
+func (c *DesktopController) SetHasUnsavedDraft(hasDraft bool) {
+	c.mu.Lock()
+	c.hasUnsavedDraft = hasDraft
+	c.mu.Unlock()
+}
+
+func (c *DesktopController) HasUnsavedDraft() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.hasUnsavedDraft
+}
+
+func normalizeLastRoute(route string) string {
+	r := strings.TrimSpace(route)
+	if r == "" || !strings.HasPrefix(r, "/") || strings.HasPrefix(r, "//") {
+		return ""
+	}
+	return r
+}
+
+// normalizeHostResumeRoute 校验并归一化前端上报的完整恢复路由（允许 / 与 /tg 携带查询参数）。
+func normalizeHostResumeRoute(route string) (string, bool) {
+	r := normalizeLastRoute(route)
+	if r == "" || len(r) > 1024 {
+		return "", false
+	}
+	for _, ch := range r {
+		if ch < 32 || ch == 127 || ch == '\\' {
+			return "", false
+		}
+	}
+	base := r
+	if i := strings.IndexAny(base, "?#"); i >= 0 {
+		base = base[:i]
+	}
+	if base != "/" && base != "/tg" {
+		return "", false
+	}
+	if i := strings.IndexByte(r, '#'); i >= 0 {
+		r = r[:i]
+	}
+	return r, true
+}
+
+// SetLastRoute 记录并持久化前端最近访问的站内路由（保留查询参数）
+func (c *DesktopController) SetLastRoute(route string) {
+	r := normalizeLastRoute(route)
+	if r == "" {
+		return
+	}
+	c.configWriteMu.Lock()
+	defer c.configWriteMu.Unlock()
+	c.mu.Lock()
+	c.cfg.LastRoute = r
+	cfgCopy := c.cfg
+	paths := c.paths
+	c.mu.Unlock()
+	if paths.ConfigFile != "" {
+		_ = saveDesktopConfig(paths, cfgCopy)
+	}
+}
+
+func (c *DesktopController) LastRoute() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return strings.TrimSpace(c.cfg.LastRoute)
+}
+
+// onWindowVisibilityChanged 统一收敛窗口前后台状态：去重广播、管理空闲释放定时器与延迟释放 Go 堆内存
+func (c *DesktopController) onWindowVisibilityChanged(visible bool) {
+	c.mu.Lock()
+	if c.windowVisibilityKnown && c.windowVisible == visible {
+		c.mu.Unlock()
+		return
+	}
+	c.windowVisible = visible
+	c.windowVisibilityKnown = true
+
+	if visible {
+		c.idleTimerGen++
+		if c.idleReleaseTimer != nil {
+			c.idleReleaseTimer.Stop()
+			c.idleReleaseTimer = nil
+		}
+		if c.freeOSMemTimer != nil {
+			c.freeOSMemTimer.Stop()
+			c.freeOSMemTimer = nil
+		}
+	} else if !c.quitting {
+		if c.cfg.CloseAction == closeActionHide {
+			delay := time.Duration(0)
+			if c.idleReleaseDurationOverride > 0 {
+				delay = c.idleReleaseDurationOverride
+			} else if c.cfg.IdleReleaseMinutes > 0 {
+				delay = time.Duration(c.cfg.IdleReleaseMinutes) * time.Minute
+			}
+			if delay > 0 {
+				if c.idleReleaseTimer != nil {
+					c.idleReleaseTimer.Stop()
+				}
+				c.idleTimerGen++
+				gen := c.idleTimerGen
+				c.idleReleaseTimer = time.AfterFunc(delay, func() {
+					c.handleIdleReleaseTimer(gen)
+				})
+			} else {
+				if c.idleReleaseTimer != nil {
+					c.idleReleaseTimer.Stop()
+					c.idleReleaseTimer = nil
+				}
+				c.idleTimerGen++
+			}
+		}
+
+		freeDelay := 2 * time.Second
+		if c.freeOSMemoryDelayOverride > 0 {
+			freeDelay = c.freeOSMemoryDelayOverride
+		}
+		if c.freeOSMemTimer != nil {
+			c.freeOSMemTimer.Stop()
+		}
+		c.freeOSMemTimer = time.AfterFunc(freeDelay, func() {
+			c.mu.Lock()
+			shouldFree := !c.quitting && !c.windowVisible
+			freeFn := c.freeOSMemoryFn
+			c.mu.Unlock()
+			if shouldFree {
+				if freeFn != nil {
+					freeFn()
+				} else {
+					debug.FreeOSMemory()
+				}
+			}
+		})
+	}
+	c.mu.Unlock()
+
+	c.emitHostVisibility(visible)
+	c.notifyBackendPowerMode(visible)
+}
+
+func (c *DesktopController) emitHostVisibility(visible bool) {
+	c.mu.RLock()
+	emitFn := c.emitVisibilityFn
+	win := c.mainWin
+	eng := c.engine
+	c.mu.RUnlock()
+
+	if emitFn != nil {
+		emitFn(visible)
+		return
+	}
+	if eng != nil && eng.Hub() != nil {
+		eng.Hub().Broadcast("host_visibility", map[string]any{"visible": visible})
+	}
+	if win != nil {
+		if raw, err := json.Marshal(map[string]bool{"visible": visible}); err == nil {
+			win.ExecJS(fmt.Sprintf(`window.dispatchEvent(new CustomEvent("maillite:host-visibility", { detail: %s }));`, string(raw)))
+		}
+	}
+}
+
+func (c *DesktopController) notifyBackendPowerMode(visible bool) {
+	mode := "background"
+	if visible {
+		mode = "foreground"
+	}
+
+	c.mu.RLock()
+	notifyFn := c.powerModeNotifyFn
+	eng := c.engine
+	baseURL := strings.TrimRight(strings.TrimSpace(c.backendBaseURL), "/")
+	px := c.proxy
+	c.mu.RUnlock()
+
+	if notifyFn != nil {
+		notifyFn(mode)
+		return
+	}
+	if eng != nil {
+		_ = eng.SetPowerMode(mode)
+		return
+	}
+	if baseURL == "" {
+		return
+	}
+
+	go func() {
+		body, err := json.Marshal(map[string]string{"mode": mode})
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/system/power-mode", bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", baseURL)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if px != nil {
+			if ck := px.UpstreamAuthCookie(); ck != nil {
+				req.AddCookie(ck)
+			}
+		}
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	}()
+}
+
+func (c *DesktopController) handleIdleReleaseTimer(gen uint64) {
+	c.mu.Lock()
+	if c.quitting || c.idleTimerGen != gen || c.windowVisible || c.cfg.CloseAction != closeActionHide {
+		c.mu.Unlock()
+		return
+	}
+	if c.hasUnsavedDraft {
+		c.idleReleaseTimer = nil
+		c.mu.Unlock()
+		log.Println("[desktop] 窗口隐藏到期但存在未保存草稿，跳过本次 WebView 空闲释放")
+		return
+	}
+	c.idleReleaseTimer = nil
+	releaseFn := c.releaseMainWindowFn
+	freeFn := c.freeOSMemoryFn
+	c.mu.Unlock()
+
+	released := false
+	if releaseFn != nil {
+		released = releaseFn()
+	} else {
+		released = c.releaseMainWindowForIdle()
+	}
+	if released {
+		if freeFn != nil {
+			freeFn()
+		} else {
+			debug.FreeOSMemory()
+		}
+	}
+}
+
+// releaseMainWindowForIdle 主动释放当前主窗口 WebView 页面并隐藏保留复用（不触发用户关闭策略）
+func (c *DesktopController) releaseMainWindowForIdle() bool {
+	c.windowMu.Lock()
+	defer c.windowMu.Unlock()
+
+	c.mu.Lock()
+	if c.quitting || c.windowVisible || c.hasUnsavedDraft || c.mainWin == nil {
+		c.mu.Unlock()
+		return false
+	}
+	win := c.mainWin
+	c.idleReleasingWin = win
+	c.idleReleaseTimer = nil
+	c.mu.Unlock()
+
+	c.unloadMainWindowToReuse(win, "idle")
+	log.Println("[desktop] 窗口长时间隐藏且无未保存草稿，已主动卸载 WebView 页面降低内存占用")
+	return true
 }
 
 func (c *DesktopController) hasActiveBackend() bool {
@@ -613,7 +922,7 @@ func (c *DesktopController) emitHostNavigate(target map[string]any) {
 	// 同时兼容附着/远程模式与新创建窗口：安全通过 JS CustomEvent 通知页面
 	if win != nil {
 		if raw, err := json.Marshal(target); err == nil {
-			win.ExecJS(fmt.Sprintf(`window.dispatchEvent(new CustomEvent("maillite:host-navigate", { detail: %s }));`, string(raw)))
+			c.execJSInWindow(win, fmt.Sprintf(`window.dispatchEvent(new CustomEvent("maillite:host-navigate", { detail: %s }));`, string(raw)))
 		}
 	}
 }
@@ -1018,6 +1327,15 @@ func (c *DesktopController) RevealPath(target string) error {
 }
 
 func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.HostPrefsUpdate) (server.HostState, error) {
+	c.configWriteMu.Lock()
+	defer c.configWriteMu.Unlock()
+	if req.HasUnsavedDraft != nil {
+		c.SetHasUnsavedDraft(*req.HasUnsavedDraft)
+		if req.CloseAction == nil && req.Autostart == nil && req.Language == nil && req.Theme == nil && req.Route == nil && req.ClassicLayout == nil {
+			return c.GetHostState(ctx)
+		}
+	}
+
 	c.mu.Lock()
 	langChanged := false
 	routeChanged := false
@@ -1037,10 +1355,12 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	if req.Theme != nil && (*req.Theme == "light" || *req.Theme == "dark" || *req.Theme == "system") {
 		c.cfg.Theme = *req.Theme
 	}
-	if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") {
-		if c.cfg.LastRoute != *req.Route {
-			c.cfg.LastRoute = *req.Route
-			routeChanged = true
+	if req.Route != nil {
+		full, ok := normalizeHostResumeRoute(*req.Route)
+		if ok && c.cfg.LastRoute != full {
+			baseChanged := effectiveWindowRoute(c.cfg.LastRoute) != effectiveWindowRoute(full)
+			c.cfg.LastRoute = full
+			routeChanged = baseChanged
 		}
 	}
 	if req.ClassicLayout != nil && (*req.ClassicLayout == "floating-paper" || *req.ClassicLayout == "tri-islands") {
@@ -1084,9 +1404,6 @@ func (c *DesktopController) UpdateHostPrefs(ctx context.Context, req server.Host
 	}
 	if (req.Route != nil || classicLayoutChanged) && win != nil {
 		targetRoute := cfgCopy.LastRoute
-		if req.Route != nil && (*req.Route == "/" || *req.Route == "/tg") {
-			targetRoute = *req.Route
-		}
 		syncMacTrafficLights(win, targetRoute, cfgCopy.ClassicLayout)
 	}
 

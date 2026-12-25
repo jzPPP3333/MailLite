@@ -15,6 +15,9 @@ import (
 
 func effectiveWindowRoute(route string) string {
 	r := strings.TrimSpace(route)
+	if i := strings.IndexAny(r, "?#"); i >= 0 {
+		r = r[:i]
+	}
 	if r == "/tg" || r == "/" {
 		return r
 	}
@@ -31,6 +34,23 @@ func effectiveClassicLayout(layout string) string {
 	return "floating-paper"
 }
 
+// mainWindowTargetURL 计算主窗口打开或从空白页恢复时应加载的完整地址与基础路由。
+// initialRoute 为空（点 Dock 图标、托盘「打开」等无特定目标）时回退到最近记录的路由（含会话/邮件参数）。
+func mainWindowTargetURL(uiBase, lastRoute, initialRoute string) (targetURL, baseRoute string) {
+	route := strings.TrimSpace(initialRoute)
+	if route == "" {
+		route = strings.TrimSpace(lastRoute)
+	}
+	if !strings.HasPrefix(route, "/") || strings.HasPrefix(route, "//") {
+		route = ""
+	}
+	baseRoute = route
+	if i := strings.IndexAny(baseRoute, "?#"); i >= 0 {
+		baseRoute = baseRoute[:i]
+	}
+	return strings.TrimRight(uiBase, "/") + route, baseRoute
+}
+
 func (c *DesktopController) ensureMainWindow(initialRoute string) *application.WebviewWindow {
 	c.windowMu.Lock()
 	defer c.windowMu.Unlock()
@@ -42,29 +62,31 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	cfg := c.cfg
 	c.mu.Unlock()
 
+	targetURL, baseRoute := mainWindowTargetURL(uiBase, cfg.LastRoute, initialRoute)
+
 	if existing != nil {
-		existing.Show()
+		c.mu.Lock()
+		blank := c.mainWinBlank
+		// 取消尚未完成的关窗/休眠释放：旧定时器不得再清空或隐藏本次重开的窗口
+		c.cancelInFlightReleaseLocked(existing)
+		c.mainWinBlank = false
+		c.mainWinTargetURL = targetURL
+		c.mu.Unlock()
+		if blank {
+			// 上次关闭时已卸载成空白页：按目标地址整页重新加载回应用界面
+			c.setWindowURL(existing, targetURL)
+			log.Printf("[desktop] 从已释放状态重开窗口，重新加载地址：%s", targetURL)
+		}
+		c.showWindow(existing)
 		existing.Focus()
-		if initialRoute != "" {
+		c.onWindowVisibilityChanged(true)
+		if initialRoute != "" && !blank {
 			c.navigateWindowRoute(existing, initialRoute)
 		}
 		return existing
 	}
 	if wailsApp == nil {
 		return nil
-	}
-
-	targetURL := strings.TrimRight(uiBase, "/")
-	route := strings.TrimSpace(initialRoute)
-	if route == "" {
-		route = strings.TrimSpace(cfg.LastRoute)
-	}
-	baseRoute := route
-	if qIdx := strings.IndexByte(baseRoute, '?'); qIdx >= 0 {
-		baseRoute = baseRoute[:qIdx]
-	}
-	if baseRoute == "/tg" || baseRoute == "/" {
-		targetURL += route
 	}
 
 	bg := c.resolveWindowBackgroundColour(cfg.Theme)
@@ -99,6 +121,23 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		c.reloadMainWindowToCurrentBaseURL()
 	})
 
+	// 窗口可见性桥接：隐藏/最小化进入后台并调度渐进休眠，显示/恢复/聚焦回到前台（若已休眠为空白页则自动重载，防止系统原生唤醒出现白屏）
+	win.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
+		c.onWindowVisibilityChanged(false)
+	})
+	win.OnWindowEvent(events.Common.WindowMinimise, func(_ *application.WindowEvent) {
+		c.onWindowVisibilityChanged(false)
+	})
+	win.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+		c.handleMainWindowShown(win)
+	})
+	win.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) {
+		c.handleMainWindowShown(win)
+	})
+	win.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
+		c.handleMainWindowShown(win)
+	})
+
 	// 监听全屏进入/退出：全屏时通知前端收拢左上角交通灯预留区，退出全屏时恢复并重申交通灯像素对齐
 	notifyFullscreen := func(fs bool) {
 		c.emitHostNavigate(map[string]any{"fullscreen": fs})
@@ -124,7 +163,21 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		c.mu.RLock()
 		quitting := c.quitting
 		action := c.cfg.CloseAction
+		idleReleasing := c.idleReleasingWin == win
 		c.mu.RUnlock()
+
+		if idleReleasing {
+			// 两级渐进休眠主动释放 WebView：放行关闭，不取消、不重新隐藏
+			c.mu.Lock()
+			if c.idleReleasingWin == win {
+				c.idleReleasingWin = nil
+			}
+			if c.mainWin == win {
+				c.mainWin = nil
+			}
+			c.mu.Unlock()
+			return
+		}
 
 		if quitting {
 			return
@@ -137,30 +190,65 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		}
 
 		if action == closeActionDestroyWebview {
-			// 允许关闭并销毁当前 WebView 释放前端渲染内存，仅保留进程内 Go 邮箱引擎后台驻留
+			// 关闭即释放 WebView 页面内存：卸载到空白页并隐藏窗口保留复用（不能直接 Close，
+			// Wails 的 Close 不会销毁 WKWebView，页面会留在常驻进程里白占内存）。
 			c.mu.Lock()
-			if c.mainWin == win {
-				c.mainWin = nil
+			alreadyReleasing := c.closingAfterRelease == win
+			if !alreadyReleasing {
+				c.closingAfterRelease = win
 			}
 			c.mu.Unlock()
-			log.Println("[desktop] 已关闭界面释放 WebView 内存，MailLite 邮箱内核继续在托盘后台低耗电驻留")
+			e.Cancel()
+			if !alreadyReleasing {
+				c.unloadMainWindowToReuse(win, "close")
+			}
 			return
 		}
 
 		// 默认 hide 模式：隐藏窗口秒开
 		e.Cancel()
-		win.Hide()
+		c.hideWindow(win)
+		c.onWindowVisibilityChanged(false)
 	})
 
 	c.mu.Lock()
 	c.mainWin = win
+	c.mainWinBlank = false
+	c.mainWinTargetURL = targetURL
 	c.mu.Unlock()
 
 	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
-	win.Show()
+	c.showWindow(win)
 	win.Focus()
 	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
+	c.onWindowVisibilityChanged(true)
 	return win
+}
+
+func (c *DesktopController) handleMainWindowShown(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	c.mu.Lock()
+	isMain := c.mainWin == win
+	blank := isMain && c.mainWinBlank
+	if isMain {
+		c.cancelInFlightReleaseLocked(win)
+		c.mainWinBlank = false
+	}
+	uiBase := c.uiBaseURL
+	lastRoute := c.cfg.LastRoute
+	c.mu.Unlock()
+
+	if blank && uiBase != "" {
+		targetURL, _ := mainWindowTargetURL(uiBase, lastRoute, "")
+		c.mu.Lock()
+		c.mainWinTargetURL = targetURL
+		c.mu.Unlock()
+		c.setWindowURL(win, targetURL)
+		log.Printf("[desktop] 窗口由系统原生唤醒（从已释放状态），自动重载地址：%s", targetURL)
+	}
+	c.onWindowVisibilityChanged(true)
 }
 
 func (c *DesktopController) refreshWindowTrafficLights() {
@@ -185,32 +273,48 @@ func (c *DesktopController) toggleMainWindow() {
 	}
 	if win.IsVisible() {
 		c.saveWindowBounds(win)
-		win.Hide()
+		c.hideWindow(win)
+		c.onWindowVisibilityChanged(false)
 		return
 	}
-	win.Show()
+	c.mu.Lock()
+	blank := c.mainWinBlank
+	releasing := c.cancelInFlightReleaseLocked(win)
+	c.mu.Unlock()
+	if blank || releasing {
+		c.ensureMainWindow("")
+		return
+	}
+	c.showWindow(win)
 	win.Focus()
+	c.onWindowVisibilityChanged(true)
 }
 
 func (c *DesktopController) openMainWindowAtRoute(route string) {
-	win := c.ensureMainWindow(route)
-	if win == nil {
+	normalized, ok := normalizeHostResumeRoute(route)
+	if !ok {
+		normalized = ""
+	}
+	win := c.ensureMainWindow(normalized)
+	if win == nil || normalized == "" {
 		return
 	}
-	baseRoute := strings.TrimSpace(route)
-	if qIdx := strings.IndexByte(baseRoute, '?'); qIdx >= 0 {
-		baseRoute = baseRoute[:qIdx]
+	// 完整保留带参路由（如 /tg?chat=otp），并在写锁内落盘，避免与前端随后的 UpdateHostPrefs 乱序互相覆盖
+	c.configWriteMu.Lock()
+	c.mu.Lock()
+	if c.cfg.LastRoute != normalized {
+		c.cfg.LastRoute = normalized
 	}
-	if baseRoute == "/" || baseRoute == "/tg" {
-		c.mu.Lock()
-		c.cfg.LastRoute = baseRoute
-		cfgCopy := c.cfg
-		paths := c.paths
-		c.mu.Unlock()
+	cfgCopy := c.cfg
+	paths := c.paths
+	c.mu.Unlock()
+	if paths.ConfigFile != "" {
 		_ = saveDesktopConfig(paths, cfgCopy)
-		c.applyWindowTheme(cfgCopy.Theme)
-		syncMacTrafficLights(win, baseRoute, cfgCopy.ClassicLayout)
 	}
+	c.configWriteMu.Unlock()
+
+	c.applyWindowTheme(cfgCopy.Theme)
+	syncMacTrafficLights(win, normalized, cfgCopy.ClassicLayout)
 }
 
 func (c *DesktopController) navigateWindowRoute(win *application.WebviewWindow, route string) {
@@ -220,13 +324,43 @@ func (c *DesktopController) navigateWindowRoute(win *application.WebviewWindow, 
 	c.emitHostNavigate(map[string]any{"route": route})
 }
 
+// mainWindowReloadTarget 返回主窗口应恢复的完整地址：优先使用最近一次显式打开时记录的目标，
+// 否则按 uiBaseURL + LastRoute 重新拼装（保留会话/邮件参数）。
+func (c *DesktopController) mainWindowReloadTarget() string {
+	c.mu.RLock()
+	target := strings.TrimSpace(c.mainWinTargetURL)
+	base := c.uiBaseURL
+	lastRoute := c.cfg.LastRoute
+	c.mu.RUnlock()
+	if target != "" {
+		return target
+	}
+	if base == "" {
+		return ""
+	}
+	target, _ = mainWindowTargetURL(base, lastRoute, "")
+	return target
+}
+
+func (c *DesktopController) reloadMainWindowTargetURL() {
+	c.mu.RLock()
+	win := c.mainWin
+	c.mu.RUnlock()
+	target := c.mainWindowReloadTarget()
+	if win != nil && target != "" {
+		c.setWindowURL(win, target)
+	}
+}
+
 func (c *DesktopController) reloadMainWindowToCurrentBaseURL() {
 	c.mu.RLock()
 	win := c.mainWin
 	base := c.uiBaseURL
+	lastRoute := c.cfg.LastRoute
 	c.mu.RUnlock()
 	if win != nil && base != "" {
-		win.SetURL(base)
+		targetURL, _ := mainWindowTargetURL(base, lastRoute, "")
+		c.setWindowURL(win, targetURL)
 	}
 }
 
@@ -239,6 +373,8 @@ func (c *DesktopController) saveWindowBounds(win *application.WebviewWindow) {
 	if w < 960 || h < 640 {
 		return
 	}
+	c.configWriteMu.Lock()
+	defer c.configWriteMu.Unlock()
 	c.mu.Lock()
 	c.cfg.Bounds = WindowBounds{
 		X:      x,

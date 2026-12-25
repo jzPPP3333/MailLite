@@ -33,6 +33,8 @@ const (
 	fullSyncRetryBaseCooldown  = 30 * time.Second
 	fullSyncRetryMaxCooldown   = 15 * time.Minute
 	flagStoreBatchSize         = 500
+	defaultIdleKeepaliveSec    = 180
+	statusPersistMinInterval   = 5 * time.Minute
 )
 
 var (
@@ -79,7 +81,13 @@ type AccountWorker struct {
 	skipSpamList     bool
 	preferUIDSearch  bool
 	manualPending    bool
+	fgRefreshPending bool
 	lastHotAt        time.Time
+
+	lastPersistedStatus   string
+	lastPersistedErr      string
+	lastPersistedSyncedAt time.Time
+	lastPersistedAt       time.Time
 
 	verifiedEmptyUIDValidity uint32
 	verifiedEmptyUIDNext     imap.UID
@@ -205,7 +213,7 @@ func (w *AccountWorker) waitWhileBackgroundPollPaused(ctx context.Context, acc *
 		if ctx.Err() != nil {
 			return false
 		}
-		latest, err := w.store.GetAccount(w.accountID)
+		latest, err := w.store.GetAccountConfig(w.accountID)
 		if err != nil {
 			return false
 		}
@@ -643,6 +651,97 @@ func (w *AccountWorker) Wakeup() {
 	}
 }
 
+// WakeForForegroundRefresh 在系统从后台切回前台时唤醒协程执行一次补拉；
+// 仅置位前台补拉标记而不置 manualPending，避免打破后台免打扰账号的静默待机。
+func (w *AccountWorker) WakeForForegroundRefresh() {
+	w.mu.Lock()
+	w.fgRefreshPending = true
+	w.mu.Unlock()
+	select {
+	case w.wakeupCh <- struct{}{}:
+	default:
+	}
+}
+
+// consumeForegroundRefreshPending 原子读取并清除前台补拉标记
+func (w *AccountWorker) consumeForegroundRefreshPending() bool {
+	w.mu.Lock()
+	pending := w.fgRefreshPending
+	w.fgRefreshPending = false
+	w.mu.Unlock()
+	return pending
+}
+
+// isBackgroundMode 返回当前管理器是否处于后台低功耗运行模式
+func (w *AccountWorker) isBackgroundMode() bool {
+	return w.manager != nil && w.manager.PowerMode() == PowerModeBackground
+}
+
+// updateStatusIfChanged 仅在状态实质变化、有新邮件入库、首次落库或超过最小间隔时才写库并广播账号状态
+func (w *AccountWorker) updateStatusIfChanged(status, lastErr string, synced bool, hasNewMail bool) bool {
+	return w.updateStatusIfChangedAt(time.Now(), status, lastErr, synced, hasNewMail)
+}
+
+// updateStatusIfChangedAt 与 updateStatusIfChanged 行为一致，允许单测注入时间以验证最小写库间隔
+func (w *AccountWorker) updateStatusIfChangedAt(now time.Time, status, lastErr string, synced bool, hasNewMail bool) bool {
+	w.mu.Lock()
+	firstPersist := w.lastPersistedAt.IsZero()
+	stateChanged := status != w.lastPersistedStatus || lastErr != w.lastPersistedErr
+	intervalDue := !firstPersist && now.Sub(w.lastPersistedAt) >= statusPersistMinInterval
+	if !firstPersist && !stateChanged && !hasNewMail && !intervalDue {
+		w.mu.Unlock()
+		return false
+	}
+	w.lastPersistedStatus = status
+	w.lastPersistedErr = lastErr
+	w.lastPersistedAt = now
+	if synced {
+		w.lastPersistedSyncedAt = now
+	}
+	w.mu.Unlock()
+
+	if w.store != nil {
+		_ = w.store.UpdateAccountStatus(w.accountID, status, lastErr, synced)
+	}
+	if w.hub != nil {
+		w.broadcastAccountUpdate()
+	}
+	return true
+}
+
+// effectiveIdleKeepalive 返回实际使用的 IDLE keepalive 时长；旧版 store 默认的 55 秒及非法小值统一回退到 180 秒
+func (w *AccountWorker) effectiveIdleKeepalive(configuredSec int) time.Duration {
+	if configuredSec <= 0 || configuredSec < 45 || configuredSec == 55 {
+		return time.Duration(defaultIdleKeepaliveSec) * time.Second
+	}
+	return time.Duration(configuredSec) * time.Second
+}
+
+// idlelessPollInterval 返回不支持 IDLE 的邮局（如 QQ 邮箱）的快照轮询间隔。
+// 前后台统一保持 5 秒：复用已建立的 TLS 长连接做轻量轮询，无新邮件时零写库、零正文解析。
+func (w *AccountWorker) idlelessPollInterval() time.Duration {
+	return 5 * time.Second
+}
+
+// spamCheckInterval 返回垃圾箱（防漏码）巡检间隔；后台永不暂停，与前台一致，热窗口进一步收紧。
+func (w *AccountWorker) spamCheckInterval() time.Duration {
+	if w.isHotWindow() {
+		return 15 * time.Second
+	}
+	return 20 * time.Second
+}
+
+// sentCheckInterval 返回“已发送”文件夹巡检间隔；后台降频到 120 秒，回前台后立即补拉。
+func (w *AccountWorker) sentCheckInterval() time.Duration {
+	if w.isHotWindow() {
+		return 15 * time.Second
+	}
+	if w.isBackgroundMode() {
+		return 120 * time.Second
+	}
+	return 45 * time.Second
+}
+
 func (w *AccountWorker) setSyncProgress(syncing bool, synced, total int) {
 	w.mu.Lock()
 	if syncing {
@@ -720,8 +819,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 
 		acc, err := w.store.GetAccount(w.accountID)
 		if err != nil || !acc.Enabled {
-			_ = w.store.UpdateAccountStatus(w.accountID, "disabled", "", false)
-			w.broadcastAccountUpdate()
+			w.updateStatusIfChanged("disabled", "", false, false)
 			return
 		}
 
@@ -731,10 +829,9 @@ func (w *AccountWorker) loop(ctx context.Context) {
 				return
 			}
 			_, _ = w.consumeManualPending()
-			if latest, gErr := w.store.GetAccount(w.accountID); gErr == nil {
+			if latest, gErr := w.store.GetAccountConfig(w.accountID); gErr == nil {
 				if !latest.Enabled {
-					_ = w.store.UpdateAccountStatus(w.accountID, "disabled", "", false)
-					w.broadcastAccountUpdate()
+					w.updateStatusIfChanged("disabled", "", false, false)
 					return
 				}
 				acc = latest
@@ -765,7 +862,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 		if err == nil {
 			bgPaused := acc.PauseBackgroundPoll
 			if !bgPaused {
-				if latest, gErr := w.store.GetAccount(w.accountID); gErr == nil && latest.PauseBackgroundPoll {
+				if latest, gErr := w.store.GetAccountConfig(w.accountID); gErr == nil && latest.PauseBackgroundPoll {
 					bgPaused = true
 				}
 			}
@@ -786,8 +883,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 			continue
 		}
 		if errors.Is(err, errAccountDisabled) {
-			_ = w.store.UpdateAccountStatus(w.accountID, "disabled", "", false)
-			w.broadcastAccountUpdate()
+			w.updateStatusIfChanged("disabled", "", false, false)
 			return
 		}
 		if errors.Is(err, errRetryWithoutBodyStructure) {
@@ -809,8 +905,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 		if IsAuthFailure(err) {
 			fusedMsg := friendlyErr + " 【已触发鉴权熔断：暂停后台自动重试防锁号，修改密码或手动点刷新后恢复】"
 			log.Printf("[worker:%s] 触发鉴权熔断: %s", acc.Email, fusedMsg)
-			_ = w.store.UpdateAccountStatus(w.accountID, "error", fusedMsg, false)
-			w.broadcastAccountUpdate()
+			w.updateStatusIfChanged("error", fusedMsg, false, false)
 
 			select {
 			case <-ctx.Done():
@@ -843,8 +938,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 
 		log.Printf("[worker:%s] 会话中断 (%v)，将在 %s 后重连", acc.Email, friendlyErr, backoff)
 
-		_ = w.store.UpdateAccountStatus(w.accountID, "error", friendlyErr, false)
-		w.broadcastAccountUpdate()
+		w.updateStatusIfChanged("error", friendlyErr, false, false)
 
 		select {
 		case <-ctx.Done():
@@ -977,8 +1071,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		return w.runGraphSyncSession(ctx, acc)
 	}
 
-	_ = w.store.UpdateAccountStatus(acc.ID, "connecting", "", false)
-	w.broadcastAccountUpdate()
+	w.updateStatusIfChanged("connecting", "", false, false)
 
 	settings, _ := w.store.GetSettings()
 	proxyUsed := ResolveEffectiveProxy(acc.ProxyMode, acc.CustomProxy, settings.GlobalProxy)
@@ -1070,26 +1163,30 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	}
 
 	// 2. 首次或重连后的增量同步（主收件箱 + 垃圾箱防漏码基线 + 已发送文件夹同步 + 按需执行全量历史回填）
+	beforeInboxUID := acc.LastSyncedUID
 	if err := w.syncMailbox(ctx, client, rawConn, acc, mbox); err != nil {
 		return err
 	}
+	initialHasNewMail := acc.LastSyncedUID != beforeInboxUID
 	if spamMailbox != "" {
 		reselected, sErr := w.syncSpamFolder(ctx, client, rawConn, acc, spamMailbox)
 		if sErr != nil {
 			return sErr
-		} else if reselected != nil {
-			mbox = reselected
-			lastSpamCheck = time.Now()
 		}
+		if reselected != nil {
+			mbox = reselected
+		}
+		lastSpamCheck = time.Now()
 	}
 	if sentMailbox != "" {
 		reselected, sErr := w.syncSentFolder(ctx, client, rawConn, acc, sentMailbox)
 		if sErr != nil {
 			return sErr
-		} else if reselected != nil {
-			mbox = reselected
-			lastSentCheck = time.Now()
 		}
+		if reselected != nil {
+			mbox = reselected
+		}
+		lastSentCheck = time.Now()
 	}
 	if w.hasPendingSentAppends() {
 		reselected, nextSent, aErr := w.flushSentAppendOps(ctx, client, rawConn, acc, sentMailbox)
@@ -1108,8 +1205,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 	// 后台免打扰账号：手动单次同步（主收件箱 + 垃圾箱 + 已发送 + 按需窗口历史）完成后立即断开并回到静默待机，
 	// 不进入 IDLE 常驻监听与定时轮询，避免后台自动拉信
 	if acc.PauseBackgroundPoll {
-		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
-		w.broadcastAccountUpdate()
+		w.updateStatusIfChanged("listening", "", true, initialHasNewMail)
 		return nil
 	}
 
@@ -1158,6 +1254,8 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 	}
 
+	w.updateStatusIfChanged("listening", "", true, initialHasNewMail)
+
 	// 3. 常驻循环：处理 Flag 回写 -> 进入 IMAP IDLE 实时阻塞等待（无 IDLE 邮局采用高频快照轮询）
 	for {
 		if ctx.Err() != nil {
@@ -1183,26 +1281,29 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			}
 		}
 
-		_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", false)
-		w.broadcastAccountUpdate()
+		w.updateStatusIfChanged("listening", "", false, false)
 
 		curSettings, _ := w.store.GetSettings()
-		keepalive := time.Duration(curSettings.IdleKeepaliveSec) * time.Second
-		if keepalive < 45*time.Second {
-			keepalive = 55 * time.Second
-		}
+		keepalive := w.effectiveIdleKeepalive(curSettings.IdleKeepaliveSec)
 
 		gotUnilateral := false
 		if supportsIdle {
-			if err := w.waitInIdle(ctx, client, rawConn, unilateralCh, keepalive); err != nil {
+			idleWait := keepalive
+			if spamMailbox != "" {
+				// 缩短本次 IDLE 阻塞上限，确保到期后能退出 IDLE 做一次垃圾箱防漏码巡检
+				if remain := w.spamCheckInterval() - time.Since(lastSpamCheck); remain < idleWait {
+					if remain < time.Second {
+						remain = time.Second
+					}
+					idleWait = remain
+				}
+			}
+			if err := w.waitInIdle(ctx, client, rawConn, unilateralCh, idleWait); err != nil {
 				return err
 			}
 		} else {
-			// QQ 邮箱 (imap.qq.com) 等不支持 IDLE 的邮局采用 5s 短间隔轮询（手动刷新或刚收信的热敏窗口提速至 3s）
-			pollInterval := 5 * time.Second
-			if w.isHotWindow() {
-				pollInterval = 3 * time.Second
-			}
+			// QQ 邮箱 (imap.qq.com) 等不支持 IDLE 的邮局前后台统一按 5s 间隔轻量轮询
+			pollInterval := w.idlelessPollInterval()
 			timer := time.NewTimer(pollInterval)
 			select {
 			case <-ctx.Done():
@@ -1221,6 +1322,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 
 		manualWakeup, _ := w.consumeManualPending()
+		fgRefresh := w.consumeForegroundRefreshPending()
 
 		if reBox, err := w.flushFlagMutations(ctx, client, rawConn); err != nil {
 			return err
@@ -1238,8 +1340,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 		if freshAcc.PauseBackgroundPoll {
 			// 账号在常驻监听期间被切换为后台免打扰：主动退出常驻循环回到静默待机
-			_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
-			w.broadcastAccountUpdate()
+			w.updateStatusIfChanged("listening", "", true, false)
 			return nil
 		}
 		if freshAcc.AuthType == store.AuthTypeOAuth2 && w.manager != nil {
@@ -1261,8 +1362,10 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 
 		needSearch := true
-		if !supportsIdle || manualWakeup {
-			// 非 IDLE 邮局（如 QQ 邮箱 XMIMAP4Server）或用户手动点刷新时，重新 SELECT INBOX 强制刷新服务端会话视图快照
+		beforeRoundUID := freshAcc.LastSyncedUID
+		didSyncInbox := false
+		if !supportsIdle || manualWakeup || fgRefresh {
+			// 非 IDLE 邮局（如 QQ 邮箱 XMIMAP4Server）、用户手动刷新或从后台切回前台补拉时，重新 SELECT INBOX 强制刷新服务端会话视图快照
 			var refreshedBox *imap.SelectData
 			if selErr := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 				var e error
@@ -1277,12 +1380,12 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 				if err := w.syncMailbox(ctx, client, rawConn, freshAcc, mbox); err != nil {
 					return err
 				}
+				didSyncInbox = true
 				needSearch = false
-			} else if !supportsIdle && !manualWakeup && !gotUnilateral &&
+			} else if !supportsIdle && !manualWakeup && !fgRefresh && !gotUnilateral &&
 				freshAcc.LastSyncedUID > 0 && mbox.UIDNext > 1 &&
 				(uint32(mbox.UIDNext-1) <= freshAcc.LastSyncedUID || w.canSkipIdlelessEmptyPoll(mbox)) {
 				// 服务端分配的下一个 UID 未增长（或跨文件夹 SMTP 发信引起的 UIDNext 空跳变已连续核实无新收件），无需重复发送增量扫描
-				_ = w.store.UpdateAccountStatus(acc.ID, "listening", "", true)
 				needSearch = false
 			}
 		}
@@ -1291,11 +1394,14 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			if err := w.syncIncremental(ctx, client, rawConn, freshAcc, mbox, false); err != nil {
 				return err
 			}
+			didSyncInbox = true
 		}
 
 		if latestAcc, gErr := w.store.GetAccount(acc.ID); gErr == nil {
 			freshAcc = latestAcc
 		}
+		roundHasNewMail := didSyncInbox && freshAcc.LastSyncedUID != beforeRoundUID
+		w.updateStatusIfChanged("listening", "", true, roundHasNewMail)
 		if !freshAcc.Enabled {
 			return errAccountDisabled
 		}
@@ -1346,14 +1452,11 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			}
 		}
 
-		// 手动点击同步时立即顺路扫描垃圾箱与已发送；常态下利用同一连接定期巡检垃圾箱（防漏码）与已发送（同步跨端发件）
-		spamInterval := 60 * time.Second
-		sentInterval := 45 * time.Second
-		if w.isHotWindow() {
-			spamInterval = 30 * time.Second
-			sentInterval = 15 * time.Second
-		}
-		if spamMailbox != "" && (manualWakeup || time.Since(lastSpamCheck) >= spamInterval) {
+		// 垃圾箱（防漏码）后台永不暂停：前后台统一每 15～20 秒巡检一次（先用 STATUS 轻量探测，有新邮件才切箱）；
+		// 已发送（同步跨端发件）：后台降频到 120 秒，手动同步或回前台补拉时立即执行。
+		spamInterval := w.spamCheckInterval()
+		sentInterval := w.sentCheckInterval()
+		if spamMailbox != "" && (manualWakeup || fgRefresh || time.Since(lastSpamCheck) >= spamInterval) {
 			latestAcc, gErr := w.store.GetAccount(acc.ID)
 			if gErr == nil {
 				freshAcc = latestAcc
@@ -1368,7 +1471,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			}
 			lastSpamCheck = time.Now()
 		}
-		if sentMailbox != "" && (manualWakeup || time.Since(lastSentCheck) >= sentInterval) {
+		if sentMailbox != "" && (manualWakeup || fgRefresh || time.Since(lastSentCheck) >= sentInterval) {
 			latestAcc, gErr := w.store.GetAccount(acc.ID)
 			if gErr == nil {
 				freshAcc = latestAcc
@@ -1442,6 +1545,9 @@ func (w *AccountWorker) waitInIdle(
 }
 
 func (w *AccountWorker) broadcastAccountUpdate() {
+	if w.hub == nil || w.store == nil {
+		return
+	}
 	if acc, err := w.store.GetAccount(w.accountID); err == nil {
 		prog := w.GetSyncProgress()
 		if acc.Enabled && acc.InitialFetchLimit == store.FullSyncFetchLimit {

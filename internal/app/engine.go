@@ -301,6 +301,28 @@ func (e *Engine) Resume() {
 	}
 }
 
+// SetPowerMode 切换前台/后台运行模式并通知 SSE 巡检协程即时调整水位补偿频率
+func (e *Engine) SetPowerMode(mode string) error {
+	if e == nil || e.manager == nil {
+		return errors.New("邮箱管理器尚未初始化，无法切换运行模式")
+	}
+	if err := e.manager.SetPowerMode(mode); err != nil {
+		return err
+	}
+	if e.server != nil {
+		e.server.NotifyPowerModeChanged()
+	}
+	return nil
+}
+
+// PowerMode 返回当前系统运行模式（未初始化时默认前台）
+func (e *Engine) PowerMode() string {
+	if e == nil || e.manager == nil {
+		return mail.PowerModeForeground
+	}
+	return e.manager.PowerMode()
+}
+
 // WaitServe 阻塞直到 HTTP 服务停止或发生非正常退出错误
 func (e *Engine) WaitServe() error {
 	if e == nil || e.serveDone == nil {
@@ -354,6 +376,7 @@ func (e *Engine) Close(ctx context.Context) error {
 		}
 		if e.server != nil {
 			e.server.StopAutoUpdater()
+			e.server.StopSSEWatermarkWatcher()
 		}
 		if e.tgPoller != nil {
 			e.tgPoller.Stop()

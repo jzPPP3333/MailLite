@@ -36,8 +36,9 @@ export interface HostPrefsUpdate {
   autostart?: boolean;
   language?: 'zh' | 'en';
   theme?: 'light' | 'dark' | 'system';
-  route?: '/' | '/tg';
+  route?: string;
   classic_layout?: 'floating-paper' | 'tri-islands';
+  has_unsaved_draft?: boolean;
 }
 
 export interface HostNavigatePayload {
@@ -50,6 +51,8 @@ export interface HostNavigatePayload {
   open_palette?: boolean;
   compose?: boolean;
   fullscreen?: boolean;
+  /** 宿主菜单「释放内存」请求：释放已渲染正文与缓存，但不重新加载界面 */
+  release_memory?: boolean;
 }
 
 const DEFAULT_WEB_STATE: HostState = {
@@ -64,8 +67,9 @@ const installedRoots = new WeakSet<Document | ShadowRoot>();
 let dragHandlerInstalled = false;
 
 let hostFullscreenSyncInstalled = false;
-let lastSyncedHostRoute: '/' | '/tg' | null = null;
+let lastSyncedHostRoute: string | null = null;
 let lastSyncedHostClassicLayout: 'floating-paper' | 'tri-islands' | null = null;
+let lastSyncedHostDraftState: boolean | null = null;
 
 function postNativeWindowMessage(message: string): boolean {
   if (typeof window === 'undefined' || window !== window.top) return false;
@@ -226,17 +230,23 @@ function installHostFullscreenSync(): void {
   });
 }
 
-export function syncHostRoute(route: '/' | '/tg'): void {
-  if (typeof document !== 'undefined') {
-    const root = document.documentElement;
-    root.classList.toggle('maillite-route-tg', route === '/tg');
-    root.classList.toggle('maillite-route-classic', route === '/');
-  }
+export function syncRouteRootClasses(isTG: boolean): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.classList.toggle('maillite-route-tg', isTG);
+  root.classList.toggle('maillite-route-classic', !isTG);
+}
+
+export function syncHostRoute(route: string): void {
+  const normalized = (route || '').trim() || '/';
+  const isTG = normalized === '/tg' || normalized.startsWith('/tg?');
+  syncRouteRootClasses(isTG);
+  // 同步去重，确保连续上报顺序与实际调用顺序一致（避免异步 then 内乱序发请求）
+  if (lastSyncedHostRoute === normalized) return;
+  lastSyncedHostRoute = normalized;
   void initPlatformBridge().then((st) => {
     if (!st.is_host) return;
-    if (lastSyncedHostRoute === route) return;
-    lastSyncedHostRoute = route;
-    void updateHostPrefs({ route });
+    void updateHostPrefs({ route: normalized });
   });
 }
 
@@ -248,6 +258,16 @@ export function syncHostClassicLayout(
     if (lastSyncedHostClassicLayout === classicLayout) return;
     lastSyncedHostClassicLayout = classicLayout;
     void updateHostPrefs({ classic_layout: classicLayout });
+  });
+}
+
+export function syncHostDraftState(hasUnsavedDraft: boolean): void {
+  const next = Boolean(hasUnsavedDraft);
+  void initPlatformBridge().then((st) => {
+    if (!st.is_host) return;
+    if (lastSyncedHostDraftState === next) return;
+    lastSyncedHostDraftState = next;
+    void updateHostPrefs({ has_unsaved_draft: next });
   });
 }
 

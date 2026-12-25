@@ -70,66 +70,76 @@ func (c *DesktopController) setupNotificationCallbacks() {
 		if result.Error != nil {
 			return
 		}
-		notifID := result.Response.ID
-		c.mu.Lock()
-		payload, ok := c.notifTargets[notifID]
-		delete(c.notifTargets, notifID)
-		lastRoute := c.cfg.LastRoute
-		hasExistingWin := c.mainWin != nil
-		c.mu.Unlock()
-
-		// 点击原生系统通知：立即唤醒或重建主窗，并通过带参路由 + 事件双通道直达对应邮件/会话/验证码速递 Bot
-		if !ok {
-			c.ensureMainWindow("")
-			return
-		}
-		prefRoute := effectiveWindowRoute(lastRoute)
-		initRoute := ""
-		nav := map[string]any{}
-		if payload.OTPCode != "" {
-			nav["chat"] = "otp_bot"
-			nav["route"] = "/tg"
-			if payload.MessageID > 0 {
-				initRoute = fmt.Sprintf("/tg?chat=otp&message_id=%d", payload.MessageID)
-			} else {
-				initRoute = "/tg?chat=otp"
-			}
-		} else if payload.MessageID > 0 || payload.SenderKey != "" {
-			nav["route"] = prefRoute
-			if !hasExistingWin {
-				if prefRoute == "/tg" {
-					q := url.Values{}
-					if strings.TrimSpace(payload.SenderKey) != "" {
-						q.Set("sender", strings.TrimSpace(payload.SenderKey))
-					}
-					if payload.MessageID > 0 {
-						q.Set("message_id", fmt.Sprintf("%d", payload.MessageID))
-					}
-					if enc := q.Encode(); enc != "" {
-						initRoute = "/tg?" + enc
-					} else {
-						initRoute = "/tg"
-					}
-				} else if payload.MessageID > 0 {
-					initRoute = fmt.Sprintf("/?message_id=%d", payload.MessageID)
-				}
-			}
-		}
-		if payload.MessageID > 0 {
-			nav["message_id"] = payload.MessageID
-		}
-		if payload.SenderKey != "" {
-			nav["sender_key"] = payload.SenderKey
-		}
-		c.ensureMainWindow(initRoute)
-		if len(nav) > 0 {
-			go func() {
-				// 若是从省内存销毁状态刚重建或跨视图切换的窗口，留出短暂挂载缓冲后再派发定位
-				time.Sleep(350 * time.Millisecond)
-				c.emitHostNavigate(nav)
-			}()
-		}
+		c.handleNotificationClick(result.Response.ID)
 	})
+}
+
+// mainWindowReadyForNotificationLocked 判断主窗口当前是否是可复用的已加载窗口（调用方须持有 c.mu）。
+// 已卸载成空白页或正在释放流程中的窗口都会在 ensureMainWindow 里整页重载，不能视作「已有窗口」。
+func (c *DesktopController) mainWindowReadyForNotificationLocked() bool {
+	win := c.mainWin
+	return win != nil && !c.mainWinBlank && c.closingAfterRelease != win && c.idleReleasingWin != win
+}
+
+// handleNotificationClick 处理点击原生系统通知：立即唤醒或重建主窗，并通过带参路由 + 事件双通道直达对应邮件/会话/验证码速递 Bot
+func (c *DesktopController) handleNotificationClick(notifID string) {
+	c.mu.Lock()
+	payload, ok := c.notifTargets[notifID]
+	delete(c.notifTargets, notifID)
+	lastRoute := c.cfg.LastRoute
+	hasExistingWin := c.mainWindowReadyForNotificationLocked()
+	c.mu.Unlock()
+
+	if !ok {
+		c.ensureMainWindow("")
+		return
+	}
+	prefRoute := effectiveWindowRoute(lastRoute)
+	initRoute := ""
+	nav := map[string]any{}
+	if payload.OTPCode != "" {
+		nav["chat"] = "otp_bot"
+		nav["route"] = "/tg"
+		if payload.MessageID > 0 {
+			initRoute = fmt.Sprintf("/tg?chat=otp&message_id=%d", payload.MessageID)
+		} else {
+			initRoute = "/tg?chat=otp"
+		}
+	} else if payload.MessageID > 0 || payload.SenderKey != "" {
+		nav["route"] = prefRoute
+		if !hasExistingWin {
+			if prefRoute == "/tg" {
+				q := url.Values{}
+				if strings.TrimSpace(payload.SenderKey) != "" {
+					q.Set("sender", strings.TrimSpace(payload.SenderKey))
+				}
+				if payload.MessageID > 0 {
+					q.Set("message_id", fmt.Sprintf("%d", payload.MessageID))
+				}
+				if enc := q.Encode(); enc != "" {
+					initRoute = "/tg?" + enc
+				} else {
+					initRoute = "/tg"
+				}
+			} else if payload.MessageID > 0 {
+				initRoute = fmt.Sprintf("/?ui=classic&message_id=%d", payload.MessageID)
+			}
+		}
+	}
+	if payload.MessageID > 0 {
+		nav["message_id"] = payload.MessageID
+	}
+	if payload.SenderKey != "" {
+		nav["sender_key"] = payload.SenderKey
+	}
+	c.ensureMainWindow(initRoute)
+	if len(nav) > 0 {
+		go func() {
+			// 若是从省内存销毁状态刚重建或跨视图切换的窗口，留出短暂挂载缓冲后再派发定位
+			time.Sleep(350 * time.Millisecond)
+			c.emitHostNavigate(nav)
+		}()
+	}
 }
 
 func buildDesktopNotificationOptions(goos string, notifID string, payload notify.DesktopNotifyPayload) notifications.NotificationOptions {

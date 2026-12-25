@@ -43,12 +43,12 @@ import {
 } from '../utils/animeMotion';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
-  createClassicThreadSnapshotCache,
   mergeClassicThreadMessagesDesc,
   type ClassicContactDrillTarget,
   type ClassicDetailViewMode,
   type ClassicThreadStyle,
 } from '../utils/classicContactView';
+import { createByteBudgetedClassicThreadCache } from '../utils/byteBudgetLru';
 import {
   ATTACHMENT_THUMB_HEIGHT_PRESETS,
   filterVisibleMessageAttachments,
@@ -99,11 +99,15 @@ import {
 import { MessageAttachmentTray } from './MessageAttachmentTray';
 import { SenderAvatar } from './SenderAvatar';
 import { EmptyStageMood } from './EmptyStageMood';
+import { setRenderScope } from '../utils/renderMemory';
 
 const THREAD_PAGE_SIZE = 16;
 const MAX_AUTO_FOCUS_PAGES = 4;
-// 模块级常驻 LRU 快照缓存：即使组件在「单封 ⇄ 聚合」间卸载重挂也能 0ms 秒开
-const classicThreadCache = createClassicThreadSnapshotCache<ChatBubbleMessage>(32);
+// 模块级常驻双上限字节预算快照缓存：即使组件在「单封 ⇄ 聚合」间卸载重挂也能 0ms 秒开
+const classicThreadCache = createByteBudgetedClassicThreadCache<ChatBubbleMessage>({
+  maxEntries: 12,
+  maxBytes: 8 * 1024 * 1024,
+});
 
 export function patchClassicThreadCacheMessage(
   msgId: number,
@@ -118,6 +122,12 @@ export function removeClassicThreadCacheMessage(msgId: number): void {
 
 export function clearClassicThreadCache(): void {
   classicThreadCache.clear();
+}
+
+export function pruneClassicThreadCacheExcept(
+  keepScopeKey?: string | null
+): number {
+  return classicThreadCache.pruneExcept(keepScopeKey);
 }
 
 export interface ClassicContactThreadViewProps {
@@ -265,6 +275,14 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const senderKey = contact?.senderKey?.trim().toLowerCase() || '';
   const scopeKey = `${senderKey}|${selectedAccountId}`;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+
+  // 切换联系人线程即把上一线程已渲染的正文整批释放。子组件的登记发生在被动 effect，
+  // 这里用 layout effect 先落地新作用域，避免误释放新线程刚挂载的正文。
+  useLayoutEffect(() => {
+    setRenderScope('classic:' + scopeKey);
+  }, [scopeKey]);
   const prevRevealedScopeRef = useRef<string>('');
 
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
@@ -308,6 +326,8 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (loadingDelayTimerRef.current) clearTimeout(loadingDelayTimerRef.current);
+      // 卸载时仅保留当前联系人会话快照，释放其余联系人缓存
+      classicThreadCache.pruneExcept(scopeKeyRef.current);
     };
   }, []);
 
