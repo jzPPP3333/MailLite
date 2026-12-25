@@ -2693,3 +2693,42 @@ func collectHostNavigateRoutes(jsLog []string) []string {
 	}
 	return routes
 }
+
+// 系统原生唤醒（Windows/Linux 任务栏恢复、Alt+Tab / Cmd+Tab）触发 WindowShow/WindowRestore/WindowFocus 时：
+// 若窗口已休眠卸载成空白页，必须自动按 LastRoute 重载并取消任何在途释放，防止三端白屏。
+func TestHandleMainWindowShownReloadsBlankAndCancelsRelease(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?sender=linnea.chen%40studio-nord.io"
+
+	var reloadedURLs []string
+	ctrl.setURLFn = func(_ *application.WebviewWindow, u string) {
+		reloadedURLs = append(reloadedURLs, u)
+	}
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.idleReleasingWin = win
+	ctrl.mu.Unlock()
+
+	ctrl.handleMainWindowShown(win)
+
+	if len(reloadedURLs) != 1 || reloadedURLs[0] != "http://127.0.0.1:18892/tg?sender=linnea.chen%40studio-nord.io" {
+		t.Fatalf("系统原生唤醒空白窗口应自动按 LastRoute 重载，实际=%v", reloadedURLs)
+	}
+	ctrl.mu.RLock()
+	stillBlank := ctrl.mainWinBlank
+	stillIdleReleasing := ctrl.idleReleasingWin != nil
+	ctrl.mu.RUnlock()
+	if stillBlank || stillIdleReleasing {
+		t.Fatalf("原生唤醒后应清除空白标记并取消在途释放，stillBlank=%v stillIdleReleasing=%v", stillBlank, stillIdleReleasing)
+	}
+
+	// 再次收到 WindowFocus 时（已非空白）不得重复重载
+	ctrl.handleMainWindowShown(win)
+	if len(reloadedURLs) != 1 {
+		t.Fatalf("非空白窗口再次聚焦不应重复 SetURL，实际=%v", reloadedURLs)
+	}
+}

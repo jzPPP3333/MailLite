@@ -121,7 +121,7 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		c.reloadMainWindowToCurrentBaseURL()
 	})
 
-	// 窗口可见性桥接：隐藏/最小化进入后台并调度渐进休眠，显示/恢复/聚焦回到前台
+	// 窗口可见性桥接：隐藏/最小化进入后台并调度渐进休眠，显示/恢复/聚焦回到前台（若已休眠为空白页则自动重载，防止系统原生唤醒出现白屏）
 	win.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
 		c.onWindowVisibilityChanged(false)
 	})
@@ -129,13 +129,13 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 		c.onWindowVisibilityChanged(false)
 	})
 	win.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
-		c.onWindowVisibilityChanged(true)
+		c.handleMainWindowShown(win)
 	})
 	win.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) {
-		c.onWindowVisibilityChanged(true)
+		c.handleMainWindowShown(win)
 	})
 	win.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
-		c.onWindowVisibilityChanged(true)
+		c.handleMainWindowShown(win)
 	})
 
 	// 监听全屏进入/退出：全屏时通知前端收拢左上角交通灯预留区，退出全屏时恢复并重申交通灯像素对齐
@@ -223,6 +223,32 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
 	c.onWindowVisibilityChanged(true)
 	return win
+}
+
+func (c *DesktopController) handleMainWindowShown(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	c.mu.Lock()
+	isMain := c.mainWin == win
+	blank := isMain && c.mainWinBlank
+	if isMain {
+		c.cancelInFlightReleaseLocked(win)
+		c.mainWinBlank = false
+	}
+	uiBase := c.uiBaseURL
+	lastRoute := c.cfg.LastRoute
+	c.mu.Unlock()
+
+	if blank && uiBase != "" {
+		targetURL, _ := mainWindowTargetURL(uiBase, lastRoute, "")
+		c.mu.Lock()
+		c.mainWinTargetURL = targetURL
+		c.mu.Unlock()
+		c.setWindowURL(win, targetURL)
+		log.Printf("[desktop] 窗口由系统原生唤醒（从已释放状态），自动重载地址：%s", targetURL)
+	}
+	c.onWindowVisibilityChanged(true)
 }
 
 func (c *DesktopController) refreshWindowTrafficLights() {
