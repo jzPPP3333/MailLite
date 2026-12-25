@@ -100,9 +100,13 @@ type DesktopController struct {
 	idleReleasingWin            *application.WebviewWindow
 	closingAfterRelease         *application.WebviewWindow
 	mainWinBlank                bool
+	mainWinTargetURL            string
+	releaseGen                  uint64
 	configWriteMu               sync.Mutex
 	execJSFn                    func(win *application.WebviewWindow, js string)
 	setURLFn                    func(win *application.WebviewWindow, url string)
+	showWinFn                   func(win *application.WebviewWindow)
+	hideWinFn                   func(win *application.WebviewWindow)
 	releaseStageDelayOverride   time.Duration
 	releaseBlankDelayOverride   time.Duration
 	releaseFreeDelayOverride    time.Duration
@@ -418,6 +422,8 @@ func (c *DesktopController) SetLastRoute(route string) {
 	if r == "" {
 		return
 	}
+	c.configWriteMu.Lock()
+	defer c.configWriteMu.Unlock()
 	c.mu.Lock()
 	c.cfg.LastRoute = r
 	cfgCopy := c.cfg
@@ -916,7 +922,7 @@ func (c *DesktopController) emitHostNavigate(target map[string]any) {
 	// 同时兼容附着/远程模式与新创建窗口：安全通过 JS CustomEvent 通知页面
 	if win != nil {
 		if raw, err := json.Marshal(target); err == nil {
-			win.ExecJS(fmt.Sprintf(`window.dispatchEvent(new CustomEvent("maillite:host-navigate", { detail: %s }));`, string(raw)))
+			c.execJSInWindow(win, fmt.Sprintf(`window.dispatchEvent(new CustomEvent("maillite:host-navigate", { detail: %s }));`, string(raw)))
 		}
 	}
 }

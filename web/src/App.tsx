@@ -1441,6 +1441,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       loadOverview();
     } catch {
       clearFocusMessageFromLocation();
+      // 邮件不存在或已被删除：清掉选中态，避免宿主恢复路由继续滞留失效的 message_id
+      if (seq === detailReqSeqRef.current) {
+        setSelectedMessageId(null);
+        setMobileReading(false);
+      }
     } finally {
       if (seq === detailReqSeqRef.current) {
         setLoadingDetail(false);

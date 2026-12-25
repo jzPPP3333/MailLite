@@ -67,14 +67,17 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 	if existing != nil {
 		c.mu.Lock()
 		blank := c.mainWinBlank
+		// 取消尚未完成的关窗/休眠释放：旧定时器不得再清空或隐藏本次重开的窗口
+		c.cancelInFlightReleaseLocked(existing)
 		c.mainWinBlank = false
+		c.mainWinTargetURL = targetURL
 		c.mu.Unlock()
 		if blank {
 			// 上次关闭时已卸载成空白页：按目标地址整页重新加载回应用界面
-			existing.SetURL(targetURL)
+			c.setWindowURL(existing, targetURL)
 			log.Printf("[desktop] 从已释放状态重开窗口，重新加载地址：%s", targetURL)
 		}
-		existing.Show()
+		c.showWindow(existing)
 		existing.Focus()
 		c.onWindowVisibilityChanged(true)
 		if initialRoute != "" && !blank {
@@ -204,16 +207,18 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 
 		// 默认 hide 模式：隐藏窗口秒开
 		e.Cancel()
-		win.Hide()
+		c.hideWindow(win)
 		c.onWindowVisibilityChanged(false)
 	})
 
 	c.mu.Lock()
 	c.mainWin = win
+	c.mainWinBlank = false
+	c.mainWinTargetURL = targetURL
 	c.mu.Unlock()
 
 	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
-	win.Show()
+	c.showWindow(win)
 	win.Focus()
 	syncMacTrafficLights(win, baseRoute, cfg.ClassicLayout)
 	c.onWindowVisibilityChanged(true)
@@ -242,41 +247,48 @@ func (c *DesktopController) toggleMainWindow() {
 	}
 	if win.IsVisible() {
 		c.saveWindowBounds(win)
-		win.Hide()
+		c.hideWindow(win)
 		c.onWindowVisibilityChanged(false)
 		return
 	}
-	c.mu.RLock()
+	c.mu.Lock()
 	blank := c.mainWinBlank
-	c.mu.RUnlock()
-	if blank {
+	releasing := c.cancelInFlightReleaseLocked(win)
+	c.mu.Unlock()
+	if blank || releasing {
 		c.ensureMainWindow("")
 		return
 	}
-	win.Show()
+	c.showWindow(win)
 	win.Focus()
 	c.onWindowVisibilityChanged(true)
 }
 
 func (c *DesktopController) openMainWindowAtRoute(route string) {
-	win := c.ensureMainWindow(route)
-	if win == nil {
+	normalized, ok := normalizeHostResumeRoute(route)
+	if !ok {
+		normalized = ""
+	}
+	win := c.ensureMainWindow(normalized)
+	if win == nil || normalized == "" {
 		return
 	}
-	baseRoute := strings.TrimSpace(route)
-	if qIdx := strings.IndexByte(baseRoute, '?'); qIdx >= 0 {
-		baseRoute = baseRoute[:qIdx]
+	// 完整保留带参路由（如 /tg?chat=otp），并在写锁内落盘，避免与前端随后的 UpdateHostPrefs 乱序互相覆盖
+	c.configWriteMu.Lock()
+	c.mu.Lock()
+	if c.cfg.LastRoute != normalized {
+		c.cfg.LastRoute = normalized
 	}
-	if baseRoute == "/" || baseRoute == "/tg" {
-		c.mu.Lock()
-		c.cfg.LastRoute = baseRoute
-		cfgCopy := c.cfg
-		paths := c.paths
-		c.mu.Unlock()
+	cfgCopy := c.cfg
+	paths := c.paths
+	c.mu.Unlock()
+	if paths.ConfigFile != "" {
 		_ = saveDesktopConfig(paths, cfgCopy)
-		c.applyWindowTheme(cfgCopy.Theme)
-		syncMacTrafficLights(win, baseRoute, cfgCopy.ClassicLayout)
 	}
+	c.configWriteMu.Unlock()
+
+	c.applyWindowTheme(cfgCopy.Theme)
+	syncMacTrafficLights(win, normalized, cfgCopy.ClassicLayout)
 }
 
 func (c *DesktopController) navigateWindowRoute(win *application.WebviewWindow, route string) {
@@ -286,13 +298,43 @@ func (c *DesktopController) navigateWindowRoute(win *application.WebviewWindow, 
 	c.emitHostNavigate(map[string]any{"route": route})
 }
 
+// mainWindowReloadTarget 返回主窗口应恢复的完整地址：优先使用最近一次显式打开时记录的目标，
+// 否则按 uiBaseURL + LastRoute 重新拼装（保留会话/邮件参数）。
+func (c *DesktopController) mainWindowReloadTarget() string {
+	c.mu.RLock()
+	target := strings.TrimSpace(c.mainWinTargetURL)
+	base := c.uiBaseURL
+	lastRoute := c.cfg.LastRoute
+	c.mu.RUnlock()
+	if target != "" {
+		return target
+	}
+	if base == "" {
+		return ""
+	}
+	target, _ = mainWindowTargetURL(base, lastRoute, "")
+	return target
+}
+
+func (c *DesktopController) reloadMainWindowTargetURL() {
+	c.mu.RLock()
+	win := c.mainWin
+	c.mu.RUnlock()
+	target := c.mainWindowReloadTarget()
+	if win != nil && target != "" {
+		c.setWindowURL(win, target)
+	}
+}
+
 func (c *DesktopController) reloadMainWindowToCurrentBaseURL() {
 	c.mu.RLock()
 	win := c.mainWin
 	base := c.uiBaseURL
+	lastRoute := c.cfg.LastRoute
 	c.mu.RUnlock()
 	if win != nil && base != "" {
-		win.SetURL(base)
+		targetURL, _ := mainWindowTargetURL(base, lastRoute, "")
+		c.setWindowURL(win, targetURL)
 	}
 }
 
@@ -305,6 +347,8 @@ func (c *DesktopController) saveWindowBounds(win *application.WebviewWindow) {
 	if w < 960 || h < 640 {
 		return
 	}
+	c.configWriteMu.Lock()
+	defer c.configWriteMu.Unlock()
 	c.mu.Lock()
 	c.cfg.Bounds = WindowBounds{
 		X:      x,

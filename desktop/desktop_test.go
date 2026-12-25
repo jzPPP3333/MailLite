@@ -2142,8 +2142,12 @@ func TestBeginWebviewReleaseUnloadsFrontendThenBlanksPage(t *testing.T) {
 		steps = append(steps, "blank")
 	}
 
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mu.Unlock()
 	done := make(chan struct{})
-	ctrl.beginWebviewRelease(&application.WebviewWindow{}, "close", func() {
+	ctrl.beginWebviewRelease(win, "close", func() {
 		mu.Lock()
 		steps = append(steps, "close")
 		mu.Unlock()
@@ -2242,9 +2246,9 @@ func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		ctrl.mu.RLock()
-		blank := ctrl.mainWinBlank
+		finished := ctrl.mainWinBlank && ctrl.closingAfterRelease == nil
 		ctrl.mu.RUnlock()
-		if blank {
+		if finished {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -2330,4 +2334,362 @@ func TestMainWindowTargetURLRestoresLastFullRoute(t *testing.T) {
 	if strings.Contains(u, "evil.example") {
 		t.Fatalf("非法双斜杠路由不得拼入目标地址，实际=%q", u)
 	}
+}
+
+// 关窗释放的 580ms 窗口期内重开窗口：必须取消在途释放，旧定时器不得再清空或隐藏刚打开的窗口。
+func TestReopenCancelsInFlightWebviewReleaseBeforeStage(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseStageDelayOverride = 40 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 40 * time.Millisecond
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+
+	var mu sync.Mutex
+	var steps []string
+	record := func(step string) {
+		mu.Lock()
+		steps = append(steps, step)
+		mu.Unlock()
+	}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		switch {
+		case strings.Contains(js, "release_memory"):
+			record("release")
+		case strings.Contains(js, "replaceChildren"):
+			record("strip")
+		}
+	}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		record("url:" + target)
+	}
+	ctrl.showWinFn = func(_ *application.WebviewWindow) { record("show") }
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) { record("hide") }
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.closingAfterRelease = win
+	ctrl.mu.Unlock()
+
+	ctrl.unloadMainWindowToReuse(win, "close")
+	// 180ms 尚未到点就重新打开窗口
+	ctrl.ensureMainWindow("")
+	time.Sleep(200 * time.Millisecond)
+
+	mu.Lock()
+	got := strings.Join(steps, ",")
+	mu.Unlock()
+	if got != "release,show" {
+		t.Fatalf("重开后应只保留释放广播与显示窗口，不得继续清页或隐藏，实际步骤=%s", got)
+	}
+	ctrl.mu.Lock()
+	blank := ctrl.mainWinBlank
+	busy := ctrl.closingAfterRelease != nil
+	ctrl.mu.Unlock()
+	if blank || busy {
+		t.Fatalf("重开后应复位空白标记与释放繁忙态：blank=%v busy=%v", blank, busy)
+	}
+}
+
+// 页面已被清空（180ms 阶段已执行）但尚未隐藏（400ms 阶段未到）时重开：应取消隐藏并按完整路由重新加载。
+func TestReopenBetweenStageAndHideRestoresWindow(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.releaseStageDelayOverride = 20 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 150 * time.Millisecond
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?sender=linnea.chen%40studio-nord.io"
+
+	var mu sync.Mutex
+	var steps []string
+	record := func(step string) {
+		mu.Lock()
+		steps = append(steps, step)
+		mu.Unlock()
+	}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		switch {
+		case strings.Contains(js, "release_memory"):
+			record("release")
+		case strings.Contains(js, "replaceChildren"):
+			record("strip")
+		}
+	}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		record("url:" + target)
+	}
+	ctrl.showWinFn = func(_ *application.WebviewWindow) { record("show") }
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) { record("hide") }
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.idleReleasingWin = win
+	ctrl.windowVisible = false
+	ctrl.windowVisibilityKnown = true
+	ctrl.mu.Unlock()
+
+	ctrl.unloadMainWindowToReuse(win, "idle")
+	if !waitForCondition(func() bool {
+		ctrl.mu.RLock()
+		defer ctrl.mu.RUnlock()
+		return ctrl.mainWinBlank
+	}, time.Second) {
+		t.Fatal("清空 DOM 前应先把窗口标记为空白页")
+	}
+
+	// 隐藏定时器到点前重新打开窗口
+	ctrl.ensureMainWindow("")
+	time.Sleep(260 * time.Millisecond)
+
+	mu.Lock()
+	got := strings.Join(steps, ",")
+	mu.Unlock()
+	if strings.Contains(got, "hide") {
+		t.Fatalf("重开后旧定时器不得隐藏窗口，实际步骤=%s", got)
+	}
+	if !strings.Contains(got, "url:http://127.0.0.1:18892/tg?sender=linnea.chen%40studio-nord.io") {
+		t.Fatalf("重开空白窗口应按最近路由整页重载，实际步骤=%s", got)
+	}
+	if !strings.HasSuffix(got, "show") {
+		t.Fatalf("重开窗口应以显示收尾，实际步骤=%s", got)
+	}
+	ctrl.mu.Lock()
+	blank := ctrl.mainWinBlank
+	busy := ctrl.idleReleasingWin != nil
+	visible := ctrl.windowVisible
+	ctrl.mu.Unlock()
+	if blank || busy || !visible {
+		t.Fatalf("重开后状态应恢复为可见且非释放中：blank=%v busy=%v visible=%v", blank, busy, visible)
+	}
+}
+
+// 窗口已卸载成空白页时点击普通新邮件通知：应按 ui=classic 目标地址整页重载并派发定位事件，而不是回到旧路由。
+func TestNotificationClickFromBlankWindowLoadsClassicMessageRoute(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/?ui=classic&message_id=3"
+
+	var mu sync.Mutex
+	var urls []string
+	var jsLog []string
+	ctrl.showWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		mu.Lock()
+		urls = append(urls, target)
+		mu.Unlock()
+	}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		mu.Lock()
+		jsLog = append(jsLog, js)
+		mu.Unlock()
+	}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.notifTargets["n-blank"] = notify.DesktopNotifyPayload{MessageID: 8, Title: "new mail"}
+	ctrl.mu.Unlock()
+
+	ctrl.handleNotificationClick("n-blank")
+
+	ctrl.mu.RLock()
+	blank := ctrl.mainWinBlank
+	ctrl.mu.RUnlock()
+	if blank {
+		t.Fatal("重载后应清除空白页标记")
+	}
+	mu.Lock()
+	gotURLs := append([]string(nil), urls...)
+	mu.Unlock()
+	wantURL := "http://127.0.0.1:18892/?ui=classic&message_id=8"
+	if len(gotURLs) == 0 || gotURLs[len(gotURLs)-1] != wantURL {
+		t.Fatalf("空白窗口通知点击应整页重载到 %q，实际=%v", wantURL, gotURLs)
+	}
+	if !waitForCondition(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, js := range jsLog {
+			if strings.Contains(js, "maillite:host-navigate") && strings.Contains(js, `"message_id":8`) {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second) {
+		t.Fatal("应派发携带 message_id 的宿主定位事件")
+	}
+}
+
+// 休眠释放进行中点击普通新邮件通知：视作无可用窗口，按带参路由导航且取消在途释放。
+func TestNotificationClickDuringIdleReleaseNavigatesWithRoute(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?sender=old%40example.com"
+	ctrl.releaseStageDelayOverride = 30 * time.Millisecond
+	ctrl.releaseBlankDelayOverride = 30 * time.Millisecond
+
+	var mu sync.Mutex
+	var jsLog []string
+	ctrl.showWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, _ string) {}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
+		mu.Lock()
+		jsLog = append(jsLog, js)
+		mu.Unlock()
+	}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.idleReleasingWin = win
+	ctrl.notifTargets["n-release"] = notify.DesktopNotifyPayload{SenderKey: "new@example.com", MessageID: 9}
+	ctrl.mu.Unlock()
+
+	ctrl.handleNotificationClick("n-release")
+	time.Sleep(120 * time.Millisecond)
+
+	mu.Lock()
+	copied := append([]string(nil), jsLog...)
+	mu.Unlock()
+	joined := strings.Join(copied, "\n")
+	if strings.Contains(joined, "replaceChildren") || strings.Contains(joined, "about:blank") {
+		t.Fatalf("通知唤醒后不得继续执行释放清页，实际 JS=%s", joined)
+	}
+	routes := collectHostNavigateRoutes(copied)
+	found := false
+	for _, route := range routes {
+		if route == "/tg?message_id=9&sender=new%40example.com" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("应通过带参路由直达新邮件所在会话，实际路由=%v JS=%s", routes, joined)
+	}
+	ctrl.mu.Lock()
+	busy := ctrl.idleReleasingWin != nil
+	ctrl.mu.Unlock()
+	if busy {
+		t.Fatal("通知唤醒应取消在途休眠释放")
+	}
+}
+
+// 菜单/托盘按带参路由打开窗口：LastRoute 必须完整保留参数并落盘，不能截断成基础路由。
+func TestOpenMainWindowAtRouteKeepsFullRouteAndPersists(t *testing.T) {
+	tmp := t.TempDir()
+	cfgFile := filepath.Join(tmp, "desktop.json")
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: cfgFile}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.showWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, _ string) {}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mu.Unlock()
+
+	ctrl.openMainWindowAtRoute("/tg?chat=otp")
+	if got := ctrl.LastRoute(); got != "/tg?chat=otp" {
+		t.Fatalf("按带参路由打开后 LastRoute 不应被截断，实际=%q", got)
+	}
+	raw, err := os.ReadFile(cfgFile)
+	if err != nil {
+		t.Fatalf("应持久化桌面配置: %v", err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatalf("解析桌面配置失败: %v", err)
+	}
+	if saved["last_route"] != "/tg?chat=otp" {
+		t.Fatalf("落盘配置应保留完整带参路由，实际=%v", saved["last_route"])
+	}
+}
+
+// WebContent 崩溃重载 / 切换后端后重载：必须按 LastRoute 恢复完整参数，而不是只回到基础地址。
+func TestReloadMainWindowRestoresLastRouteParams(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?chat=otp"
+
+	var mu sync.Mutex
+	var urls []string
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		mu.Lock()
+		urls = append(urls, target)
+		mu.Unlock()
+	}
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mu.Unlock()
+
+	ctrl.reloadMainWindowToCurrentBaseURL()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(urls) != 1 || urls[0] != "http://127.0.0.1:18892/tg?chat=otp" {
+		t.Fatalf("重载应恢复 LastRoute 的完整参数，实际=%v", urls)
+	}
+}
+
+// 空白窗口 + 最近路由为 TeleMail：普通新邮件通知应整页重载到带 sender/message_id 的 /tg 地址。
+func TestNotificationClickFromBlankWindowBuildsTGInitRoute(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg?sender=old%40example.com"
+
+	var mu sync.Mutex
+	var urls []string
+	ctrl.showWinFn = func(_ *application.WebviewWindow) {}
+	ctrl.setURLFn = func(_ *application.WebviewWindow, target string) {
+		mu.Lock()
+		urls = append(urls, target)
+		mu.Unlock()
+	}
+	ctrl.execJSFn = func(_ *application.WebviewWindow, _ string) {}
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.notifTargets["n-tg"] = notify.DesktopNotifyPayload{SenderKey: "new@example.com", MessageID: 9}
+	ctrl.mu.Unlock()
+
+	ctrl.handleNotificationClick("n-tg")
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := "http://127.0.0.1:18892/tg?message_id=9&sender=new%40example.com"
+	if len(urls) == 0 || urls[len(urls)-1] != want {
+		t.Fatalf("空白窗口通知点击应整页重载到 %q，实际=%v", want, urls)
+	}
+}
+
+// collectHostNavigateRoutes 从记录下来的注入脚本中解析 host-navigate 事件的 route 字段。
+func collectHostNavigateRoutes(jsLog []string) []string {
+	var routes []string
+	for _, js := range jsLog {
+		const marker = "{ detail: "
+		idx := strings.Index(js, marker)
+		if idx < 0 || !strings.Contains(js, "maillite:host-navigate") {
+			continue
+		}
+		rest := js[idx+len(marker):]
+		if end := strings.LastIndex(rest, " }));"); end >= 0 {
+			rest = rest[:end]
+		}
+		var detail map[string]any
+		if err := json.Unmarshal([]byte(rest), &detail); err != nil {
+			continue
+		}
+		if r, ok := detail["route"].(string); ok {
+			routes = append(routes, r)
+		}
+	}
+	return routes
 }

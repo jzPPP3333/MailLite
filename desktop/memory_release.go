@@ -48,19 +48,65 @@ func (c *DesktopController) execJSInWindow(win *application.WebviewWindow, js st
 // 即使这个 WebView 日后被 WebKit 重载，也只会加载一个空白页（实测约 14 MB），不会把应用重新拉起来。
 const blankWindowURL = "about:blank"
 
-// blankWindowPage 把窗口原生导航到 about:blank，让旧页面被替换。
-func (c *DesktopController) blankWindowPage(win *application.WebviewWindow) {
-	if win == nil {
+// setWindowURL 把窗口原生导航到指定地址，测试中可替换为记录器。
+func (c *DesktopController) setWindowURL(win *application.WebviewWindow, url string) {
+	if win == nil || url == "" {
 		return
 	}
 	c.mu.RLock()
 	fn := c.setURLFn
 	c.mu.RUnlock()
 	if fn != nil {
-		fn(win, blankWindowURL)
+		fn(win, url)
 		return
 	}
-	win.SetURL(blankWindowURL)
+	win.SetURL(url)
+}
+
+// blankWindowPage 把窗口原生导航到 about:blank，让旧页面被替换。
+func (c *DesktopController) blankWindowPage(win *application.WebviewWindow) {
+	c.setWindowURL(win, blankWindowURL)
+}
+
+// showWindow / hideWindow 统一封装窗口显隐，测试中可替换为记录器。
+func (c *DesktopController) showWindow(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	c.mu.RLock()
+	fn := c.showWinFn
+	c.mu.RUnlock()
+	if fn != nil {
+		fn(win)
+		return
+	}
+	win.Show()
+}
+
+func (c *DesktopController) hideWindow(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	c.mu.RLock()
+	fn := c.hideWinFn
+	c.mu.RUnlock()
+	if fn != nil {
+		fn(win)
+		return
+	}
+	win.Hide()
+}
+
+// cancelInFlightReleaseLocked 取消尚未完成的 WebView 释放回调（调用方须持有 c.mu）。
+// 返回 true 表示确实取消了一次在途释放；重开窗口前必须调用，避免旧定时器清空或隐藏刚打开的窗口。
+func (c *DesktopController) cancelInFlightReleaseLocked(win *application.WebviewWindow) bool {
+	if win == nil || (c.closingAfterRelease != win && c.idleReleasingWin != win) {
+		return false
+	}
+	c.releaseGen++
+	c.closingAfterRelease = nil
+	c.idleReleasingWin = nil
+	return true
 }
 
 func (c *DesktopController) releaseStageDelays() (stage, blank time.Duration) {
@@ -82,21 +128,62 @@ func (c *DesktopController) releaseStageDelays() (stage, blank time.Duration) {
 // beginWebviewRelease 分两阶段释放窗口内存：先让前端卸载正文，再把页面换成空白页，
 // 最后回调 done（通常用于放行关闭或销毁窗口）。
 func (c *DesktopController) beginWebviewRelease(win *application.WebviewWindow, reason string, done func()) {
-	if win == nil {
+	c.beginWebviewReleaseTracked(win, reason, func(uint64) {
 		if done != nil {
 			done()
 		}
+	})
+}
+
+// beginWebviewReleaseTracked 与 beginWebviewRelease 相同，但把本次释放的代次号传给 done，
+// 便于调用方在收尾（隐藏窗口）前再次确认释放仍未被重开窗口取消。
+func (c *DesktopController) beginWebviewReleaseTracked(win *application.WebviewWindow, reason string, done func(gen uint64)) {
+	if win == nil {
+		if done != nil {
+			done(0)
+		}
 		return
 	}
+	c.mu.Lock()
+	c.releaseGen++
+	gen := c.releaseGen
+	c.mu.Unlock()
+
 	c.execJSInWindow(win, releaseMemoryJS)
 	stage, blank := c.releaseStageDelays()
 	time.AfterFunc(stage, func() {
+		c.mu.Lock()
+		if c.releaseGen != gen || c.mainWin != win {
+			c.mu.Unlock()
+			return
+		}
+		// 清空 DOM 之前就标记为空白页：此后任何重开都会走整页重新加载并取消本次释放
+		c.mainWinBlank = true
+		c.mu.Unlock()
+
 		c.execJSInWindow(win, stripDocumentJS)
 		c.blankWindowPage(win)
-		time.AfterFunc(blank, func() {
-			if done != nil {
-				done()
+
+		// 若清页过程中窗口已被重开（代次被取消），按重开时的目标地址重新加载，避免停在空白页
+		c.mu.RLock()
+		stale := c.releaseGen != gen
+		sameWin := c.mainWin == win
+		c.mu.RUnlock()
+		if stale {
+			if sameWin {
+				c.reloadMainWindowTargetURL()
 			}
+			return
+		}
+
+		time.AfterFunc(blank, func() {
+			c.mu.Lock()
+			current := c.releaseGen == gen && c.mainWin == win
+			c.mu.Unlock()
+			if !current || done == nil {
+				return
+			}
+			done(gen)
 		})
 	})
 	log.Printf("[desktop] 已请求页面释放已渲染正文与缓存（%s）", reason)
@@ -144,15 +231,27 @@ func (c *DesktopController) unloadMainWindowToReuse(win *application.WebviewWind
 	if win == nil {
 		return
 	}
-	c.beginWebviewRelease(win, reason, func() {
+	c.beginWebviewReleaseTracked(win, reason, func(gen uint64) {
 		c.mu.Lock()
+		if c.releaseGen != gen || c.mainWin != win {
+			c.mu.Unlock()
+			return
+		}
 		c.closingAfterRelease = nil
 		c.idleReleasingWin = nil
-		if c.mainWin == win {
-			c.mainWinBlank = true
-		}
+		c.mainWinBlank = true
 		c.mu.Unlock()
-		win.Hide()
+
+		c.hideWindow(win)
+		// 若隐藏期间窗口已被重开（代次被取消），立即恢复显示，避免刚打开的窗口消失
+		c.mu.Lock()
+		reopened := c.releaseGen != gen
+		c.mu.Unlock()
+		if reopened {
+			c.showWindow(win)
+			c.onWindowVisibilityChanged(true)
+			return
+		}
 		c.onWindowVisibilityChanged(false)
 		log.Printf("[desktop] 已卸载界面 WebView 页面并隐藏窗口（%s），重开时恢复原路由", reason)
 	})
