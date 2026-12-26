@@ -1752,6 +1752,68 @@ func TestRequestGracefulQuitStopsBackendBeforeWailsQuitAndGuardsHungQuit(t *test
 	}
 }
 
+func TestRequestGracefulQuitHidesWindowOnDelayedUpdateAndGuardsPostQuitHang(t *testing.T) {
+	dir := t.TempDir()
+	paths := DesktopPaths{
+		ConfigFile:     filepath.Join(dir, "desktop.json"),
+		DefaultDataDir: dir,
+	}
+
+	// 1. 验证 delay > 0（自动更新重启）在停机前会先有界隐藏主窗；
+	//    且当 Wails Quit() 像 Windows 一样投递 WM_QUIT 立即返回后，若主循环仍未结束，
+	//    收尾看门狗会按时触发 forceExitFn(0)，杜绝「未响应」灰窗滞留阻塞更新替换。
+	ctrl := newDesktopController(paths, dir)
+	ctrl.mainWin = &application.WebviewWindow{}
+	ctrl.postQuitForceExitOverride = 60 * time.Millisecond
+
+	var hideCalls atomic.Int32
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) {
+		hideCalls.Add(1)
+	}
+	quitCalled := make(chan struct{}, 1)
+	ctrl.quitAppFn = func() {
+		// 模拟 Windows Wails Quit() 投递 WM_QUIT 后立刻返回，但主消息循环/ExitProcess 滞留
+		quitCalled <- struct{}{}
+	}
+	exitCodeCh := make(chan int, 1)
+	ctrl.forceExitFn = func(code int) {
+		exitCodeCh <- code
+	}
+
+	ctrl.requestGracefulQuit(25*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond)
+
+	select {
+	case <-quitCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("延迟退出未触发 quitAppFn")
+	}
+	if hideCalls.Load() != 1 {
+		t.Fatalf("自动更新延迟退出时必须在停机前隐藏主窗一次，实际=%d", hideCalls.Load())
+	}
+	select {
+	case code := <-exitCodeCh:
+		if code != 0 {
+			t.Fatalf("Quit 返回后滞留兜底退出码应为 0，实际=%d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("当 Wails Quit() 立即返回但进程滞留时，收尾硬退出看门狗未触发")
+	}
+
+	// 2. 验证即使 hideWinFn 阻塞卡死，hideWindowBounded 也能在有界超时内放行，绝不阻塞退出流程
+	ctrlBlockedHide := newDesktopController(paths, dir)
+	ctrlBlockedHide.mainWin = &application.WebviewWindow{}
+	hideBlockCh := make(chan struct{})
+	defer close(hideBlockCh)
+	ctrlBlockedHide.hideWinFn = func(_ *application.WebviewWindow) {
+		<-hideBlockCh
+	}
+	start := time.Now()
+	ctrlBlockedHide.hideWindowBounded(ctrlBlockedHide.mainWin, 40*time.Millisecond)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("hideWindowBounded 超时放行过慢: %v", elapsed)
+	}
+}
+
 type stubNotifyBackend struct {
 	onSend func()
 }

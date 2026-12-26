@@ -87,8 +87,9 @@ type DesktopController struct {
 	notifyBackendOverride desktopNotificationBackend
 	serviceUninstaller    func() error
 	serviceStatusGetter   func() service.Status
-	quitAppFn             func()
-	forceExitFn           func(int)
+	quitAppFn                 func()
+	forceExitFn               func(int)
+	postQuitForceExitOverride time.Duration
 
 	// 窗口可见性与两级渐进休眠状态（均受 c.mu 保护）
 	windowVisible               bool
