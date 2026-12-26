@@ -10,6 +10,7 @@ import (
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
 )
@@ -298,16 +299,18 @@ func (s *Server) handleImportAccountsBackup(w http.ResponseWriter, r *http.Reque
 		}
 		if s.manager != nil && len(reloadIDs) > 0 {
 			mgr := s.manager
-			go func(ids []int64) {
+			ids := reloadIDs
+			obs.Go(nil, "backup_reload_accounts", func() {
 				sem := make(chan struct{}, 4)
 				for _, id := range ids {
 					sem <- struct{}{}
-					go func(targetID int64) {
+					targetID := id
+					obs.Go(nil, "backup_reload_account", func() {
 						defer func() { <-sem }()
 						mgr.ReloadAccount(targetID)
-					}(id)
+					})
 				}
-			}(reloadIDs)
+			})
 		}
 		if s.hub != nil {
 			if counts, cErr := s.store.GetOverviewCounts(); cErr == nil {

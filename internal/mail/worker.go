@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -16,6 +16,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapclient"
 
 	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -474,13 +475,13 @@ func runWithConnTimeout(ctx context.Context, rawConn net.Conn, timeout time.Dura
 		timedOut.Store(true)
 		_ = rawConn.Close()
 	})
-	go func() {
+	obs.Go(nil, "imap_conn_close_watch", func() {
 		select {
 		case <-done:
 		case <-ctx.Done():
 			_ = rawConn.Close()
 		}
-	}()
+	})
 
 	_ = rawConn.SetDeadline(time.Now().Add(timeout))
 	err := fn()
@@ -505,7 +506,7 @@ func runWithConnTimeout(ctx context.Context, rawConn net.Conn, timeout time.Dura
 func (w *AccountWorker) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	w.cancel = cancel
-	go w.loop(ctx)
+	obs.GoCritical(nil, "account_worker_loop", func() { w.loop(ctx) })
 }
 
 func (w *AccountWorker) Stop() {
@@ -887,7 +888,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 			return
 		}
 		if errors.Is(err, errRetryWithoutBodyStructure) {
-			log.Printf("[worker:%s] 检测到远端非标 IMAP 结构响应，已切换容错降级重连", acc.Email)
+			slog.Warn("worker_nonstandard_imap_structure_fallback", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email))
 			backoff = time.Second
 			continue
 		}
@@ -904,7 +905,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 		// 鉴权/密码错误熔断保护：立即停止自动定时重试，防止连续撞库触发腾讯/网易/Google 频率封禁
 		if IsAuthFailure(err) {
 			fusedMsg := friendlyErr + " 【已触发鉴权熔断：暂停后台自动重试防锁号，修改密码或手动点刷新后恢复】"
-			log.Printf("[worker:%s] 触发鉴权熔断: %s", acc.Email, fusedMsg)
+			slog.Error("worker_auth_circuit_breaker_triggered", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "err", fusedMsg)
 			w.updateStatusIfChanged("error", fusedMsg, false, false)
 
 			select {
@@ -936,7 +937,7 @@ func (w *AccountWorker) loop(ctx context.Context) {
 			}
 		}
 
-		log.Printf("[worker:%s] 会话中断 (%v)，将在 %s 后重连", acc.Email, friendlyErr, backoff)
+		slog.Warn("worker_session_interrupted", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "err", friendlyErr, "backoff", backoff.String())
 
 		w.updateStatusIfChanged("error", friendlyErr, false, false)
 
@@ -1016,13 +1017,13 @@ func (w *AccountWorker) dialAndAuthenticateSession(
 		}
 		w.setActiveConn(rawConn)
 		sessionDone := make(chan struct{})
-		go func() {
+		obs.Go(nil, "imap_session_close_watch", func() {
 			select {
 			case <-sessionDone:
 			case <-ctx.Done():
 				_ = rawConn.Close()
 			}
-		}()
+		})
 		cleanup := func() {
 			close(sessionDone)
 			w.clearActiveConn(rawConn)
@@ -1511,7 +1512,7 @@ func (w *AccountWorker) waitInIdle(
 
 	stopIdleDone := make(chan struct{})
 	helperDone := make(chan struct{})
-	go func() {
+	obs.Go(nil, "imap_idle_keepalive", func() {
 		defer close(helperDone)
 		timer := time.NewTimer(keepalive)
 		defer timer.Stop()
@@ -1535,7 +1536,7 @@ func (w *AccountWorker) waitInIdle(
 		case <-time.After(10 * time.Second):
 		}
 		watchdog.Stop()
-	}()
+	})
 
 	waitErr := idleCmd.Wait()
 	close(stopIdleDone)

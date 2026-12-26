@@ -37,6 +37,10 @@ import {
 } from '../../components/AttachmentPreviewModal';
 import { VideoThumbnailPreview } from '../../components/VideoThumbnailPreview';
 import {
+  FeedbackDiagnosticControl,
+  isDiagnosticLogFile,
+} from '../../components/FeedbackDiagnosticControl';
+import {
   FeedbackVersionPicker,
   useFeedbackVersionState,
 } from '../../components/FeedbackVersionPicker';
@@ -367,8 +371,17 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
       const targetIdentity = chatIdentity;
       const draftKey = getReplyDockDraftKey(targetIdentity);
-      const cachedFiles =
+      const targetIsOfficial =
+        activeChat.kind === 'sender'
+          ? isOfficialFeedbackEmail(
+              activeChat.senderAddress || activeChat.senderKey
+            )
+          : false;
+      const rawCachedFiles =
         defaultDraftAttachmentStore.getMemoryFiles(draftKey) || [];
+      const cachedFiles = targetIsOfficial
+        ? rawCachedFiles
+        : rawCachedFiles.filter((f) => !isDiagnosticLogFile(f));
       setReplyFiles(cachedFiles);
 
       const saved = readReplyDockDraft(targetIdentity);
@@ -385,11 +398,14 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
             ) {
               return;
             }
-            if (restored.length > 0) {
+            const usable = targetIsOfficial
+              ? restored
+              : restored.filter((f) => !isDiagnosticLogFile(f));
+            if (usable.length > 0) {
               setReplyFiles((prev) =>
                 prev.length > 0
-                  ? deduplicateAttachmentFiles(restored, prev)
-                  : restored
+                  ? deduplicateAttachmentFiles(usable, prev)
+                  : usable
               );
             }
           })
@@ -587,6 +603,18 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       return next;
     });
   };
+
+  // 收件人切离官方反馈邮箱时自动移除诊断日志附件（会话切换由上方草稿恢复逻辑处理）
+  const prevReplyChatIdentityRef = useRef(chatIdentity);
+  useEffect(() => {
+    const switched = prevReplyChatIdentityRef.current !== chatIdentity;
+    prevReplyChatIdentityRef.current = chatIdentity;
+    if (switched || isOfficialFeedbackTarget) return;
+    if (!replyFiles.some(isDiagnosticLogFile)) return;
+    applyReplyFilesUpdate((prev) =>
+      prev.filter((f) => !isDiagnosticLogFile(f))
+    );
+  }, [chatIdentity, isOfficialFeedbackTarget, replyFiles]);
 
   const appendIncomingReplyFiles = (incoming: File[]) => {
     if (incoming.length === 0) return;
@@ -1301,8 +1329,53 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                 className="flex-1 min-w-0 py-0.5 bg-transparent text-[13px] font-medium text-[#1d1d1f] dark:text-tg-text placeholder:font-normal placeholder:text-[#8e8e93] outline-none"
               />
 
-              {(routeBadge.visible || Boolean(onOpenComposeWithDraft)) && (
+              {(routeBadge.visible ||
+                Boolean(onOpenComposeWithDraft) ||
+                isOfficialFeedbackTarget) && (
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {isOfficialFeedbackTarget && (
+                    <FeedbackDiagnosticControl
+                      key={chatIdentity}
+                      attached={replyFiles.some(isDiagnosticLogFile)}
+                      onAttachFile={(diagFile) => {
+                        const baseFiles = latestReplyFilesRef.current.filter(
+                          (f) => !isDiagnosticLogFile(f)
+                        );
+                        const { accepted, reason } =
+                          validateOutgoingAttachmentAddition(
+                            baseFiles,
+                            [diagFile],
+                            MAX_OUTGOING_ATTACHMENT_BYTES,
+                            { maxCount: MAX_OUTGOING_ATTACHMENT_COUNT }
+                          );
+                        if (accepted.length === 0) {
+                          setSendErr(
+                            reason === 'too_many_files'
+                              ? tr(
+                                  `单封邮件最多添加 ${MAX_OUTGOING_ATTACHMENT_COUNT} 个附件，请先移除部分附件后再附带诊断日志`,
+                                  `Up to ${MAX_OUTGOING_ATTACHMENT_COUNT} attachments allowed; remove one before attaching diagnostic logs`
+                                )
+                              : tr(
+                                  '邮件附件总大小超过 20 MB 限制，无法附带诊断日志',
+                                  'Total attachments exceed 20 MB; cannot attach diagnostic logs'
+                                )
+                          );
+                          return;
+                        }
+                        if (sendErr) setSendErr('');
+                        applyReplyFilesUpdate((prev) => [
+                          ...prev.filter((f) => !isDiagnosticLogFile(f)),
+                          accepted[0],
+                        ]);
+                      }}
+                      onDetachFile={() =>
+                        applyReplyFilesUpdate((prev) =>
+                          prev.filter((f) => !isDiagnosticLogFile(f))
+                        )
+                      }
+                      size="xs"
+                    />
+                  )}
                   {routeBadge.visible && (
                     <div ref={routeMenuWrapRef} className="relative">
                       <button

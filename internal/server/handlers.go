@@ -13,6 +13,7 @@ import (
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
 )
@@ -271,6 +272,15 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
+	if status >= http.StatusInternalServerError {
+		obs.RecordServerError(w, status, msg)
+		payload := map[string]any{"error": msg}
+		if reqID := obs.RequestIDFromWriter(w); reqID != "" {
+			payload["request_id"] = reqID
+		}
+		writeJSON(w, status, payload)
+		return
+	}
 	writeJSON(w, status, map[string]any{
 		"error": msg,
 	})

@@ -271,17 +271,7 @@ const RootRouter: React.FC = () => {
         startViewTransition?: (cb: () => void) => ViewTransitionLike;
       };
 
-      // 实测：当前工作台约 6000 节点，startViewTransition 在旧/新快照捕获时各触发一次全量样式重算（约 90ms/次），
-      // 叠加 clip-path 光圈逐帧栅格化还会再掉一帧，切回邮箱时首帧延迟可达 230–280ms。
-      // 重 DOM 页面改用下方合成器级 opacity/transform 兜底过渡（仅约 1 次挂载任务），轻量页面仍保留光学光圈。
-      const WORKBENCH_VT_MAX_DOM_ELEMENTS = 2500;
-      const domTooHeavyForViewTransition =
-        document.getElementsByTagName('*').length > WORKBENCH_VT_MAX_DOM_ELEMENTS;
-
-      if (
-        !domTooHeavyForViewTransition &&
-        typeof docWithVT.startViewTransition === 'function'
-      ) {
+      if (typeof docWithVT.startViewTransition === 'function') {
         const supportsClipCircle =
           typeof CSS !== 'undefined' &&
           typeof CSS.supports === 'function' &&
@@ -364,7 +354,7 @@ const RootRouter: React.FC = () => {
       setIsTG(nextIsTG);
       setFallbackSwitchSeq((s) => s + 1);
     },
-    [cancelActiveVTAnimations]
+    [cancelActiveVTAnimations, scheduleWorkbenchVtAttrCleanup]
   );
 
   // 不支持 ViewTransition 的旧版引擎单实例合成器显影兜底（结束与中断严格 revert 归零内联样式）

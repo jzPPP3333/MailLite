@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapclient"
 
 	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 )
@@ -28,7 +28,7 @@ import (
 // 调用方应在使用结束后 defer Wipe() 物理清零底层字节，避免明文长期驻留内存。
 type SecretBytes []byte
 
-const redactedPlaceholder = "[REDACTED]"
+const redactedPlaceholder = obs.RedactedPlaceholder
 
 func (s SecretBytes) String() string {
 	return redactedPlaceholder
@@ -58,16 +58,6 @@ func (s SecretBytes) UnsafeString() string {
 	return string(s)
 }
 
-var (
-	reSensitiveJWT           = regexp.MustCompile(`eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*`)
-	reSensitiveMSRefresh     = regexp.MustCompile(`(?:M\.[A-Za-z0-9._\-*]{16,}|[01]\.A[A-Za-z0-9._\-]{20,})`)
-	reSensitiveGoogleRefresh = regexp.MustCompile(`1//[A-Za-z0-9_\-]{16,}`)
-	reSensitiveGoogleAccess  = regexp.MustCompile(`ya29\.[A-Za-z0-9._\-]+`)
-	reSensitiveGoogleSecret  = regexp.MustCompile(`GOCSPX-[A-Za-z0-9_\-]+`)
-	reSensitiveBearer        = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._\-~+/]{16,}=*`)
-	reSensitiveTokenParam    = regexp.MustCompile(`(?i)(?:refresh_token|access_token|client_secret|authtoken)=[^&\s]+`)
-)
-
 // SanitizeSensitiveError 将错误文本中可能回显的 URL 敏感参数、JWT、RefreshToken、ClientSecret 统一脱敏
 func SanitizeSensitiveError(err error) string {
 	if err == nil {
@@ -88,14 +78,7 @@ func SanitizeSensitiveError(err error) string {
 			msg = "网络请求失败"
 		}
 	}
-	msg = reSensitiveJWT.ReplaceAllString(msg, redactedPlaceholder)
-	msg = reSensitiveMSRefresh.ReplaceAllString(msg, redactedPlaceholder)
-	msg = reSensitiveGoogleRefresh.ReplaceAllString(msg, redactedPlaceholder)
-	msg = reSensitiveGoogleAccess.ReplaceAllString(msg, redactedPlaceholder)
-	msg = reSensitiveGoogleSecret.ReplaceAllString(msg, redactedPlaceholder)
-	msg = reSensitiveBearer.ReplaceAllString(msg, "Bearer "+redactedPlaceholder)
-	msg = reSensitiveTokenParam.ReplaceAllString(msg, redactedPlaceholder)
-	return msg
+	return obs.Redact(msg)
 }
 
 // EphemeralMessageItem 无痕快查单封邮件只读快照（仅纯文本与附件文件名元数据，绝不返回 HTML）

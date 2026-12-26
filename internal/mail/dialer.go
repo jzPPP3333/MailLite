@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/proxy"
 
 	"mailbox-hub/internal/httputil"
+	"mailbox-hub/internal/obs"
 )
 
 // MissingCustomProxySentinel 表示账号已设为单独指定代理但未配置代理地址的阻断哨兵，严禁静默退化为本机直连
@@ -570,7 +571,8 @@ func DetectLocalProxies(ctx context.Context) []ProxyCandidate {
 
 	for i, cand := range candidates {
 		wg.Add(1)
-		go func(idx int, c ProxyCandidate) {
+		idx, c := i, cand
+		obs.Go(nil, "proxy_probe_gmail", func() {
 			defer wg.Done()
 			probeCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
 			defer cancel()
@@ -588,7 +590,7 @@ func DetectLocalProxies(ctx context.Context) []ProxyCandidate {
 			_ = rawConn.SetDeadline(time.Now().Add(1 * time.Second))
 			_ = imapCli.Close()
 			results[idx] = c
-		}(i, cand)
+		})
 	}
 	wg.Wait()
 

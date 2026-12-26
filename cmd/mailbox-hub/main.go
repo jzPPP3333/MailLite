@@ -20,12 +20,13 @@ import (
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/mail"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/service"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.20"
+var version = "v1.3.21"
 
 var startupExePath string
 
@@ -144,16 +145,16 @@ func runServeCmd(args []string) {
 	log.Printf("MailLite [%s · %s] %s 已启动 -> %s （数据目录: %s）", config.Edition, config.EditionLabel, version, localURL, eng.DataDir())
 
 	if cfg.OpenWeb {
-		go func() {
+		obs.Go(nil, "open_browser", func() {
 			time.Sleep(250 * time.Millisecond)
 			openBrowser(localURL)
-		}()
+		})
 	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go func() {
+	obs.GoCritical(nil, "main_signal_handler", func() {
 		select {
 		case <-sigCtx.Done():
 			log.Println("收到停止信号，正在安全关闭连接池与 HTTP 服务...")
@@ -165,7 +166,7 @@ func runServeCmd(args []string) {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		_ = eng.Close(shutdownCtx)
-	}()
+	})
 
 	serveErr := eng.WaitServe()
 	_ = eng.Close(context.Background())

@@ -12,7 +12,7 @@ RUN mkdir -p /src/internal/server/dist /src/internal/server/dist_lite && \
 
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
 ARG EDITION
-ARG VERSION=v1.3.20
+ARG VERSION=v1.3.21
 ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0 \
@@ -33,6 +33,7 @@ RUN BUILD_OS="${TARGETOS:-linux}" && \
     fi
 
 FROM alpine:3.21
+ENV MAILLITE_LOG_FILE=off
 LABEL org.opencontainers.image.title="MailLite" \
       org.opencontainers.image.description="Privacy-first lightweight multi-mailbox real-time inbox & OTP hub (Zero AI, Pure Go)" \
       org.opencontainers.image.source="https://github.com/jzPPP3333/MailLite" \

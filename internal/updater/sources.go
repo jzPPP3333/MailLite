@@ -456,6 +456,7 @@ func CleanupOldStagedVersions(dataDir, keepVersion string) {
 			}
 		}
 	}
+	CleanupWindowsUpdateHelpers(dataDir)
 }
 
 // ClearStagedUpdate 清理本地暂存更新清单

@@ -2480,7 +2480,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {onOpenShareLinks && accounts.length > 0 && (
-        <div className="px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0">
+        <div className="mt-auto px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0">
           <button
             type="button"
             data-classic-sidebar-share-links="1"

@@ -18,6 +18,7 @@ import (
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/service"
 	"mailbox-hub/internal/store"
 )
@@ -321,13 +322,13 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if oldCfg.GlobalProxy != next.GlobalProxy && s.manager != nil {
-		go s.manager.ReloadAll()
+		obs.Go(nil, "settings_reload_all", func() { s.manager.ReloadAll() })
 	}
 	if s.tgPoller != nil && (oldCfg.TGBotEnabled != next.TGBotEnabled ||
 		oldCfg.TGBotToken != next.TGBotToken ||
 		oldCfg.TGChatID != next.TGChatID ||
 		oldCfg.GlobalProxy != next.GlobalProxy) {
-		go s.tgPoller.Reload()
+		obs.Go(nil, "settings_tg_poller_reload", func() { s.tgPoller.Reload() })
 	}
 
 	barkMasked := notify.MaskBarkTarget(next.BarkURL)

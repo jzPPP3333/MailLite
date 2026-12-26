@@ -27,6 +27,7 @@ import (
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -357,7 +358,7 @@ func resolvePublicAssetAlias(cleanPath string) string {
 
 // Handler 返回带安全响应头及局域网/公网云端访问守卫的顶层 http.Handler
 func (s *Server) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 
 		// 放行纯静态公开 PWA 清单与图标（含 HEAD 预检），避免 iOS/Android 添加到主屏幕无 Cookie 抓取图标失败
@@ -483,6 +484,12 @@ func (s *Server) Handler() http.Handler {
 
 		s.mux.ServeHTTP(w, r)
 	})
+	return obs.Middleware(obs.HTTPOptions{
+		PatternLookup: func(r *http.Request) string {
+			_, pattern := s.mux.Handler(r)
+			return pattern
+		},
+	}, inner)
 }
 
 func (s *Server) hasValidAuthCookie(r *http.Request, cfg store.SystemSettings) bool {
@@ -1084,6 +1091,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/service/status", s.handleServiceStatus)
 	s.mux.HandleFunc("POST /api/service/toggle", s.handleServiceToggle)
 	s.mux.HandleFunc("GET /api/system/version", s.handleSystemVersion)
+	s.mux.HandleFunc("GET /api/system/diagnostics/log", s.handleSystemDiagnosticsLog)
 	s.mux.HandleFunc("POST /api/system/power-mode", s.handleSetPowerMode)
 	s.mux.HandleFunc("GET /api/system/update/config", s.handleGetUpdateConfig)
 	s.mux.HandleFunc("PUT /api/system/update/config", s.handleSaveUpdateConfig)
@@ -1196,7 +1204,7 @@ func (s *Server) acquireSSEWatermarkWatcher() func() {
 		s.sseWatchStop = stop
 		s.sseWatchDone = done
 		s.sseWatchActive = true
-		go s.runSSEWatermarkWatcher(wake, stop, done)
+		obs.GoCritical(nil, "sse_watermark_watcher", func() { s.runSSEWatermarkWatcher(wake, stop, done) })
 	}
 	s.sseWatchMu.Unlock()
 

@@ -87,8 +87,9 @@ type DesktopController struct {
 	notifyBackendOverride desktopNotificationBackend
 	serviceUninstaller    func() error
 	serviceStatusGetter   func() service.Status
-	quitAppFn             func()
-	forceExitFn           func(int)
+	quitAppFn                 func()
+	forceExitFn               func(int)
+	postQuitForceExitOverride time.Duration
 
 	// 窗口可见性与两级渐进休眠状态（均受 c.mu 保护）
 	windowVisible               bool
@@ -107,6 +108,9 @@ type DesktopController struct {
 	setURLFn                    func(win *application.WebviewWindow, url string)
 	showWinFn                   func(win *application.WebviewWindow)
 	hideWinFn                   func(win *application.WebviewWindow)
+	isWinVisibleFn              func(win *application.WebviewWindow) bool
+	isWinMinimisedFn            func(win *application.WebviewWindow) bool
+	unminimiseWinFn             func(win *application.WebviewWindow)
 	releaseStageDelayOverride   time.Duration
 	releaseBlankDelayOverride   time.Duration
 	releaseFreeDelayOverride    time.Duration

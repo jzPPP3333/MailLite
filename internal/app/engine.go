@@ -15,6 +15,7 @@ import (
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/server"
 	"mailbox-hub/internal/store"
 )
@@ -45,6 +46,7 @@ type Engine struct {
 	httpServer   *http.Server
 	portFallback bool
 	runtimeFile  string
+	closeLog     func()
 
 	serveDone chan error
 	closing   atomic.Bool
@@ -68,6 +70,7 @@ func Start(opts Options) (*Engine, error) {
 	if err := cfg.EnsureDirs(); err != nil {
 		return nil, fmt.Errorf("初始化数据目录失败: %w", err)
 	}
+	closeLog := obs.Init(obs.Options{DataDir: cfg.DataDir})
 
 	vaultOpts := opts.VaultOptions
 	if cfg.DisableKey {
@@ -170,6 +173,7 @@ func Start(opts Options) (*Engine, error) {
 		ln:           ln,
 		httpServer:   httpServer,
 		portFallback: portFallback,
+		closeLog:     closeLog,
 		serveDone:    make(chan error, 1),
 	}
 
@@ -180,7 +184,7 @@ func Start(opts Options) (*Engine, error) {
 		srv.StartAutoUpdater()
 	}
 
-	go func() {
+	obs.GoCritical(nil, "http_server_serve", func() {
 		err := httpServer.Serve(ln)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && !(eng.closing.Load() && errors.Is(err, net.ErrClosed)) {
 			eng.serveDone <- err
@@ -188,7 +192,7 @@ func Start(opts Options) (*Engine, error) {
 			eng.serveDone <- nil
 		}
 		close(eng.serveDone)
-	}()
+	})
 
 	return eng, nil
 }
@@ -352,11 +356,11 @@ func (e *Engine) Close(ctx context.Context) error {
 		if e.httpServer != nil {
 			if inFlightHTTP {
 				srv := e.httpServer
-				go func() {
+				obs.Go(nil, "http_server_shutdown", func() {
 					shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 					defer cancel()
 					_ = srv.Shutdown(shutCtx)
-				}()
+				})
 			} else {
 				shutdownCtx := ctx
 				var cancel context.CancelFunc
@@ -391,6 +395,9 @@ func (e *Engine) Close(ctx context.Context) error {
 		}
 		if e.runtimeFile != "" {
 			removeRuntimeFileIfOwned(e.runtimeFile)
+		}
+		if e.closeLog != nil {
+			e.closeLog()
 		}
 	})
 	return e.closeErr

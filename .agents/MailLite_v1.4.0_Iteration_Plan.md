@@ -6,6 +6,7 @@
   - `v2.0` 修复了初版计划中的架构与零信任安全缺陷（Graph 字符串 ID 断裂、`messages_fts` 外部内容表加列崩溃、`outbox_queue` 大附件 BLOB 内存峰值、单号代理邮箱浏览器直连外链图暴露真实 IP、信封头伪造顺序及残留 Lite 裁剪负担）。
   - `v2.1` 完成 **Gate 1 反手搓（Anti-Handcraft）全量清零改造**：全面启用 `go.mod` 已内置标准包与轻量纯 Go（`CGO_ENABLED=0`）成熟开源库，彻底根除手写分块流式加密、重复手写 OAuth2 状态机、手写 `GB18030/Big5` 置信度猜编码、`fmt.Fprintf` 裸拼 MIME 防头注入、`split` 裸切 RFC 5322 邮件地址、裸正则清洗 HTML 以及手写 SSRF/eTLD+1/DKIM 校验等造轮子隐患。
   - `v2.2` **全量归并定稿**：取消任何 `v1.5.0` 拆分说法，将全部规划模块完整纳入 **`v1.4.0` 单一版本的七大里程碑（M1 ～ M7）** 推进闭环后统一合入 `dev`（其中 M1 ～ M3 已编码完成并通过零上下文 Gate 2 盲审与全仓 `-race` 验证，单二进制实测 `16.81 MiB`，为 M4 ～ M7 预留 `1.19 MiB` 充裕体积空间）。
+  - `v2.3` **增补 M8 本地可观测性**（2026-12-26）：M1 重写了存储层且通过应用内自动更新推给用户，但全仓没有请求日志、SQL 计时与 panic 兜底，桌面端日志完全不可见。新增第八个里程碑 **M8（P0）**：标准库 `log/slog` 统一日志 + lumberjack 轮转、httpsnoop 请求状态捕获与分级日志、`writeError` 5xx 结构化兜底、`sqlhooks` 驱动层慢查询与错误归因、goroutine panic 兜底；全程零遥测外传，日志经单一真源脱敏。
 
 ---
 
@@ -21,7 +22,7 @@
    - 保持纯 Go `CGO_ENABLED=0` 单二进制 `< 18 MiB`（`18,874,368 bytes`）、30 号挂机常驻内存 `< 55 MB`。
    - **体积实测账本**：开发前基线 `18,613,122 bytes`（`17.75 MiB`）；完成 M1～M3 并启用 `icon-512.png` 无损瘦身与构建期标准库 `node:zlib` + `compress/gzip` 静态资产预压缩后，当前 `bin/mailbox-hub` 实测降至 **`17,626,066 bytes`（`16.81 MiB`）**，严禁引入 `msgraph-sdk-go`（`+15MB`）、GORM 或 Bleve（`+10MB`），M4～M7 轻量纯 Go 库增量（约 `250 ~ 350 KiB`）完全处于 `18 MiB` 红线之内。
 
-### 1.2 反手搓依赖映射总表（M1 ～ M7 全域锁定）
+### 1.2 反手搓依赖映射总表（M1 ～ M8 全域锁定）
 
 | 领域能力 | 复用包 / 标准库（全部纯 Go 或零重依赖） | 严禁手搓行为 |
 | :--- | :--- | :--- |
@@ -35,10 +36,14 @@
 | **SQLite Schema 版本演进** | SQLite 原生 `PRAGMA user_version` + `database/sql.Tx` 单事务迁移表 | 严禁继续堆叠无版本号门控的逐列启动探针 `ensureColumn` |
 | **HTML/CSS 清洗与反追踪** | `github.com/microcosm-cc/bluemonday v1.0.27` + `golang.org/x/net/html` + 前端 `dompurify` + 原生 `CSSStyleSheet` + MIT 兼容去追踪规则集（`tidy-url` / Brave `query_filter`） | 严禁正则清洗 HTML/XSS、严禁手写 CSS 字符级扫描器、严禁静态内嵌 `LGPL-3.0` 数据集 |
 | **结构化搜索算子与安全边界** | `github.com/google/shlex` + 标准库 RE2 `regexp` + 零插值静态 `//go:embed` + `golang.org/x/net/publicsuffix` + `code.dny.dev/ssrf v0.3.0` + `github.com/emersion/go-msgauth v0.7.1` + `net/netip` | 严禁手截域名末两段算 `eTLD+1`、严禁手写残缺私网 IP 表、严禁字符串匹配 `dkim=pass` |
+| **结构化日志与轮转（M8）** | 标准库 `log/slog`（`SetDefault` 桥接存量 `log`）+ `gopkg.in/natefinch/lumberjack.v2 v2.2.1` | 严禁手写日志分级 / JSON 编码器 / 按大小切割的轮转器；严禁引入 OTel、zerolog、zap 或 Sentry 类遥测上报 |
+| **HTTP 请求状态捕获（M8）** | `github.com/felixge/httpsnoop v1.0.3` + 标准库 `net/http` / `crypto/rand` | 严禁手写 `Flusher / Hijacker / ReaderFrom / Pusher` 透传包装；严禁引入无条件记录 query 的 `slog-http` / `gorilla/handlers` / `chi` 请求日志中间件 |
+| **SQL 耗时与错误钩子（M8）** | `github.com/qustavo/sqlhooks/v2 v2.2.0` + `modernc.org/sqlite` 文档明示的 `NewConnector` 插层 | 严禁在 `Store` 数百个调用点逐一手写计时；严禁手写 `database/sql` 驱动包装；SQL 参数值永不入日志 |
+| **goroutine panic 兜底（M8）** | 标准库 `recover` + `runtime/debug.Stack` 薄封装 | 严禁改变现有崩溃语义（长驻循环必须走 `GoCritical`）；严禁新增裸 `go` 语句绕过兜底 |
 
 ---
 
-## 二、`v1.4.0` 全量七大里程碑（M1 ～ M7）技术规格
+## 二、`v1.4.0` 全量里程碑（M1 ～ M8）技术规格
 
 ### 里程碑 M1：多协议外部 ID 存储底座、严格信封头解析与百号治理（已完成）
 - **双轨唯一键与版本化迁移**：基于 `PRAGMA user_version` 单事务迁移扩展 `messages(transport, remote_id, delivered_to)`、`account_folder_cursors(delta_token, next_link)`、`attachments(remote_att_id)` 与 `accounts` 8 项治理列；支持同方向 `Internet-Message-ID` 原地 IMAP -> Graph 绑定升级、`SaveMessagesBatch` 批量入库与后台休眠回填。
@@ -71,9 +76,15 @@
 - **RFC 8058 零信任退订器**：仅限 `https://:443`；同注册主域重定向校验调用已装 **`golang.org/x/net/publicsuffix.EffectiveTLDPlusOne`**；防 SSRF 与防 DNS Rebinding 复用纯 Go **`code.dny.dev/ssrf v0.3.0`**（直连挂载 `net.Dialer.Control` 拦截全私有/CGNAT/Loopback/LinkLocal/`::ffff:` 映射段并追加阿里云 IMDS `100.100.100.200/32` 与 NAT64 `64:ff9b::/96`，代理模式在出站前与每次 `CheckRedirect` 复用同一校验器）；`dkim=pass` 批量退订准入采用 **`github.com/emersion/go-msgauth v0.7.1`**（`authres.Parse` 校验栈顶受信 MTA `Authentication-Results` 或 `dkim.Verify` 验签）。
 - **推送、备份防篡改与 ForwardAuth SSO**：通知带 `[接收账号短标识]`，新增自托管 NTFY（标准库 `net/http` POST）、HMAC-SHA256 Webhook（标准库 `crypto/hmac` + `crypto/sha256`）与免打扰时段；`.mlbak` v2 导入硬编码忽略 `CustomUpdateSources / AutoUpdate / AccessPIN / TOTPSecret`；ForwardAuth SSO 仅允许环境变量显式锁定反代 CIDR，统一采用标准库 **`net/netip`**（`ParseAddrPort` + **`Addr.Unmap()`** + `Prefix.Contains`）校验底层 `r.RemoteAddr` 并用 `crypto/subtle.ConstantTimeCompare` 比对可选 `X-MailLite-Proxy-Secret`。
 
+### 里程碑 M8：本地可观测性底座——结构化日志、请求与 SQL 耗时/错误记录（P0 实施中）
+- **统一日志与脱敏单一真源**：`internal/obs.Init` 以标准库 `log/slog` JSON Handler（`io.MultiWriter(stderr, lumberjack)`）执行 `SetDefault`，存量 78 处 `log.*` 零改动结构化；文件 sink `<dataDir>/logs/maillite.log` 轮转上限约 50MB，`MAILLITE_LOG_FILE=off`（Docker）与 `MAILLITE_LOG_STDERR=0`（LaunchAgent plist）按形态关闭重复 sink。`ReplaceAttr` 钩子对消息与全部字符串属性统一 `obs.Redact`（邮箱本地部分掩码、`mht_` / `mhb_` / `mhs_` 与 Telegram Bot Token、`Bearer`），`mail.SanitizeSensitiveError` 的 7 条敏感正则上移至 `obs`，全仓仅一套脱敏规则。
+- **请求日志、panic 恢复与 `writeError` 兜底**：`httpsnoop.Wrap` 挂在 `Handler()` 最外层透传 `Flusher` 等能力，仅自写分级胶水——`>=500` `Error`、`>=400` `Warn`、慢请求 `Warn`（`MAILLITE_SLOW_REQUEST_MS`，默认 2000）、其余 `Debug`；只记路由模式（`s.mux.Handler(r)`），不记 query / header / body；`recover` 后落全量堆栈并返回带 `request_id` 的 500 JSON。`writeError` 在 `>=500` 时经包装层的 `LogServerError` 落日志并把 `request_id` 写入响应体，419 处调用点零改动。
+- **SQL 慢查询与错误归因**：`sqlhooks.Wrap` 经 `sqlite.NewConnector(dsn).Driver()` 包住承载 RE2 `regexp` 的驱动实例，仅记失败与耗时 ≥ `MAILLITE_SLOW_SQL_MS`（默认 200）的语句；`reason` 由 `(*sqlite.Error).Code()` 映射为 `busy / locked / ioerr / corrupt / constraint / readonly / error`，参数值永不入日志。
+- **goroutine 兜底与存量迁移**：`obs.Go`（捕获后落堆栈并结束）与 `obs.GoCritical`（落堆栈后原样再 `panic`，保持现有崩溃语义）覆盖 `internal/` + `cmd/` 全部 45 处启动点（长驻循环与关键路径 9 处走 `GoCritical`）；`internal/mail` 15 处打印明文邮箱的 worker 日志改为 `account_id` + 掩码邮箱的结构化字段。
+
 ---
 
-## 三、`v1.4.0` 研发执行与验收总表（M1 ～ M7 全量单版）
+## 三、`v1.4.0` 研发执行与验收总表（M1 ～ M8 全量单版）
 
 | 阶段 | 状态 | 核心交付物（含反手搓刚性技术栈） | 硬性验收指标 |
 | :--- | :---: | :--- | :--- |
@@ -84,3 +95,4 @@
 | **v1.4.0-M5** | 已完成 | 独立 `attachments_fts` trigram 索引 + `<3` 字符 `LIKE` 分支、`google/shlex` 引号感知算子解析、标准库 RE2 `REGEXP`（`5s` 限时）、`saved_searches` 与 `Alt+F / Alt+C / ?` | 10 万封库附件检索 `< 50ms` 且 2 字中文不漏搜；恶意复杂正则零 ReDoS 卡死；顶栏零新增常驻按钮 |
 | **v1.4.0-M6** | 已完成 | 零插值静态 `//go:embed` 6KB 内联临时分享单页 `/s#mhs_<64hex>`、`303` 路径洗白、`received_at` 三重水位、`net/mail` 全量收件人严格子集校验、`x/time/rate` 独立限流 + `semaphore` 3 并发门控 | 开启全局 PIN 下分享页正常只读渲染且零 Referer 泄密；后台历史回填邮件零穿透；抄送跨别名邮件 100% 拦截 |
 | **v1.4.0-M7** | 已完成 | `publicsuffix` + `code.dny.dev/ssrf`（含阿里云 IMDS/NAT64 及代理公网 IP 钉死）+ `go-msgauth` `dkim=pass` RFC 8058 退订、NTFY/HMAC-Webhook/免打扰、`.mlbak` v2 防覆盖门锁、`net/netip` `Addr.Unmap()` ForwardAuth SSO | 私网/IMDS/DNS Rebinding/代理绕过 100% 阻断；非 `dkim=pass` 禁批量退订；全仓 M1～M7 Gate 2 终审 `PASS`、单二进制实测 `17.43 MiB`（`< 18 MiB`） |
+| **v1.4.0-M8** | 实施中 | 标准库 `log/slog` + `lumberjack.v2` 统一日志与轮转、`ReplaceAttr` 脱敏单一真源、`httpsnoop` 请求状态捕获 + 分级胶水 + panic 恢复、`writeError` 5xx 兜底、`sqlhooks/v2` 驱动层慢查询与 `reason` 归因、`obs.Go` / `GoCritical` 覆盖 45 处 goroutine | 5xx 每次请求恰一条带 `request_id` 的 `Error` 记录；含邮箱 / 令牌 / `Authorization` 的请求日志零泄漏；hook 后 `REGEXP` 与 FTS5 可用；`go vet` 零告警、`-race` 全绿、三平台交叉编译通过；二进制增量 ≤ `200 KiB` 且 < `18 MiB`；`web/` 零改动 |

@@ -1752,6 +1752,68 @@ func TestRequestGracefulQuitStopsBackendBeforeWailsQuitAndGuardsHungQuit(t *test
 	}
 }
 
+func TestRequestGracefulQuitHidesWindowOnDelayedUpdateAndGuardsPostQuitHang(t *testing.T) {
+	dir := t.TempDir()
+	paths := DesktopPaths{
+		ConfigFile:     filepath.Join(dir, "desktop.json"),
+		DefaultDataDir: dir,
+	}
+
+	// 1. 验证 delay > 0（自动更新重启）在停机前会先有界隐藏主窗；
+	//    且当 Wails Quit() 像 Windows 一样投递 WM_QUIT 立即返回后，若主循环仍未结束，
+	//    收尾看门狗会按时触发 forceExitFn(0)，杜绝「未响应」灰窗滞留阻塞更新替换。
+	ctrl := newDesktopController(paths, dir)
+	ctrl.mainWin = &application.WebviewWindow{}
+	ctrl.postQuitForceExitOverride = 60 * time.Millisecond
+
+	var hideCalls atomic.Int32
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) {
+		hideCalls.Add(1)
+	}
+	quitCalled := make(chan struct{}, 1)
+	ctrl.quitAppFn = func() {
+		// 模拟 Windows Wails Quit() 投递 WM_QUIT 后立刻返回，但主消息循环/ExitProcess 滞留
+		quitCalled <- struct{}{}
+	}
+	exitCodeCh := make(chan int, 1)
+	ctrl.forceExitFn = func(code int) {
+		exitCodeCh <- code
+	}
+
+	ctrl.requestGracefulQuit(25*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond)
+
+	select {
+	case <-quitCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("延迟退出未触发 quitAppFn")
+	}
+	if hideCalls.Load() != 1 {
+		t.Fatalf("自动更新延迟退出时必须在停机前隐藏主窗一次，实际=%d", hideCalls.Load())
+	}
+	select {
+	case code := <-exitCodeCh:
+		if code != 0 {
+			t.Fatalf("Quit 返回后滞留兜底退出码应为 0，实际=%d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("当 Wails Quit() 立即返回但进程滞留时，收尾硬退出看门狗未触发")
+	}
+
+	// 2. 验证即使 hideWinFn 阻塞卡死，hideWindowBounded 也能在有界超时内放行，绝不阻塞退出流程
+	ctrlBlockedHide := newDesktopController(paths, dir)
+	ctrlBlockedHide.mainWin = &application.WebviewWindow{}
+	hideBlockCh := make(chan struct{})
+	defer close(hideBlockCh)
+	ctrlBlockedHide.hideWinFn = func(_ *application.WebviewWindow) {
+		<-hideBlockCh
+	}
+	start := time.Now()
+	ctrlBlockedHide.hideWindowBounded(ctrlBlockedHide.mainWin, 40*time.Millisecond)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("hideWindowBounded 超时放行过慢: %v", elapsed)
+	}
+}
+
 type stubNotifyBackend struct {
 	onSend func()
 }
@@ -2221,6 +2283,11 @@ func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
 
 	var mu sync.Mutex
 	var steps []string
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) {
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, "hide")
+	}
 	ctrl.execJSFn = func(_ *application.WebviewWindow, js string) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -2263,8 +2330,8 @@ func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if strings.Join(steps, ",") != "release,blank" {
-		t.Fatalf("应先请求释放正文再换空白页，实际步骤=%s", strings.Join(steps, ","))
+	if strings.Join(steps, ",") != "hide,release,blank" {
+		t.Fatalf("关闭释放应先立即隐藏窗口再释放正文并换空白页（防闪白），实际步骤=%s", strings.Join(steps, ","))
 	}
 }
 
@@ -2379,8 +2446,8 @@ func TestReopenCancelsInFlightWebviewReleaseBeforeStage(t *testing.T) {
 	mu.Lock()
 	got := strings.Join(steps, ",")
 	mu.Unlock()
-	if got != "release,show" {
-		t.Fatalf("重开后应只保留释放广播与显示窗口，不得继续清页或隐藏，实际步骤=%s", got)
+	if got != "hide,release,show" {
+		t.Fatalf("关闭时应先隐藏并发释放广播，重开后仅显示窗口且不得继续清页或二次隐藏，实际步骤=%s", got)
 	}
 	ctrl.mu.Lock()
 	blank := ctrl.mainWinBlank
@@ -2730,5 +2797,186 @@ func TestHandleMainWindowShownReloadsBlankAndCancelsRelease(t *testing.T) {
 	ctrl.handleMainWindowShown(win)
 	if len(reloadedURLs) != 1 {
 		t.Fatalf("非空白窗口再次聚焦不应重复 SetURL，实际=%v", reloadedURLs)
+	}
+}
+
+// 点击关闭按钮后窗口已隐藏或正处于关窗释放期时，滞后到达的 WindowFocus/WindowShow 不得误判为唤醒重载。
+func TestHandleMainWindowShownIgnoresHiddenOrClosingWindow(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg"
+
+	var reloadedURLs []string
+	ctrl.setURLFn = func(_ *application.WebviewWindow, u string) {
+		reloadedURLs = append(reloadedURLs, u)
+	}
+	visible := false
+	ctrl.isWinVisibleFn = func(_ *application.WebviewWindow) bool { return visible }
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.closingAfterRelease = win
+	ctrl.mu.Unlock()
+
+	// 1. 窗口已隐藏时，滞后的聚焦/显示事件必须被忽略
+	ctrl.handleMainWindowShown(win)
+	if len(reloadedURLs) != 0 {
+		t.Fatalf("隐藏态收到滞后显示事件不得重载页面，实际=%v", reloadedURLs)
+	}
+	ctrl.mu.RLock()
+	stillBlank := ctrl.mainWinBlank
+	stillClosing := ctrl.closingAfterRelease == win
+	ctrl.mu.RUnlock()
+	if !stillBlank || !stillClosing {
+		t.Fatalf("隐藏态滞后事件不得清除空白或关窗释放标记：blank=%v closing=%v", stillBlank, stillClosing)
+	}
+
+	// 2. 即使可见性回调尚未刷新，关窗释放进行中也不得被原生事件抢断重载
+	visible = true
+	ctrl.handleMainWindowShown(win)
+	if len(reloadedURLs) != 0 {
+		t.Fatalf("关窗释放期收到滞后原生事件不得重载页面，实际=%v", reloadedURLs)
+	}
+}
+
+// Windows 最小化窗口仍带 WS_VISIBLE（IsVisible 返回 true）：
+// 最小化态收到滞后 WindowShow/WindowFocus 不得误判唤醒；真正从任务栏还原为非最小化态时应放行重载并取消空闲释放。
+func TestHandleMainWindowShownIgnoresMinimisedWindowAndReloadsOnRestore(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	ctrl.uiBaseURL = "http://127.0.0.1:18892"
+	ctrl.cfg.LastRoute = "/tg"
+
+	var reloadedURLs []string
+	ctrl.setURLFn = func(_ *application.WebviewWindow, u string) {
+		reloadedURLs = append(reloadedURLs, u)
+	}
+	minimised := true
+	ctrl.isWinVisibleFn = func(_ *application.WebviewWindow) bool { return true }
+	ctrl.isWinMinimisedFn = func(_ *application.WebviewWindow) bool { return minimised }
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mainWinBlank = true
+	ctrl.idleReleasingWin = win
+	ctrl.mu.Unlock()
+
+	// 1. 最小化态：即使窗口可见也不得当作原生唤醒
+	ctrl.handleMainWindowShown(win)
+	if len(reloadedURLs) != 0 {
+		t.Fatalf("最小化窗口收到滞后显示事件不得重载页面，实际=%v", reloadedURLs)
+	}
+	ctrl.mu.RLock()
+	stillBlank := ctrl.mainWinBlank
+	stillIdleReleasing := ctrl.idleReleasingWin == win
+	ctrl.mu.RUnlock()
+	if !stillBlank || !stillIdleReleasing {
+		t.Fatalf("最小化态滞后事件不得清除空白或空闲释放标记：blank=%v idleReleasing=%v", stillBlank, stillIdleReleasing)
+	}
+
+	// 2. 用户从任务栏真实还原（非最小化且可见）：应放行重载并取消空闲释放
+	minimised = false
+	ctrl.handleMainWindowShown(win)
+	if len(reloadedURLs) != 1 || reloadedURLs[0] != "http://127.0.0.1:18892/tg" {
+		t.Fatalf("从最小化真实还原空白窗口应重载回目标地址，实际=%v", reloadedURLs)
+	}
+	ctrl.mu.RLock()
+	stillBlank = ctrl.mainWinBlank
+	stillIdleReleasing = ctrl.idleReleasingWin != nil
+	ctrl.mu.RUnlock()
+	if stillBlank || stillIdleReleasing {
+		t.Fatalf("真实还原后应清除空白与空闲释放标记：blank=%v idleReleasing=%v", stillBlank, stillIdleReleasing)
+	}
+}
+
+// Windows 最小化到任务栏后点击托盘图标：最小化窗口仍报告可见，必须恢复窗口而不是调用 hideWindow。
+func TestToggleMainWindowRestoresMinimisedWindowInsteadOfHiding(t *testing.T) {
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	t.Cleanup(ctrl.markQuitting)
+	ctrl.emitVisibilityFn = func(bool) {}
+	ctrl.powerModeNotifyFn = func(string) {}
+
+	var mu sync.Mutex
+	var steps []string
+	record := func(step string) {
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, step)
+	}
+	visible := true
+	minimised := true
+	ctrl.isWinVisibleFn = func(_ *application.WebviewWindow) bool { return visible }
+	ctrl.isWinMinimisedFn = func(_ *application.WebviewWindow) bool { return minimised }
+	ctrl.unminimiseWinFn = func(_ *application.WebviewWindow) {
+		record("unminimise")
+		minimised = false
+	}
+	ctrl.showWinFn = func(_ *application.WebviewWindow) { record("show") }
+	ctrl.hideWinFn = func(_ *application.WebviewWindow) { record("hide") }
+
+	win := &application.WebviewWindow{}
+	ctrl.mu.Lock()
+	ctrl.mainWin = win
+	ctrl.mu.Unlock()
+
+	ctrl.toggleMainWindow()
+	mu.Lock()
+	first := strings.Join(steps, ",")
+	mu.Unlock()
+	if first != "unminimise,show" {
+		t.Fatalf("最小化窗口点击托盘应先取消最小化再显示而非隐藏，实际步骤=%s", first)
+	}
+	ctrl.mu.RLock()
+	vis := ctrl.windowVisible
+	ctrl.mu.RUnlock()
+	if !vis {
+		t.Fatal("恢复最小化窗口后应标记为主窗口可见")
+	}
+
+	// 已恢复且非最小化时再次切换应正常隐藏
+	visible = true
+	minimised = false
+	record("|")
+	ctrl.toggleMainWindow()
+	mu.Lock()
+	second := strings.Join(steps, ",")
+	mu.Unlock()
+	if second != "unminimise,show,|,hide" {
+		t.Fatalf("非最小化可见窗口再次切换应执行隐藏，实际步骤=%s", second)
+	}
+}
+
+// 最小化窗口的坐标在 Windows 上为异常值（如 -32000），保存边界前必须提前跳过。
+func TestSaveWindowBoundsSkipsMinimisedWindow(t *testing.T) {
+	tmp := t.TempDir()
+	cfgFile := filepath.Join(tmp, "desktop.json")
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: cfgFile}, tmp)
+	preset := WindowBounds{X: 100, Y: 120, Width: 1280, Height: 800, HasPos: true}
+	ctrl.cfg.Bounds = preset
+	minimisedCalls := 0
+	ctrl.isWinMinimisedFn = func(_ *application.WebviewWindow) bool {
+		minimisedCalls++
+		return true
+	}
+
+	win := &application.WebviewWindow{}
+	ctrl.saveWindowBounds(win)
+
+	if minimisedCalls != 1 {
+		t.Fatalf("saveWindowBounds 应查询最小化状态并提前返回，查询次数=%d", minimisedCalls)
+	}
+	ctrl.mu.RLock()
+	got := ctrl.cfg.Bounds
+	ctrl.mu.RUnlock()
+	if got != preset {
+		t.Fatalf("最小化窗口不应覆盖已保存窗口边界，期望=%+v 实际=%+v", preset, got)
+	}
+	if _, err := os.Stat(cfgFile); !os.IsNotExist(err) {
+		t.Fatalf("最小化窗口不应触发配置落盘，stat err=%v", err)
 	}
 }

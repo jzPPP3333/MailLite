@@ -88,6 +88,11 @@ func Install(port int, dataDir string) error {
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>MAILLITE_LOG_STDERR</key>
+    <string>0</string>
+  </dict>
   <key>StandardOutPath</key>
   <string>%s</string>
   <key>StandardErrorPath</key>

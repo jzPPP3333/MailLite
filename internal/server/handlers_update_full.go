@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mailbox-hub/internal/mail"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/updater"
 )
 
@@ -242,7 +243,7 @@ func (s *Server) startAutoUpdaterWithDelay(initialDelay time.Duration) {
 		oldCancel()
 	}
 
-	go func() {
+	obs.GoCritical(nil, "auto_update_loop", func() {
 		timer := time.NewTimer(initialDelay)
 		defer timer.Stop()
 		for {
@@ -257,7 +258,7 @@ func (s *Server) startAutoUpdaterWithDelay(initialDelay time.Duration) {
 				}
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) runAutoUpdateCycle(ctx context.Context) bool {
