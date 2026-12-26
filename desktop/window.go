@@ -2,7 +2,6 @@ package main
 
 import (
 	"log"
-	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -443,8 +442,35 @@ func (c *DesktopController) quitApplication() {
 	c.requestGracefulQuit(0, 4*time.Second, 2500*time.Millisecond)
 }
 
+// hideWindowBounded 在有界超时内隐藏主窗口，防止退出期间 UI 线程繁忙时反向阻塞停机流程。
+func (c *DesktopController) hideWindowBounded(win *application.WebviewWindow, timeout time.Duration) {
+	if win == nil {
+		return
+	}
+	if timeout <= 0 {
+		c.hideWindow(win)
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.hideWindow(win)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		log.Printf("[desktop] 退出前隐藏主窗口超过 %v，已跳过等待继续停机", timeout)
+	}
+}
+
 // requestGracefulQuit 在非 UI 主线程的后台协程中先完成后端优雅停机（SQLite WAL 落盘、关闭 IMAP 与 HTTP），
-// 再通知 Wails 退出主消息循环，并附带退出看门狗兜底防止 WebView2/COM 卸载卡住导致 Windows 出现「未响应」灰窗。
+// 再通知 Wails 退出主消息循环，并附带全程硬退出看门狗兜底：
+//  1. 无论 delay 是否为 0，在后端停机前均先有界隐藏主窗，避免 Windows 残留「未响应」灰窗；
+//  2. Wails Windows 的 Quit() 仅投递 WM_QUIT 即立即返回，因此 quitDone 返回后仍保持短暂收尾看门狗，
+//     防止主消息循环未退出或退出后滞留导致进程僵死、阻塞自动更新替换；
+//  3. 硬退出在 Windows 下直接调用内核 TerminateProcess，彻底规避 ExitProcess 与 WebView2/COM DllMain 死锁。
 func (c *DesktopController) requestGracefulQuit(delay, stopTimeout, forceExitAfter time.Duration) {
 	c.mu.Lock()
 	if c.quitting {
@@ -452,24 +478,39 @@ func (c *DesktopController) requestGracefulQuit(delay, stopTimeout, forceExitAft
 		return
 	}
 	c.quitting = true
+	c.idleTimerGen++
+	if c.idleReleaseTimer != nil {
+		c.idleReleaseTimer.Stop()
+		c.idleReleaseTimer = nil
+	}
+	if c.freeOSMemTimer != nil {
+		c.freeOSMemTimer.Stop()
+		c.freeOSMemTimer = nil
+	}
 	mainWin := c.mainWin
 	wailsApp := c.wailsApp
 	quitFn := c.quitAppFn
 	exitFn := c.forceExitFn
+	postQuitOverride := c.postQuitForceExitOverride
 	c.mu.Unlock()
 
+	customQuit := quitFn != nil
 	if delay == 0 && mainWin != nil {
-		// 退出时先立即隐藏主窗，避免停机断连或卸载 WebView 期间闪白/残留窗口
-		c.hideWindow(mainWin)
+		// 立即退出时立刻藏窗，避免停机断连或卸载 WebView 期间闪白/残留窗口
+		c.hideWindowBounded(mainWin, 400*time.Millisecond)
 	}
 
 	if exitFn == nil {
-		exitFn = os.Exit
+		exitFn = terminateProcessHard
 	}
 
 	go func() {
 		if delay > 0 {
 			time.Sleep(delay)
+			if mainWin != nil {
+				// 自动更新等延迟退出场景：先给前端短暂窗口展示重启提示，随后立即藏窗防残留「未响应」窗口
+				c.hideWindowBounded(mainWin, 400*time.Millisecond)
+			}
 		}
 		// 脱离 UI 主线程停机：此时主消息循环持续响应，既杜绝 InvokeSync AB-BA 死锁，
 		// 也让后续 Wails OnShutdown 命中 0ms 快路径。
@@ -497,6 +538,22 @@ func (c *DesktopController) requestGracefulQuit(delay, stopTimeout, forceExitAft
 		defer timer.Stop()
 		select {
 		case <-quitDone:
+			// Wails Windows Quit() 仅投递 WM_QUIT 即返回，返回并不代表进程已真正结束；
+			// 若在真实宿主中主循环/销毁滞留超过收尾宽限期，仍须触发硬退出放行自动更新助手。
+			postQuitWait := postQuitOverride
+			if postQuitWait <= 0 && !customQuit {
+				postQuitWait = 1500 * time.Millisecond
+				if forceExitAfter < postQuitWait {
+					postQuitWait = forceExitAfter
+				}
+			}
+			if postQuitWait > 0 {
+				postTimer := time.NewTimer(postQuitWait)
+				defer postTimer.Stop()
+				<-postTimer.C
+				log.Printf("[desktop] Wails Quit() 返回后 %v 进程仍未结束，后端已安全落盘关闭，触发兜底退出", postQuitWait)
+				exitFn(0)
+			}
 		case <-timer.C:
 			log.Printf("[desktop] Wails 窗口卸载超过 %v 仍未返回，后端已安全落盘关闭，触发兜底退出", forceExitAfter)
 			exitFn(0)

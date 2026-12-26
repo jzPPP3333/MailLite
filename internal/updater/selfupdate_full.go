@@ -931,7 +931,12 @@ func ApplyStagedOnStartup(dataDir string) (relaunching bool, err error) {
 	}
 
 	if rt.InstallMethod == InstallDesktop {
-		return applyDesktopPackage(staged.AssetPath, rt, dataDir)
+		relaunching, aErr := applyDesktopPackage(staged.AssetPath, rt, dataDir)
+		if relaunching {
+			// 启动期自动续装至多尝试一次，立即清除暂存清单，防止极端拦截场景下陷入重启循环
+			ClearStagedUpdate(dataDir)
+		}
+		return relaunching, aErr
 	}
 
 	if rt.InstallMethod == InstallStandalone {

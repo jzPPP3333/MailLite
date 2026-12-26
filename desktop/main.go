@@ -31,6 +31,11 @@ func configureDesktopRuntimeMemory() {
 }
 
 func main() {
+	// Windows 原生自更新接力子模式必须在 application.New() 抢占 SingleInstance 锁之前执行，
+	// 零 Wails/WebView2/SQLite 开销且不占用安装目录可执行文件句柄。
+	if updater.MaybeRunWindowsUpdateHelper(os.Args[1:]) {
+		return
+	}
 	configureDesktopRuntimeMemory()
 	config.Version = version
 	_ = os.Setenv("MAILLITE_DESKTOP_MANAGED", "1")
@@ -104,10 +109,12 @@ func main() {
 	ctrl.attachWailsServices(wailsApp, dockSvc, notifySvc)
 	if !config.IsLite && ctrl.cfg.Mode != connModeRemote {
 		targetDir := effectiveDataDir(cliDataDir, paths, ctrl.cfg)
+		updater.CleanupWindowsUpdateHelpers(targetDir)
 		if relaunching, stageErr := updater.ApplyStagedOnStartup(targetDir); stageErr != nil {
 			log.Printf("[desktop] 启动时应用暂存更新失败（将继续运行当前版本）: %v", stageErr)
 		} else if relaunching {
 			log.Printf("[desktop] 检测到已验签新版本暂存包，正在平滑替换并重新启动...")
+			finishDesktopProcessExit(0)
 			return
 		}
 	}
@@ -150,4 +157,7 @@ func main() {
 	if err := wailsApp.Run(); err != nil {
 		log.Fatalf("MailLite 桌面端运行异常: %v", err)
 	}
+	ctrl.markQuitting()
+	ctrl.stopBackendBounded(2500 * time.Millisecond)
+	finishDesktopProcessExit(0)
 }

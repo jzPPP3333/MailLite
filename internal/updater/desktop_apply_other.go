@@ -50,7 +50,7 @@ if kill -0 "$pid" 2>/dev/null; then
   exit 1
 fi
 sleep 0.2
-exec "$exe" >/dev/null 2>&1 &
+exec "$exe" </dev/null >/dev/null 2>&1
 `
 		cmd := exec.Command("/bin/sh", "-c", relaunchScript, "maillite-relaunch", strconv.Itoa(os.Getpid()), exePath)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
