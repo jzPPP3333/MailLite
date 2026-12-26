@@ -13,6 +13,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"mailbox-hub/internal/obs"
 )
 
 var (
@@ -137,9 +139,9 @@ func runWindowsSilentNSISInstaller(setupExe, installDir string, timeout time.Dur
 		return err
 	}
 	done := make(chan error, 1)
-	go func() {
+	obs.Go(nil, "windows_nsis_wait", func() {
 		done <- cmd.Wait()
-	}()
+	})
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
