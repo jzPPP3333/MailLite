@@ -1,4 +1,4 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload reload-app seed-demo ui-perf-gate release release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run
+.PHONY: all web web-lite build build-full build-lite build-both reload reload-app preview preview-stop seed-demo ui-perf-gate release release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
@@ -111,6 +111,92 @@ run: build-full
 
 run-lite: build-lite
 	./$(BINARY_LITE) serve --open
+
+# 一键自动拉起或热重启当前工作树专属隔离预览环境（带 --seed-demo，绝不触碰 18888 与 ~/.mailbox-hub）
+# 用法: make preview [SKIP_BUILD=1] [PORT=18891] [DATA_DIR=/tmp/maillite-dev]
+preview:
+	@set -eu; \
+	branch="$$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"; \
+	case "$${branch}" in \
+		dev)               def_port="18891"; def_dir="/tmp/maillite-dev" ;; \
+		fix/*)             def_port="18892"; def_dir="/tmp/maillite-fix-dev" ;; \
+		feat/ui-polish*)   def_port="18893"; def_dir="/tmp/maillite-ui-dev" ;; \
+		feat/desktop-app*) def_port="18894"; def_dir="/tmp/maillite-desktop-dev" ;; \
+		feat/mobile*)      def_port="18895"; def_dir="/tmp/maillite-mobile-dev" ;; \
+		feat/v1.4*)        def_port="18897"; def_dir="/tmp/maillite-v1.4-dev" ;; \
+		*)                 def_port="18892"; def_dir="/tmp/maillite-branch-dev" ;; \
+	esac; \
+	port="$(if $(PORT),$(PORT),$${def_port})"; \
+	data_dir="$(if $(DATA_DIR),$(DATA_DIR),$${def_dir})"; \
+	if [ "$${port}" = "18888" ] || [ "$${data_dir}" = "$${HOME}/.mailbox-hub" ]; then \
+		echo "Error: 'make preview' 严禁使用生产端口 18888 或真实数据目录 ~/.mailbox-hub" >&2; \
+		exit 1; \
+	fi; \
+	if [ "$(SKIP_BUILD)" != "1" ] || [ ! -x "./$(BINARY)" ]; then \
+		$(MAKE) build-full; \
+	fi; \
+	pid_file="/tmp/maillite-preview-$${port}.pid"; \
+	log_file="/tmp/maillite-preview-$${port}.log"; \
+	old_pids="$$(lsof -tiTCP:$${port} -sTCP:LISTEN 2>/dev/null || true)"; \
+	if [ -n "$${old_pids}" ]; then \
+		kill $${old_pids} 2>/dev/null || true; \
+		j=0; \
+		while [ "$${j}" -lt 25 ]; do \
+			if ! lsof -tiTCP:$${port} -sTCP:LISTEN >/dev/null 2>&1; then break; fi; \
+			sleep 0.2; \
+			j=$$((j + 1)); \
+		done; \
+	fi; \
+	nohup ./$(BINARY) serve --port "$${port}" --data-dir "$${data_dir}" --seed-demo >"$${log_file}" 2>&1 </dev/null & \
+	new_pid=$$!; \
+	echo "$${new_pid}" >"$${pid_file}"; \
+	i=0; \
+	while [ "$${i}" -lt 40 ]; do \
+		if ! kill -0 "$${new_pid}" 2>/dev/null; then \
+			echo "Error: 隔离预览进程提前退出（分支: $${branch}, 端口: $${port}），日志如下:" >&2; \
+			cat "$${log_file}" >&2 || true; \
+			exit 1; \
+		fi; \
+		if curl -fsS "http://127.0.0.1:$${port}/api/health" >/dev/null 2>&1; then \
+			echo "==> [OK] 隔离预览环境已就绪 (branch=$${branch}, pid=$${new_pid})"; \
+			echo "    预览地址: http://127.0.0.1:$${port}"; \
+			echo "    数据目录: $${data_dir}"; \
+			echo "    运行日志: $${log_file}"; \
+			exit 0; \
+		fi; \
+		sleep 0.25; \
+		i=$$((i + 1)); \
+	done; \
+	echo "Error: 隔离预览 127.0.0.1:$${port} 未在 10s 内通过 /api/health 健康检查，日志如下:" >&2; \
+	cat "$${log_file}" >&2 || true; \
+	exit 1
+
+# 停止当前工作树专属隔离预览环境（用法: make preview-stop [PORT=18891]）
+preview-stop:
+	@set -eu; \
+	branch="$$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"; \
+	case "$${branch}" in \
+		dev)               def_port="18891" ;; \
+		fix/*)             def_port="18892" ;; \
+		feat/ui-polish*)   def_port="18893" ;; \
+		feat/desktop-app*) def_port="18894" ;; \
+		feat/mobile*)      def_port="18895" ;; \
+		feat/v1.4*)        def_port="18897" ;; \
+		*)                 def_port="18892" ;; \
+	esac; \
+	port="$(if $(PORT),$(PORT),$${def_port})"; \
+	if [ "$${port}" = "18888" ]; then \
+		echo "Error: 'make preview-stop' 严禁操作生产端口 18888" >&2; \
+		exit 1; \
+	fi; \
+	pids="$$(lsof -tiTCP:$${port} -sTCP:LISTEN 2>/dev/null || true)"; \
+	if [ -n "$${pids}" ]; then \
+		kill $${pids} 2>/dev/null || true; \
+		rm -f "/tmp/maillite-preview-$${port}.pid"; \
+		echo "==> [OK] 已停止隔离预览环境 (127.0.0.1:$${port})"; \
+	else \
+		echo "==> [SKIP] 端口 $${port} 当前未运行隔离预览进程"; \
+	fi
 
 # 为指定隔离预览数据目录幂等预置可交互示例邮箱与模板邮件（用法: make seed-demo DATA_DIR=/tmp/maillite-ui-dev [STRESS_SENDERS=220 STRESS_RICH_MSGS=36]）
 seed-demo:
