@@ -16,6 +16,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"mailbox-hub/internal/mail"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/service"
 	"mailbox-hub/internal/store"
 )
@@ -169,7 +170,8 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	s.rememberDefaultOutlookClientIfEmpty(acc)
 	if s.manager != nil {
-		go s.manager.ReloadAccount(acc.ID)
+		accID := acc.ID
+		obs.Go(nil, "account_reload", func() { s.manager.ReloadAccount(accID) })
 	}
 	if s.hub != nil {
 		s.hub.Broadcast("account_updated", acc)
@@ -326,7 +328,8 @@ func (s *Server) handleBatchImportAccounts(w http.ResponseWriter, r *http.Reques
 		s.rememberDefaultOutlookClientIfEmpty(acc)
 		created = append(created, *acc)
 		if s.manager != nil {
-			go s.manager.ReloadAccount(acc.ID)
+			accID := acc.ID
+			obs.Go(nil, "account_reload", func() { s.manager.ReloadAccount(accID) })
 		}
 	}
 
@@ -778,7 +781,8 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			acc.SyncSynced = 0
 			acc.SyncTotal = 0
 		}
-		go s.manager.ReloadAccount(acc.ID)
+		accID := acc.ID
+		obs.Go(nil, "account_reload", func() { s.manager.ReloadAccount(accID) })
 	}
 	if s.hub != nil {
 		s.hub.Broadcast("account_updated", acc)

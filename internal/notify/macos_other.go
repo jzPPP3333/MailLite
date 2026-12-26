@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -133,7 +134,7 @@ func OpenSystemNotificationSettings() error {
 		if err := cmd.Start(); err != nil {
 			return err
 		}
-		go func() { _ = cmd.Wait() }()
+		obs.Go(nil, "notify_cmd_wait", func() { _ = cmd.Wait() })
 		return nil
 	}
 

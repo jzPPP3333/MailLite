@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mailbox-hub/internal/crypto"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/otp"
 )
 
@@ -181,7 +182,7 @@ func (s *Store) StartBackgroundBackfill() {
 		}
 		s.bgWg.Add(1)
 		s.bgMu.Unlock()
-		go func() {
+		obs.GoCritical(nil, "store_background_backfill", func() {
 			defer s.bgWg.Done()
 			ctx := s.bgCtx
 			_ = s.backfillOTPAndVerifyURLs(ctx, backgroundBackfillBatchSize, backgroundBackfillPause)
@@ -189,7 +190,7 @@ func (s *Store) StartBackgroundBackfill() {
 				return
 			}
 			_ = s.backfillOTPMetadata(ctx, backgroundBackfillBatchSize, backgroundBackfillPause)
-		}()
+		})
 	})
 }
 

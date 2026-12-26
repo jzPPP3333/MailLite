@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -47,7 +48,7 @@ func (w *outboxWorker) Start() bool {
 	w.stopCh = make(chan struct{})
 	w.doneCh = make(chan struct{})
 	w.mu.Unlock()
-	go w.loop()
+	obs.GoCritical(nil, "outbox_loop", func() { w.loop() })
 	return true
 }
 

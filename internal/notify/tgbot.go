@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -339,10 +340,10 @@ func (p *TGBotPoller) Reload() {
 	done := make(chan struct{})
 	p.cancelCurrent = cancel
 	p.doneCurrent = done
-	go func() {
+	obs.GoCritical(nil, "tg_bot_poller", func() {
 		defer close(done)
 		p.loop(ctx, token, chatID, proxyURL)
-	}()
+	})
 }
 
 // Stop 优雅停止 Bot 轮询协程并等待旧轮询循环彻底退出，避免停机后访问已关闭数据库

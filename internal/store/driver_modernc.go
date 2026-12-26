@@ -8,8 +8,12 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 
-	_ "modernc.org/sqlite"
+	"github.com/qustavo/sqlhooks/v2"
+	"modernc.org/sqlite"
+
+	"mailbox-hub/internal/obs"
 )
 
 var sqliteDSNPathEscaper = strings.NewReplacer(
@@ -17,6 +21,8 @@ var sqliteDSNPathEscaper = strings.NewReplacer(
 	"#", "%23",
 	"?", "%3F",
 )
+
+var registerObsSQLiteDriverOnce sync.Once
 
 func buildSQLiteDSN(dbPath string) string {
 	q := url.Values{}
@@ -34,5 +40,13 @@ func buildSQLiteDSN(dbPath string) string {
 // 未来如在 iOS gomobile 等平台需切换为系统 libsqlite3，只需提供 //go:build custom_sqlite 的同名函数实现即可零业务改动替换。
 func openSQLiteDB(dbPath string) (*sql.DB, error) {
 	ensureSQLiteRegexpRegistered()
-	return sql.Open("sqlite", buildSQLiteDSN(dbPath))
+	dsn := buildSQLiteDSN(dbPath)
+	connector, err := sqlite.NewConnector(dsn)
+	if err != nil {
+		return nil, err
+	}
+	registerObsSQLiteDriverOnce.Do(func() {
+		sql.Register("sqlite-obs", sqlhooks.Wrap(connector.Driver(), obs.NewSQLHooks(nil, nil)))
+	})
+	return sql.Open("sqlite-obs", dsn)
 }

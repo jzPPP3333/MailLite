@@ -33,6 +33,7 @@ RUN BUILD_OS="${TARGETOS:-linux}" && \
     fi
 
 FROM alpine:3.21
+ENV MAILLITE_LOG_FILE=off
 LABEL org.opencontainers.image.title="MailLite" \
       org.opencontainers.image.description="Privacy-first lightweight multi-mailbox real-time inbox & OTP hub (Zero AI, Pure Go)" \
       org.opencontainers.image.source="https://github.com/jzPPP3333/MailLite" \
