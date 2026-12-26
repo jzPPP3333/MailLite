@@ -108,6 +108,8 @@ type DesktopController struct {
 	showWinFn                   func(win *application.WebviewWindow)
 	hideWinFn                   func(win *application.WebviewWindow)
 	isWinVisibleFn              func(win *application.WebviewWindow) bool
+	isWinMinimisedFn            func(win *application.WebviewWindow) bool
+	unminimiseWinFn             func(win *application.WebviewWindow)
 	releaseStageDelayOverride   time.Duration
 	releaseBlankDelayOverride   time.Duration
 	releaseFreeDelayOverride    time.Duration

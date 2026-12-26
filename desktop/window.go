@@ -77,6 +77,9 @@ func (c *DesktopController) ensureMainWindow(initialRoute string) *application.W
 			c.setWindowURL(existing, targetURL)
 			log.Printf("[desktop] 从已释放状态重开窗口，重新加载地址：%s", targetURL)
 		}
+		if c.isWindowMinimised(existing) {
+			c.unminimiseWindow(existing)
+		}
 		c.showWindow(existing)
 		existing.Focus()
 		c.onWindowVisibilityChanged(true)
@@ -237,8 +240,8 @@ func (c *DesktopController) handleMainWindowShown(win *application.WebviewWindow
 	if win == nil {
 		return
 	}
-	// 过滤滞后到达的系统原生 WindowShow/WindowFocus 事件：窗口已处于隐藏态时不得误判为唤醒重载
-	if !c.isWindowVisible(win) {
+	// 过滤滞后到达的系统原生 WindowShow/WindowFocus 事件：窗口已处于隐藏态或最小化态时不得误判为唤醒重载
+	if !c.isWindowVisible(win) || c.isWindowMinimised(win) {
 		return
 	}
 	c.mu.Lock()
@@ -288,7 +291,8 @@ func (c *DesktopController) toggleMainWindow() {
 		c.ensureMainWindow("")
 		return
 	}
-	if win.IsVisible() {
+	// Windows 最小化窗口的 WS_VISIBLE 仍为 1，必须同时排除最小化态，避免被误判为“可见”而隐藏
+	if c.isWindowVisible(win) && !c.isWindowMinimised(win) {
 		c.saveWindowBounds(win)
 		c.hideWindow(win)
 		c.onWindowVisibilityChanged(false)
@@ -301,6 +305,9 @@ func (c *DesktopController) toggleMainWindow() {
 	if blank || releasing {
 		c.ensureMainWindow("")
 		return
+	}
+	if c.isWindowMinimised(win) {
+		c.unminimiseWindow(win)
 	}
 	c.showWindow(win)
 	win.Focus()
@@ -383,6 +390,9 @@ func (c *DesktopController) reloadMainWindowToCurrentBaseURL() {
 
 func (c *DesktopController) saveWindowBounds(win *application.WebviewWindow) {
 	if win == nil {
+		return
+	}
+	if c.isWindowMinimised(win) {
 		return
 	}
 	w, h := win.Size()
