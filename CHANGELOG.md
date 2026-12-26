@@ -12,6 +12,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **本地结构化日志与自动轮转**：服务端改用 `log/slog` JSON 日志并支持本地轮转（`<dataDir>/logs/maillite.log`，10MB×5 份压缩归档），写入前自动掩码邮箱并脱敏令牌，全程零遥测。
 - **请求耗时与慢 SQL 追踪**：为 HTTP 接口新增 `X-Request-Id`、慢请求与 5xx 分级日志及 panic 恢复，为 SQLite 接入慢查询与错误归因钩子（不记录参数值）。
 - **协程异常兜底与容器日志轮转**：为全仓后端协程补齐 panic 堆栈落盘兜底，并在 `docker-compose.yml` 默认配置 `json-file` 日志轮转上限。
+- **本地脱敏诊断日志查看与反馈附带**：新增设置与命令面板的本地诊断日志查看和导出入口，支持按错误事件或近期日志筛选；向官方反馈邮箱写信或回复时可一键附带二次脱敏的诊断包，切换至其他收件人时自动移除以防误发。
 
 #### 问题修复
 - **替换为原生 Go Windows 更新助手并消除退出卡死**：移除 PowerShell 更新辅助脚本，改由内建脱离式原生 Go 助手完成旧进程等待、静默 NSIS 安装与重启拉起，消除 Windows 退出阶段 `ExitProcess` 阻塞问题。
@@ -23,6 +24,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 #### Added & Changed
 - **Local Structured Logging & Rotation**: Switched backend logs to JSON `log/slog` with local rotation (`<dataDir>/logs/maillite.log`, 10MB x 5), configurable via `MAILLITE_LOG_LEVEL` and `MAILLITE_LOG_FILE`, masking emails and tokens with zero telemetry.
 - **Request/SQL Slow-Query Hooks & Panic Guards**: Added `X-Request-Id` tracing, slow-request and 5xx logging, SQLite slow-query/error attribution (without logging parameter values), backend goroutine panic recovery, and Docker `json-file` log rotation defaults.
+- **Sanitized Diagnostic Log Viewer & Feedback Attachment**: Added local diagnostic log viewing and export in Settings and the Command Palette with error-event filtering, plus one-click attachment when emailing official feedback that auto-detaches for other recipients.
 
 #### Fixed
 - **Native Go Windows Updater Helper & Exit Hang**: Replaced the PowerShell Windows upgrade script with a detached native Go helper that waits for parent exit, runs silent NSIS install, and relaunches the app, avoiding `ExitProcess` hangs.
