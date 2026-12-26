@@ -26,6 +26,7 @@ import (
 	gomail "github.com/emersion/go-message/mail"
 	"github.com/hashicorp/go-retryablehttp"
 
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 )
@@ -1341,11 +1342,11 @@ func (q *graphFlagQueue) EnqueueFlagUpdate(targets []store.MessageFlagTarget, fl
 	copied := make([]store.MessageFlagTarget, len(targets))
 	copy(copied, targets)
 	job := graphFlagJob{targets: copied, flag: flag, add: add}
-	q.startOnce.Do(func() { go q.loop() })
+	q.startOnce.Do(func() { obs.GoCritical(nil, "graph_flag_loop", func() { q.loop() }) })
 	select {
 	case q.ch <- job:
 	default:
-		go q.runJob(job)
+		obs.Go(nil, "graph_flag_run_job", func() { q.runJob(job) })
 	}
 }
 

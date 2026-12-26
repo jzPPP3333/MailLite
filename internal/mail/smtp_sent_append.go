@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -211,7 +213,8 @@ func (m *Manager) enqueueOrRunSentAppend(
 	m.mu.RUnlock()
 
 	if wk != nil {
-		go func(accountID int64, delayedOp sentAppendOp) {
+		accountID, delayedOp := acc.ID, op
+		obs.Go(nil, "smtp_sent_append_delayed", func() {
 			defer m.bgWG.Done()
 			timer := time.NewTimer(2500 * time.Millisecond)
 			defer timer.Stop()
@@ -232,7 +235,7 @@ func (m *Manager) enqueueOrRunSentAppend(
 			} else if latestAcc, err := m.store.GetAccount(accountID); err == nil {
 				m.appendSentViaShortConn(parentCtx, latestAcc, delayedOp)
 			}
-		}(acc.ID, op)
+		})
 		return
 	}
 
@@ -242,7 +245,7 @@ func (m *Manager) enqueueOrRunSentAppend(
 	if deferCheck {
 		delay = 2500 * time.Millisecond
 	}
-	go func() {
+	obs.Go(nil, "smtp_sent_append_short_conn", func() {
 		defer m.bgWG.Done()
 		if delay > 0 {
 			timer := time.NewTimer(delay)
@@ -257,7 +260,7 @@ func (m *Manager) enqueueOrRunSentAppend(
 			return
 		}
 		m.appendSentViaShortConn(parentCtx, &accCopy, op)
-	}()
+	})
 }
 
 // flushSentAppendOps 复用常驻 IMAP 连接先增量查重远端 Sent，确认服务端未自动代存后再执行 APPEND \Seen 并原地绑定真实 UID
@@ -331,7 +334,7 @@ func (w *AccountWorker) flushSentAppendOps(
 				needPostSync = true
 				continue
 			}
-			log.Printf("[worker:%s] 回写已发送文件夹 (%s) 失败: %v", acc.Email, sentMailbox, aErr)
+			slog.Warn("worker_append_sent_mailbox_failed", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "mailbox", sentMailbox, "err", aErr)
 			if isClientClosed(client) || ctx.Err() != nil {
 				var retryOps []sentAppendOp
 				if op.tries < 2 {

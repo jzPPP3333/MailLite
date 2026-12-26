@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"sort"
 	"strings"
@@ -13,6 +13,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -575,7 +576,11 @@ func (w *AccountWorker) flushFlagMutations(ctx context.Context, client *imapclie
 				}, nil).Close()
 			})
 			if err != nil {
-				log.Printf("[worker:%d] 批量同步远端 Flag (%s, count=%d) 失败: %v", w.accountID, key.flag, len(chunk), err)
+				accountLabel := ""
+				if acc, aErr := w.store.GetAccount(w.accountID); aErr == nil && acc != nil {
+					accountLabel = obs.MaskEmail(acc.Email)
+				}
+				slog.Warn("worker_batch_flag_sync_failed", "account_id", w.accountID, "account", accountLabel, "mailbox", key.mailbox, "flag", key.flag, "count", len(chunk), "err", err)
 				if isClientClosed(client) || ctx.Err() != nil {
 					for _, u := range uids[start:] {
 						failedOps = append(failedOps, flagMutation{mailbox: key.mailbox, uid: u, flag: key.flag, add: key.add})
@@ -759,7 +764,7 @@ func (w *AccountWorker) syncSpamFolder(
 	savedValidity, lastUID, exists = w.store.GetFolderCursor(acc.ID, spamMailbox)
 	if exists && savedValidity != 0 && spamData.UIDValidity != 0 && savedValidity != spamData.UIDValidity {
 		if _, rErr := w.store.ResetMailboxUIDsForValidityChange(acc.ID, spamMailbox, spamData.UIDValidity); rErr != nil {
-			log.Printf("[worker:%s] 重置垃圾箱 %s UIDValidity 失败: %v", acc.Email, spamMailbox, rErr)
+			slog.Warn("worker_reset_spam_uidvalidity_failed", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "mailbox", spamMailbox, "err", rErr)
 			return reselectInbox()
 		}
 		exists = false

@@ -27,6 +27,7 @@ import (
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/httputil"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -2007,18 +2008,18 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 				lnV6 = v6
 				fl.callbackListenerV6 = lnV6
 			}
-			go func() {
+			obs.Go(nil, "oauth_local_callback_serve", func() {
 				_ = srv.Serve(ln)
-			}()
+			})
 			if lnV6 != nil {
-				go func() {
+				obs.Go(nil, "oauth_local_callback_serve_v6", func() {
 					_ = srv.Serve(lnV6)
-				}()
+				})
 			}
-			go func() {
+			obs.Go(nil, "oauth_flow_cancel_watch", func() {
 				<-flowCtx.Done()
 				fl.stop()
-			}()
+			})
 		}
 		fl.redirectURI = redirectURI
 
@@ -2083,7 +2084,7 @@ func (m *Manager) StartOutlookOAuthFlow(ctx context.Context, in StartOutlookAuth
 		pollDone := make(chan struct{})
 		fl.pollDone = pollDone
 
-		go m.pollDeviceCodeFlow(flowCtx, flowCancel, fl, pollDone, oauthConf, da, httpCli)
+		obs.Go(nil, "oauth_device_code_poll", func() { m.pollDeviceCodeFlow(flowCtx, flowCancel, fl, pollDone, oauthConf, da, httpCli) })
 	}
 
 	m.registerOAuthFlow(fl, now)
@@ -2294,14 +2295,14 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 			writeOAuthResultHTML(w, http.StatusBadRequest, false, "授权状态校验失败", failErr.Error())
 			if expiredNow {
 				m.notifyOAuthFlowUpdated(fl.id, "failed")
-				go fl.stop()
+				obs.Go(nil, "oauth_flow_stop", func() { fl.stop() })
 			}
 			return
 		}
 		writeOAuthResultHTML(w, http.StatusBadRequest, false, "Microsoft 授权未完成", errText)
 		if accepted {
 			m.notifyOAuthFlowUpdated(fl.id, "failed")
-			go fl.stop()
+			obs.Go(nil, "oauth_flow_stop", func() { fl.stop() })
 		}
 		return
 	}
@@ -2326,7 +2327,7 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 		writeOAuthResultHTML(w, http.StatusBadRequest, false, "授权状态校验失败", consumeErr.Error())
 		if expiredNow {
 			m.notifyOAuthFlowUpdated(fl.id, "failed")
-			go fl.stop()
+			obs.Go(nil, "oauth_flow_stop", func() { fl.stop() })
 		}
 		return
 	}
@@ -2336,7 +2337,7 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 	defer exchangeCancel()
 	if err := m.exchangeAuthorizationCode(exchangeCtx, fl, code, params); err != nil {
 		writeOAuthResultHTML(w, http.StatusBadGateway, false, "换取访问令牌失败", err.Error())
-		go fl.stop()
+		obs.Go(nil, "oauth_flow_stop", func() { fl.stop() })
 		return
 	}
 	snap := fl.snapshot()
@@ -2345,7 +2346,7 @@ func (m *Manager) handleLocalPKCECallbackHTTP(fl *outlookOAuthFlow, w http.Respo
 		msg = fmt.Sprintf("账号 %s 已授权成功，MailLite 正在自动同步接入，请关闭此页面返回应用。", snap.ResolvedEmail)
 	}
 	writeOAuthResultHTML(w, http.StatusOK, true, "MailLite 授权成功", msg)
-	go fl.stop()
+	obs.Go(nil, "oauth_flow_stop", func() { fl.stop() })
 }
 
 func (f *outlookOAuthFlow) restorePKCEAfterTransientError(params pkceExchangeParams) bool {

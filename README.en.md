@@ -225,6 +225,10 @@ Supports multi-column paste parsing (`email----password` or with proxy/token col
 | `MAILLITE_TRUSTED_PROXY_CIDRS` | ForwardAuth SSO proxy CIDRs (with `MAILLITE_PROXY_SECRET` & `MAILLITE_SSO_USER_HEADER`) |
 | `HTTP_PROXY` / `ALL_PROXY` | Default proxy URLs (also configurable in Web Settings) |
 | `PUID` / `PGID` | Optional container UID/GID (auto-matches `/data` owner when unset) |
+| `MAILLITE_LOG_LEVEL` | Log level (`debug` / `info` / `warn` / `error`, default `info`) |
+| `MAILLITE_SLOW_REQUEST_MS` | Slow request warning threshold in milliseconds (default `2000`) |
+| `MAILLITE_SLOW_SQL_MS` | Slow SQL warning threshold in milliseconds (default `200`) |
+| `MAILLITE_LOG_FILE` | Set to `off` to disable the local rotating log file (default `off` in the Docker image) |
 
 </details>
 

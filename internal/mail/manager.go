@@ -18,6 +18,7 @@ import (
 
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -313,10 +314,11 @@ func (m *Manager) Stop() {
 	var wg sync.WaitGroup
 	for _, w := range list {
 		wg.Add(1)
-		go func(wk *AccountWorker) {
+		wk := w
+		obs.Go(nil, "worker_stop", func() {
 			defer wg.Done()
 			wk.Stop()
-		}(w)
+		})
 	}
 	wg.Wait()
 	m.bgWG.Wait()
@@ -497,10 +499,11 @@ func (m *Manager) SyncAllNow(ctx context.Context, timeout time.Duration) {
 	var wg sync.WaitGroup
 	for _, wk := range list {
 		wg.Add(1)
-		go func(w *AccountWorker) {
+		wkCopy := wk
+		obs.Go(nil, "worker_sync_now", func() {
 			defer wg.Done()
-			w.SyncNow(ctx, timeout)
-		}(wk)
+			wkCopy.SyncNow(ctx, timeout)
+		})
 	}
 	wg.Wait()
 }
@@ -1423,7 +1426,7 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 			baseCtx = context.Background()
 		}
 		fetchCtx, cancel := context.WithTimeout(baseCtx, 150*time.Second)
-		go func() {
+		obs.Go(nil, "attachment_fetch", func() {
 			defer cancel()
 			defer func() {
 				m.attFetchMu.Lock()
@@ -1443,7 +1446,7 @@ func (m *Manager) FetchAttachmentOnDemand(ctx context.Context, att *store.Attach
 				}
 			}
 			flight.path, flight.err = fetchFn(fetchCtx, att)
-		}()
+		})
 
 		select {
 		case <-flight.done:

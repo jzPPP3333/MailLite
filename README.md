@@ -225,6 +225,10 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 | `MAILLITE_TRUSTED_PROXY_CIDRS` | ForwardAuth SSO 可信反代 CIDR（配合 `MAILLITE_PROXY_SECRET` 与 `MAILLITE_SSO_USER_HEADER`） |
 | `HTTP_PROXY` / `ALL_PROXY` | 默认代理地址（也可在界面设置单独配置海外邮箱代理） |
 | `PUID` / `PGID` | Docker 容器运行 UID/GID（未设时自动匹配 `/data` 属主） |
+| `MAILLITE_LOG_LEVEL` | 日志级别（`debug` / `info` / `warn` / `error`，默认 `info`） |
+| `MAILLITE_SLOW_REQUEST_MS` | 慢请求告警阈值，单位毫秒（默认 `2000`） |
+| `MAILLITE_SLOW_SQL_MS` | 慢 SQL 告警阈值，单位毫秒（默认 `200`） |
+| `MAILLITE_LOG_FILE` | 设为 `off` 关闭本地轮转日志文件（Docker 镜像默认 `off`） |
 
 </details>
 

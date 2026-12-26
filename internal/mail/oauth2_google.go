@@ -15,6 +15,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -401,13 +402,13 @@ func (m *Manager) StartGoogleOAuthFlow(ctx context.Context, in StartGoogleAuthIn
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		fl.callbackSrv = srv
-		go func() {
+		obs.Go(nil, "google_oauth_callback_serve", func() {
 			_ = srv.Serve(ln)
-		}()
-		go func() {
+		})
+		obs.Go(nil, "google_oauth_flow_cancel_watch", func() {
 			<-flowCtx.Done()
 			fl.stop()
-		}()
+		})
 	}
 	fl.redirectURI = redirectURI
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"math"
 	"net"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/emersion/go-imap/v2/imapclient"
 
 	"mailbox-hub/internal/notify"
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/translate"
@@ -445,14 +447,14 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 					ProxyURL:    proxyForPush,
 				}
 				w.bgWG.Add(1)
-				go func() {
+				obs.Go(nil, "push_bark_notifications", func() {
 					defer w.bgWG.Done()
 					pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 					defer cancel()
 					if bErr := notify.SendBarkNotifications(pushCtx, barkMsgs, barkCfg); bErr != nil && ctx.Err() == nil {
 						log.Printf("[bark] 推送失败: %v", bErr)
 					}
-				}()
+				})
 			}
 			if settings.TGBotEnabled && strings.TrimSpace(settings.TGBotToken) != "" && strings.TrimSpace(settings.TGChatID) != "" {
 				tgMsgs := append([]store.MessageSummary(nil), unmuted...)
@@ -465,14 +467,14 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 					ProxyURL:  proxyForPush,
 				}
 				w.bgWG.Add(1)
-				go func() {
+				obs.Go(nil, "push_tgbot_notifications", func() {
 					defer w.bgWG.Done()
 					pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 					defer cancel()
 					if tErr := notify.SendTelegramBotNotifications(pushCtx, tgMsgs, tgCfg); tErr != nil && ctx.Err() == nil {
 						log.Printf("[tgbot] 推送失败: %v", tErr)
 					}
-				}()
+				})
 			}
 			if settings.NtfyEnabled && strings.TrimSpace(settings.NtfyURL) != "" {
 				ntfyMsgs := append([]store.MessageSummary(nil), unmuted...)
@@ -484,14 +486,14 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 					ProxyURL: proxyForPush,
 				}
 				w.bgWG.Add(1)
-				go func() {
+				obs.Go(nil, "push_ntfy_notifications", func() {
 					defer w.bgWG.Done()
 					pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 					defer cancel()
 					if nErr := notify.SendNtfyNotifications(pushCtx, ntfyMsgs, ntfyCfg); nErr != nil && ctx.Err() == nil {
 						log.Printf("[ntfy] 推送失败: %v", nErr)
 					}
-				}()
+				})
 			}
 			if settings.WebhookEnabled && strings.TrimSpace(settings.WebhookURL) != "" {
 				hookMsgs := append([]store.MessageSummary(nil), unmuted...)
@@ -503,14 +505,14 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 					ProxyURL: proxyForPush,
 				}
 				w.bgWG.Add(1)
-				go func() {
+				obs.Go(nil, "push_webhook_notifications", func() {
 					defer w.bgWG.Done()
 					pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 					defer cancel()
 					if hErr := notify.SendWebhookNotifications(pushCtx, hookMsgs, hookCfg); hErr != nil && ctx.Err() == nil {
 						log.Printf("[webhook] 推送失败: %v", hErr)
 					}
-				}()
+				})
 			}
 		}
 		if len(inboundArrived) > 0 && settings.AutoPretranslate && !settings.DisableOnlineTranslate {
@@ -520,10 +522,10 @@ func (w *AccountWorker) dispatchNewlyArrived(ctx context.Context, newlyArrived [
 			}
 			targets := append([]store.MessageSummary(nil), inboundArrived[:limit]...)
 			w.bgWG.Add(1)
-			go func() {
+			obs.Go(nil, "pretranslate_new_messages", func() {
 				defer w.bgWG.Done()
 				w.pretranslateNewMessages(ctx, targets, proxyForPush)
-			}()
+			})
 		}
 	}
 }
@@ -729,7 +731,7 @@ func (w *AccountWorker) fetchAndPersistBatch(
 			handledSub[u32] = struct{}{}
 			parsed, pErr := ParseRawMessage(rawBytes, w.attachmentsDir, acc.ID, u32, msgBuf.InternalDate, accountRecipientHints(acc)...)
 			if pErr != nil {
-				log.Printf("[worker:%s] 解析 UID=%d 失败: %v", acc.Email, msgBuf.UID, pErr)
+				slog.Warn("worker_parse_message_failed", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "uid", msgBuf.UID, "err", pErr)
 				markResolved(u32, true)
 				continue
 			}
@@ -745,7 +747,7 @@ func (w *AccountWorker) fetchAndPersistBatch(
 			for _, entry := range subParsedEntries {
 				u32 := uint32(entry.uid)
 				if failedUIDs[u32] {
-					log.Printf("[worker:%s] 批量写入邮件 UID=%d 失败", acc.Email, entry.uid)
+					slog.Warn("worker_batch_persist_message_failed", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "uid", entry.uid)
 					markFailed(u32)
 					continue
 				}
@@ -830,7 +832,7 @@ func (w *AccountWorker) fetchAndPersistBatch(
 			if errors.Is(lErr, errRetryWithoutBodyStructure) || isClientClosed(client) {
 				return insertedList, resolvedUIDs, batchMaxUID, minFailedUID, lErr
 			}
-			log.Printf("[worker:%s] 拉取大邮件 UID=%d 失败: %v", acc.Email, lm.UID, lErr)
+			slog.Warn("worker_fetch_large_message_failed", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "uid", lm.UID, "err", lErr)
 			markFailed(uint32(lm.UID))
 			continue
 		}
@@ -938,13 +940,13 @@ func (w *AccountWorker) fetchSingleMinimalMessage(
 		tries := w.incMinimalFetchTry(mailbox, uid)
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) {
-			log.Printf("[worker:%s] 远端拒绝读取损坏邮件 UID=%d (%v)，已隔离跳过", acc.Email, uid, err)
+			slog.Warn("worker_poison_message_skipped", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "uid", uid, "err", err)
 			w.markPoisonSkipUID(mailbox, uid)
 			return nil, false, true, nil
 		}
 		if isIMAPWireError(err) {
 			if tries >= 2 {
-				log.Printf("[worker:%s] 单封邮件 UID=%d 连续触发协议语法异常 (%v)，已隔离跳过", acc.Email, uid, err)
+				slog.Warn("worker_imap_syntax_poison_skipped", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "uid", uid, "err", err)
 				w.markPoisonSkipUID(mailbox, uid)
 			}
 			return nil, false, false, errRetryWithoutBodyStructure
@@ -960,7 +962,7 @@ func (w *AccountWorker) fetchSingleMinimalMessage(
 	}
 	parsed, pErr := ParseRawMessage(rawBytes, w.attachmentsDir, acc.ID, uint32(uid), time.Time{}, accountRecipientHints(acc)...)
 	if pErr != nil {
-		log.Printf("[worker:%s] 单封降级解析 UID=%d 失败: %v", acc.Email, uid, pErr)
+		slog.Warn("worker_minimal_parse_failed", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "uid", uid, "err", pErr)
 		return nil, false, false, nil
 	}
 	summary, inserted, dbErr := w.persistParsedMessage(acc, mailbox, uid, nil, int64(len(rawBytes)), parsed, silentHistory)
@@ -1139,7 +1141,7 @@ func (w *AccountWorker) fetchAndSaveLargeMessageFallback(
 		if err != nil {
 			var imapErr *imap.Error
 			if errors.As(err, &imapErr) {
-				log.Printf("[worker:%s] 远端拒绝读取损坏大邮件 UID=%d (%v)，已隔离跳过", acc.Email, meta.UID, err)
+				slog.Warn("worker_large_poison_message_skipped", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "uid", meta.UID, "err", err)
 				w.markPoisonSkipUID(mailbox, meta.UID)
 				return nil, false, true, nil
 			}
@@ -1186,7 +1188,7 @@ func (w *AccountWorker) fetchAndSaveLargeMessageFallback(
 	if err != nil {
 		var imapErr *imap.Error
 		if errors.As(err, &imapErr) {
-			log.Printf("[worker:%s] 远端拒绝读取超巨型损坏邮件 UID=%d (%v)，已隔离跳过", acc.Email, meta.UID, err)
+			slog.Warn("worker_oversized_poison_message_skipped", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "uid", meta.UID, "err", err)
 			w.markPoisonSkipUID(mailbox, meta.UID)
 			return nil, false, true, nil
 		}
@@ -1353,24 +1355,24 @@ func buildSummaryFromInsert(msgID int64, acc *store.Account, ins store.MessageIn
 		AccountProvider:  acc.Provider,
 		AccountProxyMode: acc.ProxyMode,
 		Mailbox:          ins.Mailbox,
-		UID:             ins.UID,
-		MessageID:       ins.MessageID,
-		Subject:         ins.Subject,
-		FromName:        ins.FromName,
-		FromAddress:     ins.FromAddress,
-		ToAddress:       ins.ToAddress,
-		CcAddress:       ins.CcAddress,
-		ReplyTo:         ins.ReplyTo,
-		DeliveredTo:     ins.DeliveredTo,
-		ReceivedAt:      ins.ReceivedAt,
-		Snippet:         ins.Snippet,
-		OTPCode:         meta.otpCode,
-		VerifyURL:       meta.verifyURL,
-		Direction:       meta.direction,
-		IsRead:          meta.isRead,
-		IsStarred:       meta.isStarred,
-		HasAttachments:  ins.HasAttachments,
-		RawSize:         ins.RawSize,
+		UID:              ins.UID,
+		MessageID:        ins.MessageID,
+		Subject:          ins.Subject,
+		FromName:         ins.FromName,
+		FromAddress:      ins.FromAddress,
+		ToAddress:        ins.ToAddress,
+		CcAddress:        ins.CcAddress,
+		ReplyTo:          ins.ReplyTo,
+		DeliveredTo:      ins.DeliveredTo,
+		ReceivedAt:       ins.ReceivedAt,
+		Snippet:          ins.Snippet,
+		OTPCode:          meta.otpCode,
+		VerifyURL:        meta.verifyURL,
+		Direction:        meta.direction,
+		IsRead:           meta.isRead,
+		IsStarred:        meta.isStarred,
+		HasAttachments:   ins.HasAttachments,
+		RawSize:          ins.RawSize,
 	}
 }
 

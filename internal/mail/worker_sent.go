@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -12,6 +12,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
+	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
 )
 
@@ -255,7 +256,7 @@ func (w *AccountWorker) syncSentFolderKeepSelected(
 	savedValidity, lastUID, exists := w.store.GetFolderCursor(acc.ID, sentMailbox)
 	if exists && savedValidity != 0 && sentData.UIDValidity != 0 && savedValidity != sentData.UIDValidity {
 		if _, rErr := w.store.ResetMailboxUIDsForValidityChange(acc.ID, sentMailbox, sentData.UIDValidity); rErr != nil {
-			log.Printf("[worker:%s] 重置已发送文件夹 %s UIDValidity 失败: %v", acc.Email, sentMailbox, rErr)
+			slog.Warn("worker_reset_sent_uidvalidity_failed", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "mailbox", sentMailbox, "err", rErr)
 			return nil
 		}
 		exists = false
