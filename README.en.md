@@ -86,7 +86,7 @@ brew install maillite && brew services start maillite
 <summary>Manual binary &amp; service</summary>
 
 ```bash
-tar -xzf maillite-full-v1.3.20-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.21-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Listens on 18888 (loopback guard active)
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent: install | status | uninstall

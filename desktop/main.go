@@ -19,7 +19,7 @@ import (
 	"mailbox-hub/internal/updater"
 )
 
-var version = "v1.3.20"
+var version = "v1.3.21"
 
 func configureDesktopRuntimeMemory() {
 	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) == "" {
