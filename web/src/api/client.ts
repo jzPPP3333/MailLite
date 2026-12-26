@@ -744,6 +744,23 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     if (res.status === 401) {
       clearWarmWorkbenchCache();
     }
+    if (res.status >= 500) {
+      const reqId =
+        (typeof data?.request_id === 'string' && data.request_id.trim()) ||
+        res.headers.get('X-Request-Id')?.trim() ||
+        '';
+      if (reqId) {
+        recordRecentServerError({
+          request_id: reqId,
+          status: res.status,
+          message:
+            (typeof data?.error === 'string' && data.error.trim()) ||
+            `请求失败 (${res.status})`,
+          url,
+          timestamp: Date.now(),
+        });
+      }
+    }
     throw new ApiRequestError(
       data.error || `请求失败 (${res.status})`,
       res.status,
@@ -752,6 +769,24 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return data as T;
 }
+
+import {
+  getRecentServerErrors,
+  recordRecentServerError,
+  type DiagnosticEvent,
+  type DiagnosticLogBundle,
+  type DiagnosticLogQuery,
+  type RecentServerError,
+} from '../utils/diagnostics';
+
+export {
+  getRecentServerErrors,
+  recordRecentServerError,
+  type DiagnosticEvent,
+  type DiagnosticLogBundle,
+  type DiagnosticLogQuery,
+  type RecentServerError,
+};
 
 export interface SavedSearch {
   id: number;
@@ -1558,6 +1593,22 @@ export const api = {
     }>('/api/health'),
 
   getSystemVersion: () => request<SystemVersionInfo>('/api/system/version'),
+
+  getSystemDiagnosticsLog: (query?: DiagnosticLogQuery) => {
+    const q = new URLSearchParams();
+    if (query?.mode) q.set('mode', query.mode);
+    if (query?.events && query.events.length > 0) {
+      const cleaned = query.events
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0);
+      if (cleaned.length > 0) q.set('events', cleaned.join(','));
+    }
+    if (query?.requestId && query.requestId.trim()) {
+      q.set('request_id', query.requestId.trim());
+    }
+    const suffix = q.toString() ? `?${q.toString()}` : '';
+    return request<DiagnosticLogBundle>(`/api/system/diagnostics/log${suffix}`);
+  },
 
   getUpdateConfig: () => request<UpdateConfigInfo>('/api/system/update/config'),
 

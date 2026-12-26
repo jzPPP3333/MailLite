@@ -21,6 +21,10 @@ import {
 } from '../api/client';
 import { ComposeAttachmentStrip } from '../components/ComposeAttachmentStrip';
 import {
+  FeedbackDiagnosticControl,
+  isDiagnosticLogFile,
+} from '../components/FeedbackDiagnosticControl';
+import {
   FeedbackVersionPicker,
   useFeedbackVersionState,
 } from '../components/FeedbackVersionPicker';
@@ -1105,6 +1109,14 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, sending, onClose]);
 
+  // 收件人切离官方反馈邮箱时自动移除已挂载的诊断日志附件，防止误发给第三方联系人
+  useEffect(() => {
+    if (!open || isFeedbackRecipient) return;
+    if (!files.some(isDiagnosticLogFile)) return;
+    updateAttachments((prev) => prev.filter((f) => !isDiagnosticLogFile(f)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, isFeedbackRecipient, files]);
+
   if (IS_LITE_EDITION || !mounted || (sentJustFlew && !open)) return null;
 
   const handleRequestClose = () => {
@@ -1834,22 +1846,79 @@ export const TelegramComposeModal: React.FC<TelegramComposeModalProps> = ({
                 })}
               </div>
 
-              <FeedbackVersionPicker
-                selection={feedbackVersionState.selection}
-                detected={feedbackVersionState.detected}
-                versionOptions={feedbackVersionState.versionOptions}
-                onChange={(next) => {
-                  markDirty();
-                  feedbackVersionState.setSelection(next);
-                }}
-                onReset={() => {
-                  markDirty();
-                  feedbackVersionState.resetToDetected();
-                }}
-                placement="bottom"
-                align="right"
-                size="xs"
-              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <FeedbackDiagnosticControl
+                  key={draftStorageKey}
+                  attached={files.some(isDiagnosticLogFile)}
+                  onAttachFile={(diagFile) => {
+                    const baseFiles = latestDraftStateRef.current.files.filter(
+                      (f) => !isDiagnosticLogFile(f)
+                    );
+                    const forwardedExistingBytes =
+                      mode === 'forward'
+                        ? nonInlineForwarded.reduce(
+                            (sum, a) => sum + Math.max(0, a.size || 0),
+                            0
+                          )
+                        : 0;
+                    const forwardedExistingCount =
+                      mode === 'forward' ? nonInlineForwarded.length : 0;
+                    const { accepted, reason } =
+                      validateOutgoingAttachmentAddition(
+                        baseFiles,
+                        [diagFile],
+                        MAX_OUTGOING_ATTACHMENT_BYTES,
+                        mode === 'forward'
+                          ? {
+                              extraExistingBytes: forwardedExistingBytes,
+                              extraExistingCount: forwardedExistingCount,
+                            }
+                          : undefined
+                      );
+                    if (accepted.length === 0) {
+                      setErrMsg(
+                        reason === 'too_many_files'
+                          ? tr(
+                              `单封邮件最多添加 ${MAX_OUTGOING_ATTACHMENT_COUNT} 个附件，请先移除部分附件后再附带诊断日志`,
+                              `Up to ${MAX_OUTGOING_ATTACHMENT_COUNT} attachments allowed; remove one before attaching diagnostic logs`
+                            )
+                          : tr(
+                              '邮件附件总大小超过 20 MB 限制，无法附带诊断日志',
+                              'Total attachments exceed 20 MB; cannot attach diagnostic logs'
+                            )
+                      );
+                      return;
+                    }
+                    if (errMsg) setErrMsg('');
+                    updateAttachments((prev) => [
+                      ...prev.filter((f) => !isDiagnosticLogFile(f)),
+                      accepted[0],
+                    ]);
+                  }}
+                  onDetachFile={() => {
+                    updateAttachments((prev) =>
+                      prev.filter((f) => !isDiagnosticLogFile(f))
+                    );
+                  }}
+                  size="xs"
+                />
+                <FeedbackVersionPicker
+                  selection={feedbackVersionState.selection}
+                  detected={feedbackVersionState.detected}
+                  versionOptions={feedbackVersionState.versionOptions}
+                  onChange={(next) => {
+                    markDirty();
+                    feedbackVersionState.setSelection(next);
+                  }}
+                  onReset={() => {
+                    markDirty();
+                    feedbackVersionState.resetToDetected();
+                  }}
+                  placement="bottom"
+                  align="right"
+                  size="xs"
+                />
+              </div>
             </div>
           )}
 
