@@ -113,6 +113,39 @@ func (c *DesktopController) isWindowVisible(win *application.WebviewWindow) bool
 	return win.IsVisible()
 }
 
+func (c *DesktopController) isWindowMinimised(win *application.WebviewWindow) bool {
+	if win == nil {
+		return false
+	}
+	c.mu.RLock()
+	fn := c.isWinMinimisedFn
+	c.mu.RUnlock()
+	if fn != nil {
+		return fn(win)
+	}
+	if win.NativeWindow() == nil {
+		return false
+	}
+	return win.IsMinimised()
+}
+
+func (c *DesktopController) unminimiseWindow(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	c.mu.RLock()
+	fn := c.unminimiseWinFn
+	c.mu.RUnlock()
+	if fn != nil {
+		fn(win)
+		return
+	}
+	if win.NativeWindow() == nil {
+		return
+	}
+	win.UnMinimise()
+}
+
 // cancelInFlightReleaseLocked 取消尚未完成的 WebView 释放回调（调用方须持有 c.mu）。
 // 返回 true 表示确实取消了一次在途释放；重开窗口前必须调用，避免旧定时器清空或隐藏刚打开的窗口。
 func (c *DesktopController) cancelInFlightReleaseLocked(win *application.WebviewWindow) bool {
