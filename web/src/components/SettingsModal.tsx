@@ -13,6 +13,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   ChevronRight,
+  Download,
+  Loader2,
 } from 'lucide-react';
 import {
   api,
@@ -38,6 +40,7 @@ import {
   formatUpdateShortLabel,
 } from '../utils/updateAvailability';
 import { DesktopSettingsCard } from './DesktopSettingsCard';
+import { DiagnosticLogModal } from './DiagnosticLogModal';
 import { UpdateModal } from './UpdateModal';
 import { AppearancePrefsSection } from './settings/AppearancePrefsSection';
 import { MobileAndNotifySection } from './settings/MobileAndNotifySection';
@@ -184,6 +187,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     null
   );
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [diagModalOpen, setDiagModalOpen] = useState(false);
+  const [diagExporting, setDiagExporting] = useState(false);
   const [outlookAppOpen, setOutlookAppOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, triggerSavedToast] = useTimedValue(false);
@@ -222,7 +227,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!open || updateModalOpen) return;
+    if (!open || updateModalOpen || diagModalOpen) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
@@ -233,10 +238,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, updateModalOpen, onClose]);
+  }, [open, updateModalOpen, diagModalOpen, onClose]);
 
   useEffect(() => {
     if (!open) {
+      setDiagModalOpen(false);
       triggerSavedToast(false);
       return;
     }
@@ -299,6 +305,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, []);
 
   if (!mounted) return null;
+
+  const handleExportDiagnostics = async () => {
+    if (diagExporting) return;
+    setDiagExporting(true);
+    setErrMsg('');
+    try {
+      const bundle = await api.getSystemDiagnosticsLog({ mode: 'recent' });
+      if (typeof document === 'undefined') return;
+      const blob = new Blob([bundle.content || ''], {
+        type: 'text/plain;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = bundle.filename || 'maillite-diagnostics.txt';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e: unknown) {
+      setErrMsg(
+        e instanceof Error
+          ? e.message
+          : tr('导出诊断日志失败', 'Failed to export diagnostic logs')
+      );
+    } finally {
+      setDiagExporting(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -648,6 +683,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </button>
               </div>
+
+              {/* 本地诊断日志（低频入口，按需脱敏查看或导出） */}
+              <div className="pt-3.5 border-t border-slate-100 dark:border-tg-border flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 dark:text-tg-text text-sm">
+                    {tr('本地诊断日志', 'Local Diagnostic Logs')}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-tg-muted mt-0.5">
+                    {tr(
+                      '纯本地记录，仅在你主动查看或反馈时脱敏展示，绝不自动上传',
+                      'Stored locally only, sanitized on demand, never uploaded automatically'
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setDiagModalOpen(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-tg-text font-medium text-[11px] cursor-pointer mh-pressable"
+                  >
+                    <span>{tr('查看日志', 'View Logs')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={diagExporting}
+                    onClick={() => void handleExportDiagnostics()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-tg-text font-medium text-[11px] cursor-pointer disabled:opacity-50 disabled:cursor-default mh-pressable"
+                  >
+                    {diagExporting ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Download className="w-3 h-3" />
+                    )}
+                    <span>{tr('导出', 'Export')}</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div
@@ -787,6 +860,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         open={updateModalOpen}
         initialVersionInfo={systemVersion}
         onClose={() => setUpdateModalOpen(false)}
+      />
+      <DiagnosticLogModal
+        open={diagModalOpen}
+        mode="viewer"
+        onClose={() => setDiagModalOpen(false)}
       />
     </div>
   );

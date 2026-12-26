@@ -7,6 +7,7 @@ import {
   Copy,
   EyeOff,
   FileKey2,
+  FileText as FileTextIcon,
   Globe,
   Image as ImageIcon,
   Inbox,
@@ -76,6 +77,7 @@ import {
   GitHubIcon,
 } from './GitHubIcon';
 import { getProviderDotColor } from './ProviderBadge';
+import { DiagnosticLogModal } from './DiagnosticLogModal';
 
 type SmartFilter = MailFilter;
 
@@ -132,12 +134,14 @@ function cleanText(raw?: string): string {
 interface CommandPaletteInnerProps extends CommandPaletteProps {
   backdropRef: React.RefObject<HTMLDivElement | null>;
   panelRef: React.RefObject<HTMLDivElement | null>;
+  onOpenDiagnosticLogs: () => void;
 }
 
 const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
   open,
   backdropRef,
   panelRef,
+  onOpenDiagnosticLogs,
   counts,
   accounts,
   recentMessages,
@@ -1204,6 +1208,21 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           onOpenSettings();
         },
       },
+      {
+        id: 'view-diagnostic-logs',
+        keywords:
+          'diagnostic diagnostics logs debug error export sanitized 诊断 日志 错误 排障 导出 脱敏',
+        title: tr('查看本地诊断日志', 'View Local Diagnostic Logs'),
+        subtitle: tr(
+          '按错误筛选、预览或导出已脱敏的本地运行日志',
+          'Filter errors, preview, or export sanitized local runtime logs'
+        ),
+        icon: <FileTextIcon className="w-4 h-4 text-sky-500" />,
+        run: () => {
+          onOpenDiagnosticLogs();
+          onClose();
+        },
+      },
       ...(onOpenUpdates
         ? [
             {
@@ -1464,6 +1483,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     onOpenShareLinks,
     onEditAccount,
     onOpenSettings,
+    onOpenDiagnosticLogs,
     onOpenUpdates,
     onToggleTheme,
     onSwitchTelegram,
@@ -1767,13 +1787,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(
     const { mounted, backdropRef, panelRef } = useModalPresence(props.open, {
       variant: 'palette',
     });
-    if (!mounted) return null;
+    const [diagModalOpen, setDiagModalOpen] = useState(false);
+    const handleOpenDiagnosticLogs = React.useCallback(
+      () => setDiagModalOpen(true),
+      []
+    );
     return (
-      <CommandPaletteInner
-        {...props}
-        backdropRef={backdropRef}
-        panelRef={panelRef}
-      />
+      <>
+        {mounted ? (
+          <CommandPaletteInner
+            {...props}
+            backdropRef={backdropRef}
+            panelRef={panelRef}
+            onOpenDiagnosticLogs={handleOpenDiagnosticLogs}
+          />
+        ) : null}
+        <DiagnosticLogModal
+          open={diagModalOpen}
+          mode="viewer"
+          onClose={() => setDiagModalOpen(false)}
+        />
+      </>
     );
   },
   (prev, next) => !prev.open && !next.open
