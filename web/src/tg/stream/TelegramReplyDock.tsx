@@ -4,17 +4,21 @@ import {
   ArrowUp,
   Bell,
   BellOff,
+  Bug,
   Check,
   CheckCheck,
   ChevronDown,
   Copy,
   ExternalLink,
+  HelpCircle,
   KeyRound,
+  Lightbulb,
   Link2,
   Loader2,
   Plus,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   SquarePen,
   X,
 } from 'lucide-react';
@@ -79,11 +83,15 @@ import {
 import type { ComposeUndoSnapshot } from '../TelegramComposeModal';
 import {
   applyFeedbackVersionToOutgoing,
+  applyOfficialFeedbackQuickTopicPrefix,
+  detectOfficialFeedbackQuickTopicKey,
   formatFeedbackVersionCompactLabel,
   formatFeedbackVersionSummary,
+  getOfficialFeedbackQuickTopics,
   isFeedbackVersionCustomized,
   isOfficialFeedbackEmail,
   pickFeedbackSenderAccountId,
+  type FeedbackQuickTopicKey,
   type FeedbackVersionSelection,
 } from '../../utils/officialFeedback';
 import type { ActiveChatTarget } from '../TelegramChatList';
@@ -656,6 +664,34 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     }
   };
 
+  const applyQuickFeedbackTopic = (prefix: string) => {
+    const nextSubject = applyOfficialFeedbackQuickTopicPrefix(
+      replySubject,
+      prefix
+    );
+    setIsNewTopicMode(true);
+    userEditedSubjectRef.current = true;
+    setReplySubject(nextSubject);
+    if (sendErr) setSendErr('');
+    if (chatIdentity) {
+      writeReplyDockDraft(
+        chatIdentity,
+        replyText,
+        nextSubject,
+        replyFiles.length,
+        persistedFeedbackVersion
+      );
+    }
+    setTimeout(() => {
+      const el = subjectInputRef.current;
+      if (el) {
+        el.focus();
+        const len = nextSubject.length;
+        el.setSelectionRange(len, len);
+      }
+    }, 20);
+  };
+
   useEffect(() => {
     if (
       IS_LITE_EDITION ||
@@ -666,31 +702,12 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       return;
     }
     lastAppliedPresetNonceRef.current = presetSubjectRequest.nonce;
-    setIsNewTopicMode(true);
-    userEditedSubjectRef.current = true;
-    setReplySubject(presetSubjectRequest.text);
-    if (sendErr) setSendErr('');
-    if (chatIdentity) {
-      writeReplyDockDraft(
-        chatIdentity,
-        replyText,
-        presetSubjectRequest.text,
-        replyFiles.length,
-        persistedFeedbackVersion
-      );
-    }
-    setTimeout(() => {
-      const el = subjectInputRef.current;
-      if (el) {
-        el.focus();
-        const len = presetSubjectRequest.text.length;
-        el.setSelectionRange(len, len);
-      }
-    }, 20);
+    applyQuickFeedbackTopic(presetSubjectRequest.text);
   }, [
     presetSubjectRequest,
     isOTPBot,
     chatIdentity,
+    replySubject,
     replyText,
     replyFiles.length,
     sendErr,
@@ -1181,6 +1198,46 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       }}
       className="pointer-events-none tg-floating-dock-veil px-3 sm:px-6 pt-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] shrink-0 z-10"
     >
+      {isOfficialFeedbackTarget && !IS_LITE_EDITION && (() => {
+        const quickTopics = getOfficialFeedbackQuickTopics(tr);
+        const activeTopicKey = detectOfficialFeedbackQuickTopicKey(replySubject);
+        const topicIconMap: Record<FeedbackQuickTopicKey, React.ComponentType<{ className?: string }>> = {
+          wish: Sparkles,
+          bug: Bug,
+          idea: Lightbulb,
+          help: HelpCircle,
+        };
+        return (
+          <div
+            data-tg-feedback-quick-bar="1"
+            className="pointer-events-auto tg-dock-shrinkable-island mb-2 flex items-center gap-1.5 flex-wrap px-2.5 py-1.5 rounded-[14px] bg-white/88 dark:bg-tg-dock-dark/86 backdrop-blur-md border border-black/[0.08] dark:border-white/[0.10] shadow-xs"
+          >
+            <span className="text-[10.5px] font-medium text-[#86868b] dark:text-tg-subtle pl-0.5 pr-1 select-none shrink-0">
+              {tr('快捷主题', 'Quick topic')}
+            </span>
+            {quickTopics.map((item) => {
+              const Icon = topicIconMap[item.key];
+              const isActive = activeTopicKey === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => applyQuickFeedbackTopic(item.prefix)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-tg-accent/16 dark:bg-tg-accent/26 border-tg-accent/45 dark:border-tg-accent-soft/45 text-tg-accent-ink dark:text-tg-accent-soft'
+                      : 'bg-black/[0.045] hover:bg-tg-accent/12 dark:bg-white/[0.07] dark:hover:bg-tg-accent/20 border-black/[0.06] dark:border-white/[0.09] text-[#3a3a3c] hover:text-tg-accent-ink dark:text-tg-text dark:hover:text-tg-accent-soft'
+                  }`}
+                >
+                  <Icon className="w-3 h-3 opacity-85 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
+
       <div
         className={`pointer-events-auto tg-dock-shrinkable-island relative rounded-[24px] tg-floating-island border ${
           isDraggingFiles

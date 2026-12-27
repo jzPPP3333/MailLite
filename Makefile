@@ -2,7 +2,7 @@
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
-VERSION     ?= v1.3.21
+VERSION     ?= v1.3.22
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 
 all: build

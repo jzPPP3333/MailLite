@@ -7,7 +7,11 @@ import {
 } from '../api/client';
 import { getCurrentLocale, trStatic } from '../i18n';
 import { extractDistinctRecipientTarget } from '../utils/mailRouteDisplay';
-import { formatCompactChatTime } from '../utils/time';
+import {
+  formatBubbleDateTime,
+  formatCompactChatTime,
+  formatFullBubbleDateTime,
+} from '../utils/time';
 
 // Telegram 官方风格的 7 组标志性渐变头像色盘
 const TG_AVATAR_GRADIENTS = [
@@ -693,6 +697,16 @@ export function getAttachmentKindBadge(
 // Telegram 左侧会话列表紧凑时间格式（今天显示刚刚/HH:mm，昨天，本周显示周几，更早显示日期）
 export function formatTGChatListTime(iso?: string): string {
   return formatCompactChatTime(iso, getCurrentLocale() === 'en');
+}
+
+// 气泡时间戳：日期 + 精确时分（如 12月27日 14:28，跨年显示年份）
+export function formatTGBubbleDateTime(iso: string): string {
+  return formatBubbleDateTime(iso, getCurrentLocale() === 'en');
+}
+
+// 气泡点击展开的完整具体日期时间（始终包含年份，如 2026年12月27日 14:28）
+export function formatTGBubbleFullDateTime(iso: string): string {
+  return formatFullBubbleDateTime(iso, getCurrentLocale() === 'en');
 }
 
 // 气泡右下角精确时分（如 14:28）
