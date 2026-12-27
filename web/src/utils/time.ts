@@ -124,3 +124,54 @@ export function formatCompactChatTime(iso: string | undefined, isEn: boolean): s
   }
   return `${String(date.getFullYear()).slice(2)}/${date.getMonth() + 1}/${date.getDate()}`;
 }
+
+// 气泡时间戳：始终同时展示日期与精确时分（跨年补全年份，避免仅看到 HH:mm 无法判断日期）
+export function formatBubbleDateTime(iso: string, isEn: boolean): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  const localeTag = isEn ? 'en-US' : 'zh-CN';
+  const time = date.toLocaleTimeString(localeTag, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const sameYear = date.getFullYear() === now.getFullYear();
+
+  if (isEn) {
+    const datePart = date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      ...(sameYear ? {} : { year: 'numeric' }),
+    });
+    return `${datePart}, ${time}`;
+  }
+
+  const datePart = sameYear
+    ? `${date.getMonth() + 1}月${date.getDate()}日`
+    : `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+  return `${datePart} ${time}`;
+}
+
+// 气泡点击展开后的完整具体日期时间（始终包含年份、月日与精确时分）
+export function formatFullBubbleDateTime(iso: string, isEn: boolean): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const localeTag = isEn ? 'en-US' : 'zh-CN';
+  const time = date.toLocaleTimeString(localeTag, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+
+  if (isEn) {
+    const datePart = date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    return `${datePart}, ${time}`;
+  }
+
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
+}

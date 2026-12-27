@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Archive, ArrowDown, ArrowUp, Ban, BellOff, Bug, Check, CheckSquare, Copy, Download, ExternalLink, Folder, FolderPlus, HelpCircle,
+  Archive, ArrowDown, ArrowUp, Ban, BellOff, Bug, Check, CheckSquare, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Folder, FolderPlus, HelpCircle,
   KeyRound, Lightbulb, Loader2, Mail, MailOpen, MoreHorizontal, Paperclip,
   ShieldCheck, Sparkles, Square, Star, Trash2, X,
 } from 'lucide-react';
@@ -14,6 +14,7 @@ import {
   type PreviewAttachmentTarget,
 } from '../components/AttachmentPreviewModal';
 import { MessageAttachmentTray } from '../components/MessageAttachmentTray';
+import { ToggleableTimestamp } from '../components/ToggleableTimestamp';
 import { SenderAvatar } from '../components/SenderAvatar';
 import { WallpaperStage } from '../components/WallpaperStage';
 import { EmptyStageMood } from '../components/EmptyStageMood';
@@ -42,9 +43,11 @@ import {
   OFFICIAL_FEEDBACK_EMAIL,
   buildOfficialFeedbackMailto,
   getOfficialFeedbackBotName,
+  getOfficialFeedbackQuickTopics,
   isOfficialFeedbackEmail,
   isOfficialFeedbackOutbound,
   resolveOfficialFeedbackDisplayName,
+  type FeedbackQuickTopicKey,
   type FeedbackVersionSelection,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadOlderOnScrollUp } from '../utils/pagination';
@@ -135,7 +138,6 @@ import {
 import {
   countRemoteImagesInHTML,
   extractWaitingOnYouQuestions,
-  formatTGBubbleTime,
   formatTGDatePill,
   getAvatarGradient,
   getAvatarInitials,
@@ -462,7 +464,32 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     text: string;
     nonce: number;
   } | null>(null);
+  const [feedbackIntroExpanded, setFeedbackIntroExpanded] = useState(false);
+  const feedbackPinnedRef = useRef<HTMLDivElement>(null);
   const liteFeedbackVersion = useFeedbackVersionState();
+
+  useEffect(() => {
+    if (!feedbackIntroExpanded) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        feedbackPinnedRef.current &&
+        !feedbackPinnedRef.current.contains(e.target as Node)
+      ) {
+        setFeedbackIntroExpanded(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFeedbackIntroExpanded(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [feedbackIntroExpanded]);
 
   const [copiedId, setCopiedId] = useState<string | number | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
@@ -507,6 +534,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     if (activeChat.kind === 'channel') return `channel:${activeChat.accountId}`;
     return `sender:${activeChat.senderKey}`;
   }, [activeChat]);
+
+  useEffect(() => {
+    setFeedbackIntroExpanded(false);
+  }, [chatIdentity, chatSearch]);
 
   const quotedMsg = useMemo(
     () =>
@@ -2383,38 +2414,32 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     activeChat.kind === 'sender' &&
     isOfficialFeedbackEmail(activeChat.senderAddress || activeChat.senderKey);
 
-  const feedbackQuickTopics = [
-    {
-      key: 'wish',
-      icon: Sparkles,
-      label: tr('许愿新功能', 'Make a Wish'),
-      prefix: tr('[许愿] ', '[Wish] '),
-    },
-    {
-      key: 'bug',
-      icon: Bug,
-      label: tr('报个 Bug', 'Report Bug'),
-      prefix: tr('[Bug] ', '[Bug] '),
-    },
-    {
-      key: 'idea',
-      icon: Lightbulb,
-      label: tr('改进建议', 'Improve'),
-      prefix: tr('[建议] ', '[Idea] '),
-    },
-    {
-      key: 'help',
-      icon: HelpCircle,
-      label: tr('配号 / 使用咨询', 'Setup / Help'),
-      prefix: tr('[咨询] ', '[Question] '),
-    },
-  ];
+  const feedbackTopicIconMap: Record<
+    FeedbackQuickTopicKey,
+    React.ComponentType<{ className?: string }>
+  > = {
+    wish: Sparkles,
+    bug: Bug,
+    idea: Lightbulb,
+    help: HelpCircle,
+  };
+  const feedbackQuickTopics = getOfficialFeedbackQuickTopics(tr).map((item) => ({
+    ...item,
+    icon: feedbackTopicIconMap[item.key],
+  }));
 
-  const renderOfficialFeedbackCard = (compact: boolean) => (
+  const renderOfficialFeedbackCard = (
+    compact: boolean,
+    options?: { overlay?: boolean; onCloseOverlay?: () => void }
+  ) => (
     <div
       className={`tg-stream-surface-card ${
-        compact ? 'mb-1' : 'my-6 max-w-lg mx-auto'
-      } rounded-[16px] bg-white/95 dark:bg-tg-bubble-in border border-black/[0.07] dark:border-white/[0.09] px-4 py-3.5 shadow-2xs`}
+        options?.overlay
+          ? 'shadow-xl backdrop-blur-xl bg-white/96 dark:bg-tg-elevated/96 border-tg-accent/25 dark:border-tg-accent-soft/25'
+          : compact
+          ? 'mb-1 bg-white/95 dark:bg-tg-bubble-in border-black/[0.07] dark:border-white/[0.09] shadow-2xs'
+          : 'my-6 max-w-lg mx-auto bg-white/95 dark:bg-tg-bubble-in border-black/[0.07] dark:border-white/[0.09] shadow-2xs'
+      } rounded-[16px] border px-4 py-3.5`}
     >
       <div className="flex items-start gap-3">
         <div className="relative shrink-0 mt-0.5">
@@ -2433,16 +2458,28 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         </div>
 
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[13.5px] font-semibold text-[#1d1d1f] dark:text-tg-text">
-              {getOfficialFeedbackBotName(tr)}
-            </span>
-            <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
-              BOT
-            </span>
-            <span className="text-[11px] font-mono text-[#86868b] dark:text-tg-subtle">
-              {OFFICIAL_FEEDBACK_BOT_HANDLE} · {OFFICIAL_FEEDBACK_EMAIL}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="text-[13.5px] font-semibold text-[#1d1d1f] dark:text-tg-text">
+                {getOfficialFeedbackBotName(tr)}
+              </span>
+              <span className="px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
+                BOT
+              </span>
+              <span className="text-[11px] font-mono text-[#86868b] dark:text-tg-subtle">
+                {OFFICIAL_FEEDBACK_BOT_HANDLE} · {OFFICIAL_FEEDBACK_EMAIL}
+              </span>
+            </div>
+            {options?.onCloseOverlay && (
+              <button
+                type="button"
+                onClick={options.onCloseOverlay}
+                className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-[11px] font-medium text-[#57554F] dark:text-tg-muted transition-colors cursor-pointer"
+              >
+                <span>{tr('收起', 'Hide')}</span>
+                <ChevronUp className="w-3 h-3" />
+              </button>
+            )}
           </div>
           <div className="mt-1.5 flex items-start gap-1.5 rounded-xl bg-tg-accent/[0.08] dark:bg-tg-accent/[0.14] px-2.5 py-2">
             <Sparkles className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0 mt-[1.5px]" />
@@ -2463,6 +2500,11 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
               ? tr(
                   'Lite 纯收件版不包含任何发信模块，开发者回复后将自动同步回当前对话。',
                   'Lite edition is receive-only; official replies will appear right here.'
+                )
+              : options?.overlay
+              ? tr(
+                  '纯标准邮件直连开发者，无任何第三方数据上报。点选底部快捷主题标签或直接输入（支持 ⌘V 粘贴截图），官方回信将实时推送至此。',
+                  'Direct standard email to the developer with zero third-party telemetry. Pick a quick topic above the input bar or type directly (⌘V to paste screenshots).'
                 )
               : tr(
                   '纯标准邮件直连开发者，无任何第三方数据上报。点选下方标签或在底部直接输入（支持 ⌘V 粘贴截图），官方回信将实时推送至此。',
@@ -2515,7 +2557,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                 <span>{tr('调用系统邮件写信', 'Open System Mail')}</span>
               </a>
             </div>
-          ) : (
+          ) : !options?.overlay ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
               {feedbackQuickTopics.map((item) => {
                 const Icon = item.icon;
@@ -2537,7 +2579,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                 );
               })}
             </div>
-          )}
+          ) : null}
         </div>
       </div>
     </div>
@@ -3040,9 +3082,68 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         />
       )}
 
+      {!loading &&
+        isOfficialFeedbackChat &&
+        !chatSearch.trim() &&
+        orderedMessages.length > 0 && (
+          <div
+            ref={feedbackPinnedRef}
+            data-tg-feedback-pinned="1"
+            className="relative shrink-0 z-25 px-3.5 sm:px-6 lg:px-8 pt-1.5 pb-0.5 desktop-no-drag"
+          >
+            <div className="tg-stream-content-col relative">
+              <button
+                type="button"
+                aria-expanded={feedbackIntroExpanded}
+                onClick={() => setFeedbackIntroExpanded((v) => !v)}
+                className="w-full flex items-center justify-between gap-2.5 px-3 py-1.5 rounded-[12px] bg-white/88 hover:bg-white/95 dark:bg-tg-elevated/84 dark:hover:bg-tg-elevated/95 backdrop-blur-md border border-tg-accent/22 dark:border-tg-accent-soft/22 shadow-2xs transition-colors cursor-pointer text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-5 h-5 rounded-full bg-tg-accent/14 dark:bg-tg-accent/22 text-tg-accent dark:text-tg-accent-soft flex items-center justify-center shrink-0">
+                    <Sparkles className="w-3 h-3" />
+                  </span>
+                  <span className="text-[12px] font-medium text-tg-accent-ink dark:text-tg-accent-soft truncate">
+                    {tr(
+                      '向开发者许愿：Bug、改进、新功能都欢迎；纯标准邮件直连，无第三方上报',
+                      'Wish for bug fixes, improvements or features — direct standard email, zero telemetry'
+                    )}
+                  </span>
+                </div>
+                <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] font-medium text-[#57554F] dark:text-tg-muted">
+                  <span>
+                    {feedbackIntroExpanded
+                      ? tr('收起', 'Hide')
+                      : tr('展开介绍', 'About')}
+                  </span>
+                  {feedbackIntroExpanded ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </span>
+              </button>
+
+              {feedbackIntroExpanded && (
+                <div className="absolute inset-x-0 top-full mt-1.5 z-30 tg-pop-in">
+                  {renderOfficialFeedbackCard(true, {
+                    overlay: true,
+                    onCloseOverlay: () => setFeedbackIntroExpanded(false),
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
       <div
         className={`tg-room-centered-toast absolute ${
-          headerMeta.isOTPBot ? 'top-26' : 'top-16'
+          headerMeta.isOTPBot ||
+          (!loading &&
+            isOfficialFeedbackChat &&
+            !chatSearch.trim() &&
+            orderedMessages.length > 0)
+            ? 'top-26'
+            : 'top-16'
         } left-1/2 -translate-x-1/2 z-30 pointer-events-none transition-[left] duration-200`}
       >
         <AnimatedFloatingPresence
@@ -3199,12 +3300,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                 onTriggerCommand={(cmd) => void handleSendBotCommand(cmd)}
               />
             )}
-
-          {!loading &&
-            orderedMessages.length > 0 &&
-            isOfficialFeedbackChat &&
-            !chatSearch.trim() &&
-            renderOfficialFeedbackCard(true)}
           {isAwaitingInitialMessages ? (
             showDelayedLoading ? (
               <div className="py-14 flex justify-center">
@@ -3611,9 +3706,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                           {msg.is_starred && (
                             <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400 shrink-0" />
                           )}
-                          <span className="text-[11px] text-[#86868b] dark:text-tg-subtle tabular-nums">
-                            {formatTGBubbleTime(msg.received_at)}
-                          </span>
+                          <ToggleableTimestamp
+                            iso={msg.received_at}
+                            className="text-[11px] text-[#86868b] dark:text-tg-subtle"
+                          />
                           <button
                             type="button"
                             onClick={handleOpenMenuFromButton}
@@ -3857,18 +3953,22 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                               ? tr(`发件邮箱: ${msg.account_email}`, `Sent from: ${msg.account_email}`)
                               : undefined
                           }
+                          className="inline-flex items-center gap-1"
                         >
-                          {formatTGBubbleTime(msg.received_at)} · {tr('已发送', 'Sent')}
-                          {accounts.length > 1 && activeChat.kind === 'sender' && msg.account_email
-                            ? ` · ${resolveAccountCompactLabel(
-                                {
-                                  accountId: msg.account_id,
-                                  accountEmail: msg.account_email,
-                                  accountName: msg.account_name,
-                                },
-                                accounts
-                              )}`
-                            : ''}
+                          <ToggleableTimestamp iso={msg.received_at} />
+                          <span>
+                            · {tr('已发送', 'Sent')}
+                            {accounts.length > 1 && activeChat.kind === 'sender' && msg.account_email
+                              ? ` · ${resolveAccountCompactLabel(
+                                  {
+                                    accountId: msg.account_id,
+                                    accountEmail: msg.account_email,
+                                    accountName: msg.account_name,
+                                  },
+                                  accounts
+                                )}`
+                              : ''}
+                          </span>
                         </span>
                         <button
                           type="button"
@@ -4122,7 +4222,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
                       {/* 气泡外侧左下方元数据条 */}
                       <div className="mt-1 pl-11 py-0.5 flex flex-wrap items-center gap-2 text-[11px] leading-normal text-[#86868b] dark:text-tg-subtle tabular-nums select-none">
-                        <span>{formatTGBubbleTime(msg.received_at)}</span>
+                        <ToggleableTimestamp iso={msg.received_at} />
                         {msg.is_starred && <Star className="w-3 h-3 fill-amber-400 text-amber-400" />}
 
                         {remoteTrackerCount > 0 && (
