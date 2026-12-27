@@ -6,6 +6,24 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [Unreleased]
 
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **气泡与时间流可点击完整时间戳**：经典联系人视图与 `/tg` 会话气泡的时间默认展示紧凑时分（`HH:mm`），点击后就地切换显示完整年月日与时分，再次点击恢复。
+- **官方反馈快捷主题分类与可收折引导卡**：向官方反馈邮箱发消息或快捷回复时支持一键切换「许愿新功能 / 报个 Bug / 改进建议 / 配号使用咨询」主题前缀并保留已写内容，顶部反馈说明卡支持按需展开与收起。
+
+#### 问题修复
+- **修复三栏视图切换邮件与联系人时的闪烁和卡顿**：优化经典三栏邮件列表与联系人切换时的渲染衔接与列表动效，消除切换瞬间的闪烁和掉帧。
+
+### What's New (English)
+
+#### Added & Changed
+- **Click-to-Expand Full Timestamps**: Message timestamps in the classic contact view and `/tg` chat stream show compact `HH:mm` by default and toggle inline to full date and time on click.
+- **Official Feedback Quick Topics & Collapsible Guide**: Added one-click topic prefix buttons (`Wish`, `Bug`, `Idea`, `Question`) in the official feedback stream and reply dock while preserving typed text, with a collapsible top guide card.
+
+#### Fixed
+- **Classic Three-Pane Switch Flicker & Jank**: Smoothed list transitions and rendering handoff when switching between messages and contacts in the classic view to remove visible flicker and frame drops.
+
 ---
 
 ## [v1.3.21] - 2026-12-26
