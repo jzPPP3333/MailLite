@@ -77,7 +77,6 @@ import {
   resolveBubbleReplyTarget,
 } from '../utils/tgReplyQuote';
 import {
-  formatTGBubbleTime,
   formatTGDatePill,
   getDayKey,
 } from '../tg/tgUtils';
@@ -97,6 +96,7 @@ import {
   type PreviewAttachmentTarget,
 } from './AttachmentPreviewModal';
 import { MessageAttachmentTray } from './MessageAttachmentTray';
+import { ToggleableTimestamp } from './ToggleableTimestamp';
 import { SenderAvatar } from './SenderAvatar';
 import { EmptyStageMood } from './EmptyStageMood';
 import { setRenderScope } from '../utils/renderMemory';
@@ -1812,9 +1812,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                     </span>
                                   )}
                                 </div>
-                                <span className="text-[10.5px] opacity-60 tabular-nums shrink-0 mt-0.5">
-                                  {formatTGBubbleTime(msg.received_at)}
-                                </span>
+                                <ToggleableTimestamp
+                                  iso={msg.received_at}
+                                  className="text-[10.5px] opacity-60 hover:opacity-100 shrink-0 mt-0.5"
+                                />
                               </div>
 
                               <TelegramMessageBody
@@ -2079,9 +2080,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           onClick={(e) => e.stopPropagation()}
                           className={`${selectionMode ? 'hidden' : 'flex'} items-center gap-1 shrink-0`}
                         >
-                          <span className="text-[11px] text-[#8A8780] dark:text-[#7E7C76] tabular-nums mr-1">
-                            {formatTGBubbleTime(msg.received_at)}
-                          </span>
+                          <ToggleableTimestamp
+                            iso={msg.received_at}
+                            className="text-[11px] text-[#8A8780] dark:text-[#7E7C76] mr-1"
+                          />
                           {!IS_LITE_EDITION && onOpenComposeWithDraft && (
                             <button
                               type="button"

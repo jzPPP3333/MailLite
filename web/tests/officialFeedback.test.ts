@@ -2,14 +2,17 @@ import {
   OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
   applyFeedbackVersionToOutgoing,
+  applyOfficialFeedbackQuickTopicPrefix,
   buildDefaultFeedbackVersionSelection,
   buildFeedbackVersionOptions,
   buildOfficialFeedbackMailto,
   detectDefaultFeedbackPlatform,
+  detectOfficialFeedbackQuickTopicKey,
   findBoundOfficialFeedbackAccount,
   formatFeedbackVersionCompactLabel,
   formatFeedbackVersionSummary,
   getOfficialFeedbackBotName,
+  getOfficialFeedbackQuickTopics,
   isFeedbackVersionCustomized,
   isOfficialFeedbackEmail,
   isOfficialFeedbackOutbound,
@@ -361,6 +364,36 @@ assert(
     mailtoWithVer.includes(encodeURIComponent('[v1.3.1]')) &&
     mailtoWithVer.includes('body='),
   'should include version tag and footer in Lite mailto URI when selection is provided'
+);
+
+// 8. 快捷主题列表、前缀检测与智能切换
+const quickTopicsZh = getOfficialFeedbackQuickTopics(trZh);
+assert(
+  quickTopicsZh.map((t) => t.key).join(',') === 'wish,bug,idea,help' &&
+    quickTopicsZh[1].prefix === '[Bug] ',
+  'should return 4 quick topics in canonical order'
+);
+assert(
+  detectOfficialFeedbackQuickTopicKey('[Bug] 窗口关闭失败') === 'bug' &&
+    detectOfficialFeedbackQuickTopicKey('  [bug] crash') === 'bug' &&
+    detectOfficialFeedbackQuickTopicKey('[许愿] 希望支持定时归档') === 'wish' &&
+    detectOfficialFeedbackQuickTopicKey('[Wish] Add vim mode') === 'wish' &&
+    detectOfficialFeedbackQuickTopicKey('[建议] 调整字体大小') === 'idea' &&
+    detectOfficialFeedbackQuickTopicKey('[Idea] Better spacing') === 'idea' &&
+    detectOfficialFeedbackQuickTopicKey('[咨询] 怎么配 QQ 邮箱') === 'help' &&
+    detectOfficialFeedbackQuickTopicKey('[Question] IMAP setup') === 'help' &&
+    detectOfficialFeedbackQuickTopicKey('普通主题') === null,
+  'should detect quick topic keys across Chinese and English prefixes'
+);
+assert(
+  applyOfficialFeedbackQuickTopicPrefix('', '[Bug] ') === '[Bug] ' &&
+    applyOfficialFeedbackQuickTopicPrefix('[许愿] 支持自定义快捷键', '[Bug] ') ===
+      '[Bug] 支持自定义快捷键' &&
+    applyOfficialFeedbackQuickTopicPrefix('右上角按钮偶尔无响应', '[Bug] ') ===
+      '[Bug] 右上角按钮偶尔无响应' &&
+    applyOfficialFeedbackQuickTopicPrefix('  [Idea] Compact card', '[咨询] ') ===
+      '[咨询] Compact card',
+  'should smartly replace or prepend quick topic prefix while preserving typed title'
 );
 
 console.log('officialFeedback.test.ts: all assertions passed');

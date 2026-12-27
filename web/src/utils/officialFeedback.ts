@@ -486,3 +486,80 @@ export function buildOfficialFeedbackMailto(
   const qs = params.toString();
   return `mailto:${OFFICIAL_FEEDBACK_EMAIL}${qs ? `?${qs}` : ''}`;
 }
+
+export type FeedbackQuickTopicKey = 'wish' | 'bug' | 'idea' | 'help';
+
+export interface OfficialFeedbackQuickTopic {
+  key: FeedbackQuickTopicKey;
+  label: string;
+  prefix: string;
+}
+
+const FEEDBACK_QUICK_TOPIC_PREFIX_PATTERNS: ReadonlyArray<{
+  key: FeedbackQuickTopicKey;
+  pattern: RegExp;
+}> = [
+  { key: 'wish', pattern: /^\s*\[(?:许愿|wish)\]\s*/i },
+  { key: 'bug', pattern: /^\s*\[bug\]\s*/i },
+  { key: 'idea', pattern: /^\s*\[(?:建议|改进|idea)\]\s*/i },
+  { key: 'help', pattern: /^\s*\[(?:咨询|question|help)\]\s*/i },
+];
+
+export function getOfficialFeedbackQuickTopics(
+  tr: (zh: string, en: string) => string
+): OfficialFeedbackQuickTopic[] {
+  return [
+    {
+      key: 'wish',
+      label: tr('许愿新功能', 'Make a Wish'),
+      prefix: tr('[许愿] ', '[Wish] '),
+    },
+    {
+      key: 'bug',
+      label: tr('报个 Bug', 'Report Bug'),
+      prefix: '[Bug] ',
+    },
+    {
+      key: 'idea',
+      label: tr('改进建议', 'Improve'),
+      prefix: tr('[建议] ', '[Idea] '),
+    },
+    {
+      key: 'help',
+      label: tr('配号 / 使用咨询', 'Setup / Help'),
+      prefix: tr('[咨询] ', '[Question] '),
+    },
+  ];
+}
+
+export function detectOfficialFeedbackQuickTopicKey(
+  subject?: string | null
+): FeedbackQuickTopicKey | null {
+  const raw = subject || '';
+  for (const item of FEEDBACK_QUICK_TOPIC_PREFIX_PATTERNS) {
+    if (item.pattern.test(raw)) {
+      return item.key;
+    }
+  }
+  return null;
+}
+
+/**
+ * 为反馈主题智能切换快捷分类前缀：
+ * - 若当前主题已带任一快捷前缀，替换前缀并保留后半段已输入内容；
+ * - 否则在当前主题前插入新前缀（空主题直接返回前缀）。
+ */
+export function applyOfficialFeedbackQuickTopicPrefix(
+  currentSubject: string,
+  nextPrefix: string
+): string {
+  const raw = currentSubject || '';
+  for (const item of FEEDBACK_QUICK_TOPIC_PREFIX_PATTERNS) {
+    if (item.pattern.test(raw)) {
+      const rest = raw.replace(item.pattern, '');
+      return `${nextPrefix}${rest}`;
+    }
+  }
+  const trimmedStart = raw.trimStart();
+  return trimmedStart ? `${nextPrefix}${trimmedStart}` : nextPrefix;
+}
