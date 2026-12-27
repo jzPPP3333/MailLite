@@ -67,6 +67,7 @@ import {
 import { useI18n } from '../i18n';
 import type { ResolvedTheme, ThemeMode } from '../theme';
 import {
+  runClassicListSwapStagger,
   runPaperRevealAnimation,
   triggerMicroFeedback,
   type CancellableMotionHandle,
@@ -317,45 +318,52 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   );
   const liteFeedbackVersion = useFeedbackVersionState();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const listContentRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
   onLoadMoreRef.current = onLoadMore;
   const isContactListMode = listViewMode === 'contacts';
   const canLoadMore = (hasMore ?? messages.length < total) && messages.length < total;
-  // 邮件 ⇄ 联系人切换时的列表衔接动画：仅在切换后的短暂窗口内给行与元信息芯片挂入场动画
-  const [listSwapAnimating, setListSwapAnimating] = useState(false);
-  const prevListViewModeRef = useRef(listViewMode);
-  useEffect(() => {
-    if (prevListViewModeRef.current === listViewMode) return;
-    prevListViewModeRef.current = listViewMode;
-    setListSwapAnimating(true);
-    const timer = window.setTimeout(() => setListSwapAnimating(false), 760);
-    return () => window.clearTimeout(timer);
-  }, [listViewMode]);
+  const drilledContactKey = isContactListMode
+    ? ''
+    : activeContact?.senderKey || '';
 
-  // 左侧邮箱账号 / 智能信箱 / 分类文件夹切换时的列表轻柔叠化衔接（跳过首屏初始化，高频连点自动保护）
-  const scopeSignature = `${selectedAccountId}:${selectedFilter}:${activeFolder?.id ?? 0}`;
+  // 邮件 ⇄ 联系人切换：在 Paint 前同步启动视口首屏错峰动效（逐行上浮 + 芯片弹性入场，零双闪、零百层卡顿）
+  // 左侧邮箱账号 / 智能信箱 / 分类文件夹切换：继续走单合成层纸页轻柔叠化
+  const scopeSignature = `${selectedAccountId}:${selectedFilter}:${activeFolder?.id ?? 0}:${drilledContactKey}`;
   const prevScopeSignatureRef = useRef(scopeSignature);
-  const pendingScopeRevealRef = useRef(false);
+  const prevListViewModeRef = useRef(listViewMode);
+  const pendingRevealKindRef = useRef<'none' | 'scope' | 'mode-swap'>('none');
   const scopeRevealHandleRef = useRef<CancellableMotionHandle | null>(null);
+  const isWaitingInitialList = isContactListMode
+    ? contactsLoading && contacts.length === 0
+    : loading && messages.length === 0;
 
   useLayoutEffect(() => {
-    if (prevScopeSignatureRef.current !== scopeSignature) {
+    const modeChanged = prevListViewModeRef.current !== listViewMode;
+    const scopeChanged = prevScopeSignatureRef.current !== scopeSignature;
+    if (modeChanged || scopeChanged) {
+      prevListViewModeRef.current = listViewMode;
       prevScopeSignatureRef.current = scopeSignature;
-      pendingScopeRevealRef.current = true;
+      pendingRevealKindRef.current = modeChanged ? 'mode-swap' : 'scope';
       if (scrollRef.current) {
         scrollRef.current.scrollTop = 0;
       }
+      setSwipedMsgId((prev) => (prev === null ? prev : null));
     }
-    if (pendingScopeRevealRef.current && !loading) {
-      pendingScopeRevealRef.current = false;
+    if (pendingRevealKindRef.current !== 'none' && !isWaitingInitialList) {
+      const kind = pendingRevealKindRef.current;
+      pendingRevealKindRef.current = 'none';
       scopeRevealHandleRef.current?.cancel();
-      scopeRevealHandleRef.current = runPaperRevealAnimation(
-        scrollRef.current,
-        'classic-account-scope-switch'
-      );
+      scopeRevealHandleRef.current =
+        kind === 'mode-swap'
+          ? runClassicListSwapStagger(listContentRef.current)
+          : runPaperRevealAnimation(
+              listContentRef.current ?? scrollRef.current,
+              'classic-account-scope-switch'
+            );
     }
-  }, [scopeSignature, loading]);
+  }, [listViewMode, scopeSignature, isWaitingInitialList]);
 
   useEffect(() => {
     return () => {
@@ -724,29 +732,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     setMsgCtxMenu(null);
     setContactCtxMenu({ anchorX: e.clientX, anchorY: e.clientY, thread });
   };
-
-  const drilledContactKey = isContactListMode
-    ? ''
-    : activeContact?.senderKey || '';
-  // 首次挂载时列表本就位于顶部：跳过 scrollTop 写入，避免在整树刚挂载后同步读取/刷新滚动几何触发强制布局
-  const listScrollResetMountedRef = useRef(false);
-  useEffect(() => {
-    if (!listScrollResetMountedRef.current) {
-      listScrollResetMountedRef.current = true;
-      return;
-    }
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
-    }
-    setSwipedMsgId(null);
-  }, [
-    selectedAccountId,
-    activeAccount?.id,
-    selectedFilter,
-    activeFolder?.id,
-    listViewMode,
-    drilledContactKey,
-  ]);
   useEffect(() => {
     if (!canLoadMore || loading || loadingMore || loadMoreFailed) return;
     const rootEl = scrollRef.current;
@@ -773,6 +758,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const handleListScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (el.scrollTop > 0) {
+      scopeRevealHandleRef.current?.cancel();
+    }
     markQuietPaneScrolling(el);
     if (isContactListMode) {
       if (
@@ -2518,10 +2506,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       <div
         ref={scrollRef}
         onScroll={handleListScroll}
-        className={`pane-quiet-scrollbar flex-1 overflow-y-auto px-3 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] space-y-1 ${
-          listSwapAnimating ? 'classic-list-swapping' : ''
-        }`}
+        className="pane-quiet-scrollbar flex-1 overflow-y-auto px-3 pt-1.5 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))]"
       >
+        <div ref={listContentRef} className="space-y-1">
         {isContactListMode ? (
           contactsLoading && contacts.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-400 dark:text-tg-faint">
@@ -2536,7 +2523,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             </div>
           ) : (
             <>
-              {contacts.map((thread, rowIdx) => {
+              {contacts.map((thread) => {
                 const isFeedbackBot = isOfficialFeedbackEmail(
                   thread.sender_address || thread.sender_key
                 );
@@ -2568,11 +2555,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 );
 
                 return (
-                  <div
-                    key={thread.sender_key}
-                    className="classic-swap-row"
-                    style={{ '--swap-i': Math.min(rowIdx, 10) } as React.CSSProperties}
-                  >
+                  <div key={thread.sender_key} data-swap-row="1">
                     <div
                       data-classic-selected={isSelectedContact ? '1' : '0'}
                       onContextMenu={(e) =>
@@ -2643,8 +2626,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             </span>
                             {primaryFolder && (
                               <span
-                                data-swap-chip="1"
-                                style={{ '--chip-i': 0 } as React.CSSProperties}
+                                data-swap-chip="0"
                                 className={`shrink-0 inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded-full text-[9.5px] font-medium max-w-[74px] ${
                                   getFolderColorStyles(primaryFolder.color).miniTag
                                 }`}
@@ -2658,15 +2640,13 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             )}
                             {thread.is_muted && (
                               <BellOff
-                                data-swap-chip="1"
-                                style={{ '--chip-i': 0 } as React.CSSProperties}
+                                data-swap-chip="0"
                                 className="w-3 h-3 shrink-0 text-[#8e8e93] dark:text-tg-faint"
                               />
                             )}
                             {thread.is_blocked && (
                               <span
-                                data-swap-chip="1"
-                                style={{ '--chip-i': 0 } as React.CSSProperties}
+                                data-swap-chip="0"
                                 className="shrink-0 px-1 py-[0.5px] rounded bg-rose-500/14 text-rose-600 dark:text-rose-400 text-[9.5px] font-semibold"
                               >
                                 {tr('已屏蔽', 'Blocked')}
@@ -2676,7 +2656,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
                           <span
                             data-swap-chip="1"
-                            style={{ '--chip-i': 1 } as React.CSSProperties}
                             className="classic-mail-row-time text-[11px] text-[#8E8B84] dark:text-tg-subtle shrink-0 tabular-nums"
                           >
                             {formatTGChatListTime(thread.last_received_at)}
@@ -2784,16 +2763,14 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
                           <div className="flex items-center gap-1 shrink-0">
                             <span
-                              data-swap-chip="1"
-                              style={{ '--chip-i': 2 } as React.CSSProperties}
+                              data-swap-chip="2"
                               className="text-[10px] px-1.5 py-[0.5px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[#73716A] dark:text-tg-muted tabular-nums"
                             >
                               {tr(`${thread.total_count} 封`, `${thread.total_count}`)}
                             </span>
                             {thread.unread_count > 0 && (
                               <span
-                                data-swap-chip="1"
-                                style={{ '--chip-i': 3 } as React.CSSProperties}
+                                data-swap-chip="3"
                                 className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10.5px] font-semibold flex items-center justify-center tabular-nums ${
                                   isPeopleUnread
                                     ? 'bg-tg-accent text-white'
@@ -3041,13 +3018,19 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   return (
                     <div
                       key={msg.id}
-                      className={`classic-swap-row relative rounded-[12px] ${
+                      data-swap-row="1"
+                      className={`relative rounded-[12px] ${
                         isSwiped ? 'overflow-hidden' : ''
                       }`}
                       style={
-                        {
-                          '--swap-i': Math.min(mailSwapIndexById.get(msg.id) ?? 0, 10),
-                        } as React.CSSProperties
+                        selectionMode
+                          ? ({
+                              '--swap-i': Math.min(
+                                mailSwapIndexById.get(msg.id) ?? 0,
+                                8
+                              ),
+                            } as React.CSSProperties)
+                          : undefined
                       }
                     >
                       {/* 移动端左滑露出快捷动作底栏（对齐 /tg 手感） */}
@@ -3269,8 +3252,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             <div className="flex items-center gap-1.5 min-w-0">
                               {!msg.is_read && (
                                 <span
-                                  data-swap-chip="1"
-                                  style={{ '--chip-i': 0 } as React.CSSProperties}
+                                  data-swap-chip="0"
                                   className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#DC6850] dark:bg-[#E37A63]"
                                 />
                               )}
@@ -3325,7 +3307,6 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
                             <span
                               data-swap-chip="1"
-                              style={{ '--chip-i': 1 } as React.CSSProperties}
                               className="classic-mail-row-time text-[11px] text-slate-400 dark:text-tg-subtle shrink-0 tabular-nums"
                             >
                               {formatLocalizedRelativeTime(msg.received_at, isEn)}
@@ -3427,8 +3408,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             </div>
 
                             <div
-                              data-swap-chip="1"
-                              style={{ '--chip-i': 2 } as React.CSSProperties}
+                              data-swap-chip="2"
                               className="flex items-center gap-1.5 shrink-0"
                             >
                               {msg.otp_code ? (
@@ -3524,6 +3504,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
             )}
           </>
         )}
+        </div>
       </div>
 
       {/* 经典三栏邮件毛玻璃右键菜单（对齐 /tg tg-mac-menu 质感） */}

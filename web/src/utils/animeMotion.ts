@@ -628,6 +628,101 @@ export function runPaperRevealAnimation(
 }
 
 /**
+ * 经典三栏「邮件 ⇄ 联系人」切换时的视口首屏错峰动效：
+ * 仅对前 12 行与前 10 行内的芯片使用原生 WAAPI（fill: 'backwards'），
+ * 需在 useLayoutEffect（Paint 之前）调用，既完整保留逐行上浮 + 芯片弹性入场质感，
+ * 又避免 useEffect 晚一帧双闪与全列表数百个 GPU 合成层卡顿。
+ */
+export function runClassicListSwapStagger(
+  container: HTMLElement | null | undefined
+): CancellableMotionHandle {
+  if (!container) return NOOP_HANDLE;
+  if (!canRunRichMotion() || isPaneTransitioning()) {
+    return NOOP_HANDLE;
+  }
+  if (shouldSkipRapidRepeatAnimation('classic-list-mode-swap', 135)) {
+    return NOOP_HANDLE;
+  }
+  if (typeof container.animate !== 'function') {
+    return NOOP_HANDLE;
+  }
+
+  const allRows = container.querySelectorAll<HTMLElement>('[data-swap-row]');
+  const maxRows = Math.min(allRows.length, 12);
+  if (maxRows === 0) return NOOP_HANDLE;
+
+  const animations: Animation[] = [];
+  for (let rowIdx = 0; rowIdx < maxRows; rowIdx += 1) {
+    const row = allRows[rowIdx];
+    if (!row || typeof row.animate !== 'function') continue;
+    try {
+      animations.push(
+        row.animate(
+          [
+            { opacity: 0, transform: 'translate3d(0, 8px, 0)' },
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+          ],
+          {
+            duration: 380,
+            delay: rowIdx * 18,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'backwards',
+          }
+        )
+      );
+    } catch {
+      // ignore unsupported WAAPI errors
+    }
+
+    if (rowIdx < 10) {
+      const chips = row.querySelectorAll<Element>('[data-swap-chip]');
+      for (let i = 0; i < chips.length; i += 1) {
+        const chip = chips[i];
+        if (!chip || typeof chip.animate !== 'function') continue;
+        const rawAttr = chip.getAttribute('data-swap-chip');
+        const rawOrder = rawAttr !== null ? Number(rawAttr) : Number.NaN;
+        const chipOrder = Number.isFinite(rawOrder) ? rawOrder : i;
+        try {
+          animations.push(
+            chip.animate(
+              [
+                {
+                  opacity: 0,
+                  transform: 'translate3d(6px, 0, 0) scale(0.72)',
+                },
+                { opacity: 1, offset: 0.6 },
+                { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+              ],
+              {
+                duration: 440,
+                delay: 115 + rowIdx * 18 + chipOrder * 40,
+                easing: 'cubic-bezier(0.22, 1.25, 0.36, 1)',
+                fill: 'backwards',
+              }
+            )
+          );
+        } catch {
+          // ignore unsupported WAAPI errors
+        }
+      }
+    }
+  }
+
+  if (animations.length === 0) return NOOP_HANDLE;
+  return {
+    cancel: () => {
+      for (const anim of animations) {
+        try {
+          anim.cancel();
+        } catch {
+          // ignore
+        }
+      }
+    },
+  };
+}
+
+/**
  * 网格或列表子项错峰入场（支持 1D 序列与 Anime.js 2D Grid Stagger）
  */
 export function runStaggerEntrance(

@@ -183,12 +183,16 @@ assert.equal(
   ),
   true
 );
+// 邮件 ⇄ 联系人切换已改为单合成层 useLayoutEffect 纸页叠化，不再使用全行/全芯片 .classic-list-swapping 动画，避免双闪与 GPU 合成层爆炸
+assert.equal(indexCssSrc.includes('.classic-list-swapping'), false);
+assert.equal(indexCssSrc.includes('classicSwapRowIn'), false);
+assert.equal(indexCssSrc.includes('classicSwapChipIn'), false);
 assert.equal(
-  indexCssSrc.includes('.classic-list-swapping[data-scrolling="1"] .classic-swap-row'),
+  indexCssSrc.includes('.classic-view-capsule[data-mode="contacts"] .classic-view-capsule-glyph.is-mail'),
   true
 );
 assert.equal(
-  indexCssSrc.includes('.classic-list-swapping[data-scrolling="1"] [data-swap-chip]'),
+  indexCssSrc.includes('.classic-view-capsule[data-mode="mail"] .classic-view-capsule-glyph.is-contacts'),
   true
 );
 

@@ -6165,16 +6165,16 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
     opacity 0.28s ease,
     transform 0.48s cubic-bezier(0.22, 1.12, 0.36, 1);
 }
-.classic-view-capsule[data-mode="mail"] .is-mail,
-.classic-view-capsule[data-mode="contacts"] .is-contacts {
+.classic-view-capsule[data-mode="mail"] .classic-view-capsule-glyph.is-mail,
+.classic-view-capsule[data-mode="contacts"] .classic-view-capsule-glyph.is-contacts {
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
 }
-.classic-view-capsule[data-mode="contacts"] .is-mail {
+.classic-view-capsule[data-mode="contacts"] .classic-view-capsule-glyph.is-mail {
   opacity: 0;
   transform: translate3d(-7px, 0, 0) scale(0.78);
 }
-.classic-view-capsule[data-mode="mail"] .is-contacts {
+.classic-view-capsule[data-mode="mail"] .classic-view-capsule-glyph.is-contacts {
   opacity: 0;
   transform: translate3d(7px, 0, 0) scale(0.78);
 }
@@ -6312,52 +6312,6 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-ma
   }
   .classic-view-capsule[data-mode="contacts"]:hover .classic-contact-people i:last-child {
     transform: translate3d(1px, 1px, 0);
-  }
-}
-
-/* 邮件 ⇄ 联系人切换时：列表行与行内元信息（标签 / 时间 / 封数胶囊 / 未读圆点 / 徽标）的顺滑衔接入场 */
-@keyframes classicSwapRowIn {
-  0% {
-    opacity: 0;
-    transform: translate3d(0, 8px, 0);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-@keyframes classicSwapChipIn {
-  0% {
-    opacity: 0;
-    transform: translate3d(6px, 0, 0) scale(0.72);
-  }
-  60% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-.classic-list-swapping .classic-swap-row {
-  animation: classicSwapRowIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
-  animation-delay: calc(var(--swap-i, 0) * 18ms);
-  will-change: transform, opacity;
-}
-.classic-list-swapping [data-swap-chip] {
-  animation: classicSwapChipIn 0.5s cubic-bezier(0.22, 1.25, 0.36, 1) both;
-  animation-delay: calc(140ms + var(--swap-i, 0) * 18ms + var(--chip-i, 0) * 42ms);
-  will-change: transform, opacity;
-}
-.classic-list-swapping[data-scrolling="1"] .classic-swap-row,
-.classic-list-swapping[data-scrolling="1"] [data-swap-chip] {
-  animation: none !important;
-  will-change: auto;
-}
-@media (prefers-reduced-motion: reduce) {
-  .classic-list-swapping .classic-swap-row,
-  .classic-list-swapping [data-swap-chip] {
-    animation: none !important;
   }
 }
 

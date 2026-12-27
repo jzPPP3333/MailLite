@@ -221,13 +221,29 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   );
 
   const [listViewMode, setListViewMode] = useState<ClassicListViewMode>('messages');
-  const [contacts, setContacts] = useState<SenderThread[]>([]);
-  const [contactsTotal, setContactsTotal] = useState(0);
+  const [contacts, setContacts] = useState<SenderThread[]>(
+    () => initialWarmTG?.response?.senders ?? []
+  );
+  const [contactsTotal, setContactsTotal] = useState(
+    () => initialWarmTG?.response?.total ?? 0
+  );
   const [contactsLoading, setContactsLoading] = useState(false);
   const [contactsLoadingMore, setContactsLoadingMore] = useState(false);
-  const [contactsExhausted, setContactsExhausted] = useState(false);
+  const [contactsExhausted, setContactsExhausted] = useState(() => {
+    const warmSenders = initialWarmTG?.response?.senders;
+    if (!warmSenders) return false;
+    return (
+      warmSenders.length < 120 ||
+      warmSenders.length >= (initialWarmTG?.response?.total || 0)
+    );
+  });
   const contactsLoadingMoreRef = useRef(false);
-  const contactsNextOffsetRef = useRef(0);
+  const contactsNextOffsetRef = useRef(
+    initialWarmTG?.response?.senders?.length ?? 0
+  );
+  const contactsLoadedScopeRef = useRef<string>(
+    initialWarmTG?.response?.senders?.length ? '0|0|all|time|' : ''
+  );
   const [contactSortMode, setContactSortMode] = useState<
     'time' | 'unread_first' | 'volume'
   >('time');
@@ -254,6 +270,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   );
   const loadingMoreRef = useRef(false);
   const nextOffsetFloorRef = useRef(initialWarmMessages?.items.length ?? 0);
+  const messagesLoadedScopeRef = useRef<string>(
+    initialWarmMessages ? '0|0||all|' : ''
+  );
   const [syncingAll, setSyncingAll] = useState(false);
   const [syncingAccountId, setSyncingAccountId] = useState<number | null>(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
@@ -741,6 +760,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           selectedFilter === 'starred'
             ? selectedFilter
             : 'all';
+        const scopeKey = `${selectedAccountId}|${activeFolderId}|${mappedFilter}|${contactSortMode}|${debouncedSearch}`;
         const res = await api.listTGThreads({
           mode: 'sender',
           account_id: selectedAccountId,
@@ -759,6 +779,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           setCustomFolders(res.custom_folders);
         }
         const totalCount = res.total || 0;
+        contactsLoadedScopeRef.current = scopeKey;
         setContactsTotal(totalCount);
         if (resetOffset) {
           if (silent) {
@@ -773,7 +794,26 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             });
             contactsNextOffsetRef.current = mergedSnap.nextOffset;
             setContactsExhausted(mergedSnap.exhausted);
-            setContacts(mergedSnap.items);
+            const prevList = contactsRef.current;
+            const nextList = mergedSnap.items;
+            const unchanged =
+              prevList.length === nextList.length &&
+              prevList.every((item, idx) => {
+                const next = nextList[idx];
+                return (
+                  item.sender_key === next.sender_key &&
+                  item.unread_count === next.unread_count &&
+                  item.total_count === next.total_count &&
+                  item.last_received_at === next.last_received_at &&
+                  item.last_subject === next.last_subject &&
+                  item.is_pinned === next.is_pinned &&
+                  item.is_muted === next.is_muted &&
+                  item.is_blocked === next.is_blocked
+                );
+              });
+            if (!unchanged) {
+              setContacts(nextList);
+            }
           } else {
             contactsNextOffsetRef.current = incoming.length;
             setContactsExhausted(
@@ -858,6 +898,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             : PAGE_SIZE;
 
         const scopedContact = listViewMode === 'contacts' ? null : activeContact;
+        const msgScopeKey = `${selectedAccountId}|${
+          scopedContact ? 0 : activeFolderId
+        }|${scopedContact?.senderKey || ''}|${
+          scopedContact ? 'all' : selectedFilter
+        }|${debouncedSearch}`;
         const res = await api.listMessages({
           account_id: selectedAccountId,
           folder_id: scopedContact ? undefined : activeFolderId,
@@ -869,6 +914,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         });
         if (seq !== listReqSeqRef.current) return;
         hasWarmBootSnapshotRef.current = false;
+        messagesLoadedScopeRef.current = msgScopeKey;
         setTotalMessages(res.total);
 
         if (resetOffset) {
@@ -889,7 +935,24 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             });
             nextOffsetFloorRef.current = mergedSnap.nextOffset;
             setListExhausted(mergedSnap.exhausted);
-            setMessages(mergedSnap.items);
+            const prevList = messagesRef.current;
+            const nextList = mergedSnap.items;
+            const unchanged =
+              prevList.length === nextList.length &&
+              prevList.every((item, idx) => {
+                const next = nextList[idx];
+                return (
+                  item.id === next.id &&
+                  item.is_read === next.is_read &&
+                  item.is_starred === next.is_starred &&
+                  item.received_at === next.received_at &&
+                  item.subject === next.subject &&
+                  item.otp_code === next.otp_code
+                );
+              });
+            if (!unchanged) {
+              setMessages(nextList);
+            }
           } else {
             nextOffsetFloorRef.current = res.items.length;
             setListExhausted(
@@ -964,11 +1027,27 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   useEffect(() => {
     api.getPresets().then(setPresets).catch(() => null);
-    // 预加载常用联系人状态（用于右键菜单置顶/静音/封数/文件夹命中状态提示）
+    // 预加载常用联系人状态（用于右键菜单置顶/静音/封数/文件夹命中状态提示，并顺手预热默认作用域联系人列表实现首次切换 0ms 瞬开）
     api
-      .listTGThreads({ mode: 'sender', limit: 160, offset: 0 })
+      .listTGThreads({ mode: 'sender', limit: 120, offset: 0 })
       .then((res) => {
-        if (res.senders) mergeKnownSenders(res.senders);
+        if (res.senders) {
+          mergeKnownSenders(res.senders);
+          if (
+            contactsReqSeqRef.current === 0 &&
+            (!contactsLoadedScopeRef.current ||
+              contactsLoadedScopeRef.current === '0|0|all|time|')
+          ) {
+            const totalCount = res.total || res.senders.length;
+            contactsLoadedScopeRef.current = '0|0|all|time|';
+            contactsNextOffsetRef.current = res.senders.length;
+            setContactsTotal(totalCount);
+            setContactsExhausted(
+              res.senders.length < 120 || res.senders.length >= totalCount
+            );
+            setContacts(res.senders);
+          }
+        }
         if (Array.isArray(res.custom_folders)) setCustomFolders(res.custom_folders);
       })
       .catch(() => null);
@@ -991,9 +1070,27 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   useEffect(() => {
     if (listViewMode === 'contacts') {
-      void loadContacts(true, false);
+      const mappedFilter =
+        selectedFilter === 'unread' ||
+        selectedFilter === 'otp' ||
+        selectedFilter === 'starred'
+          ? selectedFilter
+          : 'all';
+      const scopeKey = `${selectedAccountId}|${activeFolderId}|${mappedFilter}|${contactSortMode}|${debouncedSearch}`;
+      const canReuseCached =
+        contactsLoadedScopeRef.current === scopeKey &&
+        contactsRef.current.length > 0;
+      void loadContacts(true, canReuseCached);
     }
-  }, [loadContacts, listViewMode]);
+  }, [
+    loadContacts,
+    listViewMode,
+    selectedAccountId,
+    activeFolderId,
+    selectedFilter,
+    contactSortMode,
+    debouncedSearch,
+  ]);
 
   useEffect(() => {
     if (listViewMode !== 'contacts') {
@@ -1006,7 +1103,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       if (!isDefaultScope) {
         hasWarmBootSnapshotRef.current = false;
       }
-      const useSilent = hasWarmBootSnapshotRef.current && isDefaultScope;
+      const msgScopeKey = `${selectedAccountId}|${
+        activeContact ? 0 : activeFolderId
+      }|${activeContact?.senderKey || ''}|${
+        activeContact ? 'all' : selectedFilter
+      }|${debouncedSearch}`;
+      const canReuseCached =
+        messagesLoadedScopeRef.current === msgScopeKey &&
+        messagesRef.current.length > 0;
+      const useSilent =
+        canReuseCached || (hasWarmBootSnapshotRef.current && isDefaultScope);
       void loadMessages(true, 0, useSilent);
     }
   }, [
@@ -1495,12 +1601,40 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const handleChangeListViewMode = useCallback(
     (mode: ClassicListViewMode) => {
-      setListViewMode(mode);
-      if (mode === 'messages') {
+      if (mode === listViewMode) return;
+      if (mode === 'contacts') {
+        const mappedFilter =
+          selectedFilter === 'unread' ||
+          selectedFilter === 'otp' ||
+          selectedFilter === 'starred'
+            ? selectedFilter
+            : 'all';
+        const nextContactScope = `${selectedAccountId}|${activeFolderId}|${mappedFilter}|${contactSortMode}|${debouncedSearch}`;
+        if (contactsLoadedScopeRef.current !== nextContactScope) {
+          // 同步切入加载态并清掉旧作用域残留，杜绝第一帧闪出「暂无匹配的联系人」空态或上一个账号的旧联系人
+          setContacts([]);
+          setContactsLoading(true);
+        }
+      } else {
+        const nextMsgScope = `${selectedAccountId}|${activeFolderId}||${selectedFilter}|${debouncedSearch}`;
+        if (
+          messagesLoadedScopeRef.current !== nextMsgScope ||
+          messagesRef.current.length === 0
+        ) {
+          setLoadingList(true);
+        }
         setActiveContact(null);
       }
+      setListViewMode(mode);
     },
-    []
+    [
+      listViewMode,
+      selectedAccountId,
+      activeFolderId,
+      selectedFilter,
+      contactSortMode,
+      debouncedSearch,
+    ]
   );
 
   const handleSelectMessage = useCallback(
