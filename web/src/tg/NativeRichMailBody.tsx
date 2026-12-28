@@ -1043,7 +1043,7 @@ export interface NativeRichMailBodyProps {
   prioritizeImages?: boolean;
 }
 
-export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
+const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
   messageId,
   html,
   variant = 'rich',
@@ -1169,6 +1169,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   }, [renderedBodyId]);
   const onContentResizeRef = useRef(onContentResize);
   onContentResizeRef.current = onContentResize;
+  const onToggleExpandRef = useRef(onToggleExpand);
+  onToggleExpandRef.current = onToggleExpand;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const forceCollapsibleRef = useRef(forceCollapsible);
@@ -2328,7 +2330,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             <button
               type="button"
               data-allhub-bubble-expand-btn="collapsed"
-              onClick={onToggleExpand}
+              onClick={() => onToggleExpandRef.current?.()}
               aria-expanded={false}
               title={loadingFullContent && loadingLabel ? loadingLabel : expandLabel}
               aria-label={loadingFullContent && loadingLabel ? loadingLabel : expandLabel}
@@ -2346,7 +2348,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             <button
               type="button"
               data-allhub-bubble-expand-btn="expanded"
-              onClick={onToggleExpand}
+              onClick={() => onToggleExpandRef.current?.()}
               aria-expanded={true}
               title={collapseLabel}
               aria-label={collapseLabel}
@@ -2360,3 +2362,49 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     </div>
   );
 };
+
+function areRichMailAttachmentsEqual(prev?: Attachment[], next?: Attachment[]): boolean {
+  if (prev === next) return true;
+  const prevLen = prev?.length ?? 0;
+  const nextLen = next?.length ?? 0;
+  if (prevLen !== nextLen) return false;
+  if (prevLen === 0) return true;
+  for (let i = 0; i < prevLen; i += 1) {
+    const a = prev![i];
+    const b = next![i];
+    if (a === b) continue;
+    if (!a || !b) return false;
+    if (a.id !== b.id || a.content_id !== b.content_id) return false;
+  }
+  return true;
+}
+
+export function areRichMailBodyPropsEqual(
+  prev: NativeRichMailBodyProps,
+  next: NativeRichMailBodyProps
+): boolean {
+  return (
+    prev.messageId === next.messageId &&
+    prev.html === next.html &&
+    prev.variant === next.variant &&
+    areRichMailAttachmentsEqual(prev.attachments, next.attachments) &&
+    prev.resolvedTheme === next.resolvedTheme &&
+    prev.allowRemoteImages === next.allowRemoteImages &&
+    prev.remoteImageMode === next.remoteImageMode &&
+    prev.collapsible === next.collapsible &&
+    prev.expanded === next.expanded &&
+    prev.forceCollapsible === next.forceCollapsible &&
+    prev.loadingFullContent === next.loadingFullContent &&
+    prev.collapseMaxHeight === next.collapseMaxHeight &&
+    prev.collapseTriggerHeight === next.collapseTriggerHeight &&
+    prev.expandLabel === next.expandLabel &&
+    prev.collapseLabel === next.collapseLabel &&
+    prev.loadingLabel === next.loadingLabel &&
+    prev.prioritizeImages === next.prioritizeImages
+  );
+}
+
+export const NativeRichMailBody = React.memo(
+  NativeRichMailBodyInner,
+  areRichMailBodyPropsEqual
+);
