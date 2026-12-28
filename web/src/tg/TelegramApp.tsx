@@ -428,7 +428,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [totalChatMessages, setTotalChatMessages] = useState(0);
   const [loadedStreamKey, setLoadedStreamKey] = useState<string>('');
   const loadedStreamKeyRef = useRef<string>('');
-  loadedStreamKeyRef.current = loadedStreamKey;
+  const lastRenderedLoadedStreamKeyRef = useRef(loadedStreamKey);
+  if (lastRenderedLoadedStreamKeyRef.current !== loadedStreamKey) {
+    lastRenderedLoadedStreamKeyRef.current = loadedStreamKey;
+    loadedStreamKeyRef.current = loadedStreamKey;
+  }
   const targetStreamKeyRef = useRef<string>('');
   const isLiveStreamSyncedRef = useRef(false);
   const [snapBottomRequest, setSnapBottomRequest] = useState<SnapBottomRequest | null>(null);
@@ -1038,9 +1042,17 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const chatReqSeqRef = useRef(0);
   const messagesDescRef = useRef(messagesDesc);
-  messagesDescRef.current = messagesDesc;
+  const lastRenderedMessagesDescRef = useRef(messagesDesc);
+  if (lastRenderedMessagesDescRef.current !== messagesDesc) {
+    lastRenderedMessagesDescRef.current = messagesDesc;
+    messagesDescRef.current = messagesDesc;
+  }
   const messagesChatIdentityRef = useRef(messagesChatIdentity);
-  messagesChatIdentityRef.current = messagesChatIdentity;
+  const lastRenderedChatIdentityRef = useRef(messagesChatIdentity);
+  if (lastRenderedChatIdentityRef.current !== messagesChatIdentity) {
+    lastRenderedChatIdentityRef.current = messagesChatIdentity;
+    messagesChatIdentityRef.current = messagesChatIdentity;
+  }
   const loadThreadsRef = useRef(loadThreads);
   loadThreadsRef.current = loadThreads;
 
@@ -1095,11 +1107,30 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
 
       const seq = ++chatReqSeqRef.current;
+      const pendingFocusConflict =
+        pendingFocusBubbleRef.current?.chatKey === targetIdentity;
+      const cached =
+        resetOffset && !silent && !pendingFocusConflict
+          ? streamCacheRef.current.get(reqStreamKey)
+          : undefined;
+      const effectiveSilent = silent || Boolean(cached);
+
       if (resetOffset) {
         loadingOlderRef.current = false;
         setLoadingOlder(false);
         setLoadOlderFailed(false);
-        if (!silent) {
+        if (cached) {
+          messagesChatIdentityRef.current = targetIdentity;
+          messagesDescRef.current = cached.items;
+          loadedStreamKeyRef.current = reqStreamKey;
+          setMessagesChatIdentity(targetIdentity);
+          setTotalChatMessages(cached.total);
+          setMessagesDesc(cached.items);
+          setLoadedStreamKey(reqStreamKey);
+          chatNextOffsetRef.current = cached.items.length;
+          setChatOlderExhausted(cached.items.length >= cached.total);
+          setLoadingChat(false);
+        } else if (!effectiveSilent) {
           setLoadingChat(true);
           setChatOlderExhausted(false);
           chatNextOffsetRef.current = 0;
@@ -1112,13 +1143,16 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       try {
         const isSameStreamSilent =
-          resetOffset && silent && loadedStreamKeyRef.current === reqStreamKey;
+          resetOffset &&
+          effectiveSilent &&
+          (Boolean(cached) || loadedStreamKeyRef.current === reqStreamKey);
         const offset = resetOffset
           ? 0
           : Math.max(chatNextOffsetRef.current, currentLen);
+        const silentBaseCount = messagesDescRef.current.length;
         const requestLimit = isSameStreamSilent
           ? computeSilentRefreshLimit(
-              messagesDescRef.current.length,
+              silentBaseCount,
               CHAT_PAGE_SIZE,
               MAX_CHAT_SILENT_REFRESH_LIMIT
             )
@@ -1266,7 +1300,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         if (seq === chatReqSeqRef.current) {
           if (!resetOffset) {
             setLoadOlderFailed(true);
-          } else if (!silent) {
+          } else if (!effectiveSilent) {
             setMessagesChatIdentity(targetIdentity);
             setMessagesDesc([]);
             setTotalChatMessages(0);

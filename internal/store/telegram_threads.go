@@ -543,10 +543,9 @@ func (s *Store) scanSenderThreads(
 	listSQL := fmt.Sprintf(`
 		WITH base AS (
 			SELECT
-				m.id, m.account_id, a.email AS account_email, a.display_name AS account_name,
-				a.provider AS account_provider, %s AS sender_key, m.direction, m.from_name,
-				m.from_address, m.to_address, m.subject, m.snippet, m.otp_code, m.verify_url,
-				m.received_at, m.is_read, m.is_starred, m.has_attachments
+				m.id, m.account_id, %s AS sender_key, m.direction, m.from_name,
+				m.from_address, m.otp_code, m.verify_url,
+				m.received_at, m.is_read, m.is_starred
 			FROM messages m
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s
@@ -569,13 +568,15 @@ func (s *Store) scanSenderThreads(
 			GROUP BY sender_key
 		),
 		latest AS (
-			SELECT base.*, ROW_NUMBER() OVER (PARTITION BY sender_key ORDER BY received_at DESC, id DESC) AS rn
+			SELECT id, sender_key, received_at,
+				ROW_NUMBER() OVER (PARTITION BY sender_key ORDER BY received_at DESC, id DESC) AS rn
 			FROM base
 		),
 		fresh_otp AS (
-			SELECT sender_key, otp_code, ROW_NUMBER() OVER (PARTITION BY sender_key ORDER BY received_at DESC, id DESC) AS rn
-			FROM base
-			WHERE is_read = 0 AND otp_code != '' AND received_at >= ?
+			SELECT %s AS sender_key, m.otp_code, ROW_NUMBER() OVER (PARTITION BY %s ORDER BY m.received_at DESC, m.id DESC) AS rn
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s AND m.is_read = 0 AND m.otp_code != '' AND m.received_at >= ?
 		)
 		SELECT
 			agg.sender_key, agg.peer_name, agg.peer_addr,
@@ -584,22 +585,25 @@ func (s *Store) scanSenderThreads(
 			agg.total_count, agg.unread_count, agg.otp_count, agg.unread_otp_count,
 			agg.verify_count, agg.outbound_count, agg.starred_count, agg.account_count,
 			COALESCE(agg.account_ids_csv, ''),
-			latest.id, latest.account_id, latest.account_email, latest.account_name,
-			latest.account_provider, latest.direction, latest.from_name, latest.from_address,
-			latest.to_address, latest.subject, latest.snippet,
-			COALESCE(NULLIF(latest.otp_code, ''), fresh_otp.otp_code, ''),
-			latest.verify_url,
-			latest.received_at, latest.is_read, latest.is_starred, latest.has_attachments
+			lm.id, lm.account_id, la.email, la.display_name,
+			la.provider, lm.direction, lm.from_name, lm.from_address,
+			lm.to_address, lm.subject, lm.snippet,
+			COALESCE(NULLIF(lm.otp_code, ''), fresh_otp.otp_code, ''),
+			lm.verify_url,
+			lm.received_at, lm.is_read, lm.is_starred, lm.has_attachments
 		FROM agg
 		JOIN latest ON latest.sender_key = agg.sender_key AND latest.rn = 1
+		JOIN messages lm ON lm.id = latest.id
+		JOIN accounts la ON la.id = lm.account_id
 		LEFT JOIN fresh_otp ON fresh_otp.sender_key = agg.sender_key AND fresh_otp.rn = 1
 		LEFT JOIN sender_prefs sp ON sp.sender_key = agg.sender_key
 		WHERE 1=1%s
-		ORDER BY COALESCE(sp.is_pinned, 0) DESC, sp.pinned_at DESC, latest.received_at DESC, latest.id DESC
-	`, SenderKeyExpr, strings.Join(where, " AND "), filterSQL)
+		ORDER BY COALESCE(sp.is_pinned, 0) DESC, sp.pinned_at DESC, lm.received_at DESC, lm.id DESC
+	`, SenderKeyExpr, strings.Join(where, " AND "), SenderKeyExpr, SenderKeyExpr, strings.Join(where, " AND "), filterSQL)
 
 	freshCutoff := time.Now().Add(-15 * time.Minute).UTC()
-	queryArgs := make([]any, 0, len(args)+1)
+	queryArgs := make([]any, 0, len(args)*2+1)
+	queryArgs = append(queryArgs, args...)
 	queryArgs = append(queryArgs, args...)
 	queryArgs = append(queryArgs, freshCutoff)
 
@@ -876,9 +880,8 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 	msgQuery := fmt.Sprintf(`
 		WITH base AS (
 			SELECT
-				m.id, m.account_id, m.direction, m.from_name, m.from_address,
-				m.subject, m.snippet, m.otp_code, m.verify_url, m.received_at,
-				m.is_read, m.is_starred, m.has_attachments
+				m.id, m.account_id, m.otp_code, m.received_at,
+				m.is_read, m.is_starred
 			FROM messages m
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s
@@ -894,28 +897,32 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 			GROUP BY account_id
 		),
 		latest AS (
-			SELECT base.*, ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY received_at DESC, id DESC) AS rn
+			SELECT id, account_id, received_at,
+				ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY received_at DESC, id DESC) AS rn
 			FROM base
 		),
 		fresh_otp AS (
-			SELECT account_id, otp_code, ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY received_at DESC, id DESC) AS rn
-			FROM base
-			WHERE is_read = 0 AND otp_code != '' AND received_at >= ?
+			SELECT m.account_id, m.otp_code, ROW_NUMBER() OVER (PARTITION BY m.account_id ORDER BY m.received_at DESC, m.id DESC) AS rn
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s AND m.is_read = 0 AND m.otp_code != '' AND m.received_at >= ?
 		)
 		SELECT
 			agg.account_id, agg.total_count, agg.unread_count, agg.otp_count, agg.starred_count,
-			latest.id, latest.direction, latest.from_name, latest.from_address, latest.subject,
-			latest.snippet,
-			COALESCE(NULLIF(latest.otp_code, ''), fresh_otp.otp_code, ''),
-			latest.verify_url, latest.received_at,
-			latest.is_read, latest.is_starred, latest.has_attachments
+			lm.id, lm.direction, lm.from_name, lm.from_address, lm.subject,
+			lm.snippet,
+			COALESCE(NULLIF(lm.otp_code, ''), fresh_otp.otp_code, ''),
+			lm.verify_url, lm.received_at,
+			lm.is_read, lm.is_starred, lm.has_attachments
 		FROM agg
 		JOIN latest ON latest.account_id = agg.account_id AND latest.rn = 1
+		JOIN messages lm ON lm.id = latest.id
 		LEFT JOIN fresh_otp ON fresh_otp.account_id = agg.account_id AND fresh_otp.rn = 1
-	`, whereSQL)
+	`, whereSQL, whereSQL)
 
 	chFreshCutoff := time.Now().Add(-15 * time.Minute).UTC()
-	chArgs := make([]any, 0, len(args)+1)
+	chArgs := make([]any, 0, len(args)*2+1)
+	chArgs = append(chArgs, args...)
 	chArgs = append(chArgs, args...)
 	chArgs = append(chArgs, chFreshCutoff)
 
