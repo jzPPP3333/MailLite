@@ -27,6 +27,7 @@ import { IS_LITE_EDITION } from '../edition';
 import { useAnimeSlidingPill, useModalPresence } from '../hooks/useAnimeMotion';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { LangSwitchButton, useI18n } from '../i18n';
+import { downloadOrSaveTextFile } from '../platform/bridge';
 import {
   runPaperRevealAnimation,
   type CancellableMotionHandle,
@@ -312,18 +313,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setErrMsg('');
     try {
       const bundle = await api.getSystemDiagnosticsLog({ mode: 'recent' });
-      if (typeof document === 'undefined') return;
-      const blob = new Blob([bundle.content || ''], {
-        type: 'text/plain;charset=utf-8',
-      });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = bundle.filename || 'maillite-diagnostics.txt';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const res = await downloadOrSaveTextFile(
+        bundle.filename || 'maillite-diagnostics.txt',
+        bundle.content || '',
+        'text/plain;charset=utf-8'
+      );
+      if (!res.ok && !res.cancelled) {
+        setErrMsg(
+          res.error ||
+            tr('导出诊断日志失败', 'Failed to export diagnostic logs')
+        );
+      }
     } catch (e: unknown) {
       setErrMsg(
         e instanceof Error
