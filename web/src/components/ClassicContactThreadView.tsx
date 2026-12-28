@@ -130,6 +130,13 @@ export function pruneClassicThreadCacheExcept(
   return classicThreadCache.pruneExcept(keepScopeKey);
 }
 
+const NOOP = () => {};
+const FLASH_HIGHLIGHT_CLASSES = [
+  'ring-2',
+  'ring-[#DC6850]/70',
+  'dark:ring-[#E37A63]/75',
+];
+
 export interface ClassicContactThreadViewProps {
   contact: ClassicContactDrillTarget | null;
   senderThread?: SenderThread | null;
@@ -237,7 +244,6 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [highlightedId, setHighlightedId] = useState<number | null>(null);
   const [htmlModalMsg, setHtmlModalMsg] = useState<ChatBubbleMessage | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
   const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
@@ -265,6 +271,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const loadingOlderRef = useRef(false);
   const loadingDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightedElRef = useRef<HTMLElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoFocusPageTriesRef = useRef(0);
   const lastHandledFocusRef = useRef<string>('');
@@ -324,6 +331,11 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+      if (highlightedElRef.current) {
+        highlightedElRef.current.classList.remove(...FLASH_HIGHLIGHT_CLASSES);
+        highlightedElRef.current = null;
+      }
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (loadingDelayTimerRef.current) clearTimeout(loadingDelayTimerRef.current);
       // 卸载时仅保留当前联系人会话快照，释放其余联系人缓存
@@ -520,6 +532,15 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     return () => handle.cancel();
   }, [scopeKey, senderKey]);
 
+  const clearFlashHighlight = useCallback(() => {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = null;
+    if (highlightedElRef.current) {
+      highlightedElRef.current.classList.remove(...FLASH_HIGHLIGHT_CLASSES);
+      highlightedElRef.current = null;
+    }
+  }, []);
+
   const scrollToAndHighlightMessage = useCallback(
     (msgId: number, behavior: ScrollBehavior = 'smooth') => {
       const container = scrollRef.current;
@@ -529,15 +550,19 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       );
       if (!el) return false;
       el.scrollIntoView({ block: 'center', behavior });
-      setHighlightedId(msgId);
-      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      clearFlashHighlight();
+      el.classList.add(...FLASH_HIGHLIGHT_CLASSES);
+      highlightedElRef.current = el;
       highlightTimerRef.current = setTimeout(() => {
         highlightTimerRef.current = null;
-        setHighlightedId((prev) => (prev === msgId ? null : prev));
+        if (highlightedElRef.current === el) {
+          highlightedElRef.current = null;
+        }
+        el.classList.remove(...FLASH_HIGHLIGHT_CLASSES);
       }, 2200);
       return true;
     },
-    []
+    [clearFlashHighlight]
   );
 
   // 中栏目录切换同一联系人的不同邮件时，平滑定位并高亮对应气泡/卡片；不在首屏页时自动翻页补载
@@ -1670,7 +1695,6 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
               const isOutbound = msg.direction === 'outbound';
               const isCurrentSelected = selectedMessageId === msg.id;
               const isMailSelected = selectionMode && selectedIds.has(msg.id);
-              const isFlashHighlighted = highlightedId === msg.id;
               const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
               const isTranslating = Boolean(translatingIds[msg.id]);
               const expanded = Boolean(expandedIds[msg.id]);
@@ -1708,9 +1732,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 hasExternalAttachments: visibleAttachments.length > 0,
               });
 
-              const highlightRingCls = isFlashHighlighted
-                ? 'ring-2 ring-[#DC6850]/70 dark:ring-[#E37A63]/75'
-                : isCurrentSelected
+              const highlightRingCls = isCurrentSelected
                 ? 'ring-1 ring-[#DC6850]/45 dark:ring-[#E37A63]/45'
                 : '';
 
@@ -1838,7 +1860,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 copiedId={copiedId}
                                 hideAttachments={true}
                                 onToggleExpand={() => void handleToggleExpand(msg)}
-                                onContentResize={() => {}}
+                                onContentResize={NOOP}
                                 onCopyTextWithKey={(val, k) =>
                                   void handleCopyTextWithKey(val, k)
                                 }
@@ -2226,7 +2248,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           copiedId={copiedId}
                           hideAttachments={false}
                           onToggleExpand={() => void handleToggleExpand(msg)}
-                          onContentResize={() => {}}
+                          onContentResize={NOOP}
                           onCopyTextWithKey={(val, k) =>
                             void handleCopyTextWithKey(val, k)
                           }

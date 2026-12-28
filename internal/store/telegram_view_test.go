@@ -1256,3 +1256,105 @@ func TestSenderAndChannelThreadsKeepLatestDisplayFieldsWithFreshOTPFallback(t *t
 		t.Fatalf("channel latest fields/OTP fallback mismatch: %+v", ch)
 	}
 }
+
+func TestLatestKeyTieBreaksByIdDescOnSameReceivedAt(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_latest_tie.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	accA, err := st.CreateAccount(AccountInput{
+		Email:    "tie-a@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accB, err := st.CreateAccount(AccountInput{
+		Email:    "tie-b@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sameTS := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Minute)
+	var maxSenderID, maxChannelID int64
+	for i, acc := range []*Account{accA, accB} {
+		var maxID int64
+		for j := 1; j <= 3; j++ {
+			msgID, _, saveErr := st.SaveMessage(MessageInsert{
+				AccountID:   acc.ID,
+				UID:         uint32(100 + i*10 + j),
+				FromName:    "Tie Sender",
+				FromAddress: "tie@example.com",
+				ToAddress:   acc.Email,
+				Subject:     fmt.Sprintf("same-ts-%d", j),
+				Snippet:     fmt.Sprintf("snippet-%d", j),
+				TextBody:    fmt.Sprintf("body-%d", j),
+				ReceivedAt:  sameTS,
+			})
+			if saveErr != nil {
+				t.Fatal(saveErr)
+			}
+			if msgID > maxID {
+				maxID = msgID
+			}
+		}
+		if i == 0 {
+			maxSenderID = maxID
+		}
+		if maxID > maxChannelID {
+			maxChannelID = maxID
+		}
+	}
+
+	threads, total, _, err := st.ListSenderThreadsWithCounts(ThreadQuery{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(threads) != 1 {
+		t.Fatalf("sender threads = total %d len %d, want 1", total, len(threads))
+	}
+	if threads[0].LastMessageID != maxChannelID || threads[0].LastSubject != "same-ts-3" {
+		t.Fatalf("sender latest tie-break mismatch: got id=%d subject=%q, want id=%d subject=%q",
+			threads[0].LastMessageID, threads[0].LastSubject, maxChannelID, "same-ts-3")
+	}
+
+	channels, err := st.ListChannelThreads("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(channels) != 2 {
+		t.Fatalf("channels len = %d, want 2", len(channels))
+	}
+	seen := 0
+	for _, ch := range channels {
+		if ch.AccountID == accA.ID {
+			seen++
+			if ch.LastMessageID != maxSenderID || ch.LastSubject != "same-ts-3" {
+				t.Fatalf("channel A latest tie-break mismatch: got id=%d subject=%q, want id=%d subject=%q",
+					ch.LastMessageID, ch.LastSubject, maxSenderID, "same-ts-3")
+			}
+		}
+		if ch.AccountID == accB.ID {
+			seen++
+			if ch.LastMessageID != maxChannelID || ch.LastSubject != "same-ts-3" {
+				t.Fatalf("channel B latest tie-break mismatch: got id=%d subject=%q, want id=%d subject=%q",
+					ch.LastMessageID, ch.LastSubject, maxChannelID, "same-ts-3")
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("expected both accounts in channels, got %d matched", seen)
+	}
+}
