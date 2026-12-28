@@ -535,6 +535,7 @@ function enforceComputedContrastGuard(
   if (typeof window === 'undefined' || !window.getComputedStyle) return;
   let visited = 0;
   const MAX_VISITED = 3000;
+  const pendingWrites: Array<() => void> = [];
 
   const walk = (el: HTMLElement, inheritedBgLum: number) => {
     if (visited >= MAX_VISITED) return;
@@ -546,8 +547,10 @@ function enforceComputedContrastGuard(
     if (Number.isFinite(opacity) && opacity < 0.2) return;
 
     if (el instanceof HTMLImageElement) {
-      el.dataset.mhBgLum = inheritedBgLum.toFixed(3);
-      applyDarkLogoFilterIfNeeded(el, inheritedBgLum, adaptDarkColors);
+      pendingWrites.push(() => {
+        el.dataset.mhBgLum = inheritedBgLum.toFixed(3);
+        applyDarkLogoFilterIfNeeded(el, inheritedBgLum, adaptDarkColors);
+      });
       return;
     }
 
@@ -577,9 +580,11 @@ function enforceComputedContrastGuard(
         const boxH = rect.height || parseFloat(cs.height) || 0;
         // 识别无内容、无子节点的全宽细扁信纸阴影/封边空装饰条（如被邮件代理改写为哈希 URL 的 590x50 底部白条），保留 >80px 的真实 Hero 插画块
         if (boxH > 0 && boxH <= 80 && boxW >= 240 && boxW / boxH >= 5.5) {
-          el.style.setProperty('background-image', 'none', 'important');
-          el.style.setProperty('height', '0px', 'important');
-          el.style.setProperty('min-height', '0px', 'important');
+          pendingWrites.push(() => {
+            el.style.setProperty('background-image', 'none', 'important');
+            el.style.setProperty('height', '0px', 'important');
+            el.style.setProperty('min-height', '0px', 'important');
+          });
           return;
         }
       } else if (subtreeText.length > 0 && cs.backgroundRepeat === 'repeat-y') {
@@ -587,7 +592,9 @@ function enforceComputedContrastGuard(
         const hasExplicitHeroHeight = /^\S+\s+\d+(?:\.\d+)?px$/.test(bgSize);
         // 包裹可读正文的纵向无限平铺背景图（repeat-y 信纸中段切片）在暗色下会与翻白文字形成白底白字冲突
         if (!hasExplicitHeroHeight) {
-          el.style.setProperty('background-image', 'none', 'important');
+          pendingWrites.push(() => {
+            el.style.setProperty('background-image', 'none', 'important');
+          });
         }
       }
     }
@@ -614,9 +621,13 @@ function enforceComputedContrastGuard(
       if (fgParsed && fgParsed[3] >= 0.25) {
         const fgLum = computeLuminance(fgParsed[0], fgParsed[1], fgParsed[2]);
         if (currentBgLum <= 0.26 && fgLum <= 0.26) {
-          el.style.setProperty('color', '#f2f2f7', 'important');
+          pendingWrites.push(() => {
+            el.style.setProperty('color', '#f2f2f7', 'important');
+          });
         } else if (adaptDarkColors && currentBgLum >= 0.55 && fgLum >= 0.62) {
-          el.style.setProperty('color', '#1d1d1f', 'important');
+          pendingWrites.push(() => {
+            el.style.setProperty('color', '#1d1d1f', 'important');
+          });
         }
       }
     }
@@ -631,6 +642,7 @@ function enforceComputedContrastGuard(
   };
 
   walk(rootEl, baseBgLum);
+  for (const apply of pendingWrites) apply();
 }
 
 const PARAGRAPH_BLOCK_TAGS = new Set(['p', 'li', 'blockquote']);
@@ -640,6 +652,7 @@ function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
   if (typeof window === 'undefined' || !window.getComputedStyle) return;
   let visited = 0;
   const MAX_VISITED = 2500;
+  const pendingWrites: Array<() => void> = [];
 
   const walk = (el: HTMLElement) => {
     if (visited >= MAX_VISITED) return;
@@ -668,10 +681,13 @@ function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
       const boostedPx = computeBoostedRichFontSizePx(fontSize);
       if (boostedPx !== null) {
         const lineHeightPx = parseFloat(cs.lineHeight);
-        el.style.setProperty('font-size', `${boostedPx}px`, 'important');
-        if (shouldRelaxTightLineHeight(lineHeightPx, boostedPx)) {
-          el.style.setProperty('line-height', '1.6', 'important');
-        }
+        const relaxLineHeight = shouldRelaxTightLineHeight(lineHeightPx, boostedPx);
+        pendingWrites.push(() => {
+          el.style.setProperty('font-size', `${boostedPx}px`, 'important');
+          if (relaxLineHeight) {
+            el.style.setProperty('line-height', '1.6', 'important');
+          }
+        });
       }
     }
 
@@ -685,6 +701,7 @@ function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
   };
 
   walk(rootEl);
+  for (const apply of pendingWrites) apply();
 }
 
 function hasMultiColumnWideContent(
@@ -806,6 +823,20 @@ function reflowSingleColumnContainers(
     }
   }
 
+  type ReflowPatch = {
+    el: HTMLElement;
+    tag: string;
+    rectW: number;
+    attrW: number;
+    minW: number;
+    prevStyle: string | null;
+    prevWidthAttr: string | null;
+    clampedL: number | null;
+    clampedR: number | null;
+    hasInlineMinWidth: boolean;
+  };
+  const patches: ReflowPatch[] = [];
+
   for (const el of candidates) {
     const cs = window.getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
@@ -825,6 +856,35 @@ function reflowSingleColumnContainers(
 
     const prevStyle = el.getAttribute('style');
     const prevWidthAttr = el.getAttribute('width');
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padR = parseFloat(cs.paddingRight) || 0;
+    patches.push({
+      el,
+      tag,
+      rectW,
+      attrW,
+      minW,
+      prevStyle,
+      prevWidthAttr,
+      clampedL: clampOversizedHorizontalPadding(padL, availWidth),
+      clampedR: clampOversizedHorizontalPadding(padR, availWidth),
+      hasInlineMinWidth: Boolean(el.style.minWidth),
+    });
+  }
+
+  for (const patch of patches) {
+    const {
+      el,
+      tag,
+      rectW,
+      attrW,
+      minW,
+      prevStyle,
+      prevWidthAttr,
+      clampedL,
+      clampedR,
+      hasInlineMinWidth,
+    } = patch;
     restorers.push(() => {
       if (prevStyle === null) {
         el.removeAttribute('style');
@@ -844,7 +904,7 @@ function reflowSingleColumnContainers(
 
     el.style.setProperty('box-sizing', 'border-box', 'important');
     el.style.setProperty('max-width', '100%', 'important');
-    if (minW > availWidth || el.style.minWidth) {
+    if (minW > availWidth || hasInlineMinWidth) {
       el.style.setProperty('min-width', '0px', 'important');
     }
 
@@ -867,10 +927,6 @@ function reflowSingleColumnContainers(
       }
     }
 
-    const padL = parseFloat(cs.paddingLeft) || 0;
-    const padR = parseFloat(cs.paddingRight) || 0;
-    const clampedL = clampOversizedHorizontalPadding(padL, availWidth);
-    const clampedR = clampOversizedHorizontalPadding(padR, availWidth);
     if (clampedL !== null) {
       el.style.setProperty('padding-left', `${clampedL}px`, 'important');
     }
@@ -1083,7 +1139,11 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
     () => 'rich:' + messageId + ':' + variant,
     [messageId, variant]
   );
-  const [bodyReleased, setBodyReleased] = useState(false);
+  const shouldDeferInitialHydration =
+    !prioritizeImages &&
+    typeof window !== 'undefined' &&
+    typeof IntersectionObserver !== 'undefined';
+  const [bodyReleased, setBodyReleased] = useState(shouldDeferInitialHydration);
   const bodyReleasedRef = useRef(false);
   bodyReleasedRef.current = bodyReleased;
   const releasedHeightRef = useRef(0);
@@ -1102,7 +1162,7 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
         if (!host || typeof window === 'undefined') return false;
         const rect = host.getBoundingClientRect();
         if (rect.height <= 0) return false;
-        return rect.bottom > -320 && rect.top < window.innerHeight + 320;
+        return rect.bottom > -480 && rect.top < window.innerHeight + 480;
       },
       release: () => {
         if (bodyReleasedRef.current) return false;
@@ -1129,6 +1189,13 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
     return unregister;
   }, [renderedBodyId]);
 
+  useEffect(() => {
+    if (prioritizeImages && bodyReleased) {
+      touchRenderedBody(renderedBodyId);
+      setBodyReleased(false);
+    }
+  }, [prioritizeImages, bodyReleased, renderedBodyId]);
+
   // 记录视口可见性：预算回收跳过视口内正文，已释放的正文重新进入视口时再重建
   useEffect(() => {
     const host = hostRef.current;
@@ -1152,7 +1219,7 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
           }
         }
       },
-      { rootMargin: '320px 0px' }
+      { rootMargin: '480px 0px' }
     );
     observer.observe(host);
     rebuildReleasedBodyRef.current = () => {
@@ -2290,6 +2357,13 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
     }
   };
 
+  const releasedMinHeightPx = bodyReleased
+    ? releasedHeightRef.current > 0
+      ? releasedHeightRef.current
+      : collapsible
+        ? Math.min(collapseMaxHeight, 160)
+        : 140
+    : 0;
   const appliedMaxHeight = !isLongRichBody
     ? undefined
     : !expanded
@@ -2315,8 +2389,8 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
           data-privacy="rich"
           data-body-released={bodyReleased ? '1' : undefined}
           style={
-            bodyReleased && releasedHeightRef.current > 0
-              ? { minHeight: releasedHeightRef.current + 'px' }
+            bodyReleased && releasedMinHeightPx > 0
+              ? { minHeight: releasedMinHeightPx + 'px' }
               : undefined
           }
           className="w-full min-w-0"

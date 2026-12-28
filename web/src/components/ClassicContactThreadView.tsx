@@ -1188,6 +1188,12 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     </button>
   );
   const displayTotal = Math.max(total, orderedMessages.length);
+  const anchorIdx =
+    selectedMessageId && selectedMessageId > 0
+      ? orderedMessages.findIndex((m) => m.id === selectedMessageId)
+      : -1;
+  const priorityCenterIdx =
+    anchorIdx >= 0 ? anchorIdx : orderedMessages.length - 1;
 
   return (
     <main className={`${islandShellCls} flex flex-col min-w-0 h-full safe-area-top safe-area-bottom`}>
@@ -1694,6 +1700,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 !prevMsg || getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
               const isOutbound = msg.direction === 'outbound';
               const isCurrentSelected = selectedMessageId === msg.id;
+              const prioritizeImages = Math.abs(idx - priorityCenterIdx) <= 1;
               const isMailSelected = selectionMode && selectedIds.has(msg.id);
               const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
               const isTranslating = Boolean(translatingIds[msg.id]);
@@ -1846,6 +1853,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 msg={msg}
                                 bodyState={bodyState}
                                 expanded={expanded}
+                                prioritizeImages={prioritizeImages}
                                 hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                                 loadingFullContent={Boolean(loadingFullIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
@@ -2234,6 +2242,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           msg={msg}
                           bodyState={bodyState}
                           expanded={expanded}
+                          prioritizeImages={prioritizeImages}
                           hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                           loadingFullContent={Boolean(loadingFullIds[msg.id])}
                           resolvedTheme={resolvedTheme}
