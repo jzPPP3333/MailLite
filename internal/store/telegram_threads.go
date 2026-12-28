@@ -573,7 +573,7 @@ func (s *Store) scanSenderThreads(
 			FROM base
 		),
 		fresh_otp AS (
-			SELECT m.sender_key, m.otp_code, ROW_NUMBER() OVER (PARTITION BY m.sender_key ORDER BY m.received_at DESC, m.id DESC) AS rn
+			SELECT %s AS sender_key, m.otp_code, ROW_NUMBER() OVER (PARTITION BY %s ORDER BY m.received_at DESC, m.id DESC) AS rn
 			FROM messages m
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s AND m.is_read = 0 AND m.otp_code != '' AND m.received_at >= ?
@@ -599,7 +599,7 @@ func (s *Store) scanSenderThreads(
 		LEFT JOIN sender_prefs sp ON sp.sender_key = agg.sender_key
 		WHERE 1=1%s
 		ORDER BY COALESCE(sp.is_pinned, 0) DESC, sp.pinned_at DESC, lm.received_at DESC, lm.id DESC
-	`, SenderKeyExpr, strings.Join(where, " AND "), strings.Join(where, " AND "), filterSQL)
+	`, SenderKeyExpr, strings.Join(where, " AND "), SenderKeyExpr, SenderKeyExpr, strings.Join(where, " AND "), filterSQL)
 
 	freshCutoff := time.Now().Add(-15 * time.Minute).UTC()
 	queryArgs := make([]any, 0, len(args)*2+1)

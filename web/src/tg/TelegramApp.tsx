@@ -428,7 +428,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [totalChatMessages, setTotalChatMessages] = useState(0);
   const [loadedStreamKey, setLoadedStreamKey] = useState<string>('');
   const loadedStreamKeyRef = useRef<string>('');
-  loadedStreamKeyRef.current = loadedStreamKey;
+  const lastRenderedLoadedStreamKeyRef = useRef(loadedStreamKey);
+  if (lastRenderedLoadedStreamKeyRef.current !== loadedStreamKey) {
+    lastRenderedLoadedStreamKeyRef.current = loadedStreamKey;
+    loadedStreamKeyRef.current = loadedStreamKey;
+  }
   const targetStreamKeyRef = useRef<string>('');
   const isLiveStreamSyncedRef = useRef(false);
   const [snapBottomRequest, setSnapBottomRequest] = useState<SnapBottomRequest | null>(null);
@@ -1038,9 +1042,17 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const chatReqSeqRef = useRef(0);
   const messagesDescRef = useRef(messagesDesc);
-  messagesDescRef.current = messagesDesc;
+  const lastRenderedMessagesDescRef = useRef(messagesDesc);
+  if (lastRenderedMessagesDescRef.current !== messagesDesc) {
+    lastRenderedMessagesDescRef.current = messagesDesc;
+    messagesDescRef.current = messagesDesc;
+  }
   const messagesChatIdentityRef = useRef(messagesChatIdentity);
-  messagesChatIdentityRef.current = messagesChatIdentity;
+  const lastRenderedChatIdentityRef = useRef(messagesChatIdentity);
+  if (lastRenderedChatIdentityRef.current !== messagesChatIdentity) {
+    lastRenderedChatIdentityRef.current = messagesChatIdentity;
+    messagesChatIdentityRef.current = messagesChatIdentity;
+  }
   const loadThreadsRef = useRef(loadThreads);
   loadThreadsRef.current = loadThreads;
 
@@ -1108,6 +1120,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setLoadingOlder(false);
         setLoadOlderFailed(false);
         if (cached) {
+          messagesChatIdentityRef.current = targetIdentity;
+          messagesDescRef.current = cached.items;
+          loadedStreamKeyRef.current = reqStreamKey;
           setMessagesChatIdentity(targetIdentity);
           setTotalChatMessages(cached.total);
           setMessagesDesc(cached.items);
@@ -1134,9 +1149,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         const offset = resetOffset
           ? 0
           : Math.max(chatNextOffsetRef.current, currentLen);
-        const silentBaseCount = cached
-          ? cached.items.length
-          : messagesDescRef.current.length;
+        const silentBaseCount = messagesDescRef.current.length;
         const requestLimit = isSameStreamSilent
           ? computeSilentRefreshLimit(
               silentBaseCount,
@@ -1237,7 +1250,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
                 ? new Set<number>(pendingDeletesRef.current.keys())
                 : undefined;
             const mergedSnap = mergeSilentRefreshSnapshot({
-              prev: cached ? cached.items : messagesDescRef.current,
+              prev: messagesDescRef.current,
               freshHead: normalizedItems,
               total: res.total,
               pageSize: CHAT_PAGE_SIZE,

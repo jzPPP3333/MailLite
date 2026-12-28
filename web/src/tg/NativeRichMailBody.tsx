@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Loader2 } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import type { Attachment } from '../api/client';
 import { installHostLinkInterceptor } from '../platform/bridge';
+import { ByteBudgetLRU } from '../utils/byteBudgetLru';
 import { stripTrackingParamsPreservingOrder } from '../utils/trackingStrip';
 import type { ResolvedTheme } from '../theme';
 import {
@@ -65,13 +66,27 @@ const BLANK_PIXEL_URI =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 const RICH_SANITIZE_CACHE_MAX_ENTRIES = 64;
+const RICH_SANITIZE_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
 interface RichSanitizeCacheEntry {
   purifiedHtml: string;
   collectedStyles: string[];
 }
 
-const richSanitizeCache = new Map<string, RichSanitizeCacheEntry>();
+function estimateRichSanitizeCacheEntryBytes(entry: RichSanitizeCacheEntry): number {
+  let chars = entry.purifiedHtml.length;
+  for (const style of entry.collectedStyles) {
+    chars += style.length;
+  }
+  // UTF-16 码元 2 字节 + 缓存键、Map 节点与对象固定开销
+  return 256 + chars * 2;
+}
+
+const richSanitizeCache = new ByteBudgetLRU<string, RichSanitizeCacheEntry>({
+  maxEntries: RICH_SANITIZE_CACHE_MAX_ENTRIES,
+  maxBytes: RICH_SANITIZE_CACHE_MAX_BYTES,
+  estimateBytes: estimateRichSanitizeCacheEntryBytes,
+});
 
 function fnv1a32Hex(input: string): string {
   let hash = 0x811c9dc5;
@@ -89,27 +104,6 @@ function buildRichSanitizeCacheKey(
   adaptDarkColors: boolean
 ): string {
   return `${messageId}|${html.length}|${fnv1a32Hex(html)}|${allowRemoteCss ? 1 : 0}|${adaptDarkColors ? 1 : 0}`;
-}
-
-function getCachedRichSanitize(key: string): RichSanitizeCacheEntry | undefined {
-  const entry = richSanitizeCache.get(key);
-  if (!entry) return undefined;
-  richSanitizeCache.delete(key);
-  richSanitizeCache.set(key, entry);
-  return entry;
-}
-
-function setCachedRichSanitize(
-  key: string,
-  entry: RichSanitizeCacheEntry
-): void {
-  richSanitizeCache.delete(key);
-  richSanitizeCache.set(key, entry);
-  while (richSanitizeCache.size > RICH_SANITIZE_CACHE_MAX_ENTRIES) {
-    const oldestKey = richSanitizeCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    richSanitizeCache.delete(oldestKey);
-  }
 }
 
 function releaseCachedRichSanitizeForMessage(messageId: number): void {
@@ -1260,7 +1254,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       allowRemoteCss,
       adaptDarkColors
     );
-    const cachedSanitize = getCachedRichSanitize(sanitizeCacheKey);
+    const cachedSanitize = richSanitizeCache.get(sanitizeCacheKey);
     let purifiedHtml: string;
     let parsedDoc: Document;
     let collectedStyles: string[];
@@ -1285,7 +1279,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           collectedStyles.push(safeCss);
         }
       });
-      setCachedRichSanitize(sanitizeCacheKey, {
+      richSanitizeCache.set(sanitizeCacheKey, {
         purifiedHtml,
         collectedStyles,
       });
