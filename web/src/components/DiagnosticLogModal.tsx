@@ -16,6 +16,7 @@ import {
   type DiagnosticLogBundle,
 } from '../api/client';
 import { useI18n } from '../i18n';
+import { downloadOrSaveTextFile } from '../platform/bridge';
 
 import {
   FALLBACK_DIAGNOSTIC_FILENAME,
@@ -78,6 +79,7 @@ export const DiagnosticLogModal: React.FC<DiagnosticLogModalProps> = ({
     initialSelectedEventIds ? [...initialSelectedEventIds] : []
   );
   const [loading, setLoading] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const wasOpenRef = useRef(false);
@@ -291,19 +293,37 @@ export const DiagnosticLogModal: React.FC<DiagnosticLogModalProps> = ({
     copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
   };
 
-  const handleDownload = () => {
-    if (!displayedContent || typeof document === 'undefined') return;
-    const blob = new Blob([displayedContent], {
-      type: 'text/plain;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = displayedFilename;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const handleDownload = async () => {
+    if (!displayedContent || downloading) return;
+    setDownloading(true);
+    setError('');
+    try {
+      const res = await downloadOrSaveTextFile(
+        displayedFilename,
+        displayedContent,
+        'text/plain;charset=utf-8'
+      );
+      if (!res.ok && !res.cancelled) {
+        setError(
+          res.error ||
+            tr(
+              '下载诊断日志失败，请稍后重试',
+              'Failed to download diagnostic logs, please try again'
+            )
+        );
+      }
+    } catch (e: unknown) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : tr(
+              '下载诊断日志失败，请稍后重试',
+              'Failed to download diagnostic logs, please try again'
+            )
+      );
+    } finally {
+      setDownloading(false);
+    }
   };
 
   const handleApply = () => {
@@ -555,11 +575,15 @@ export const DiagnosticLogModal: React.FC<DiagnosticLogModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={!displayedContent}
-            onClick={handleDownload}
+            disabled={!displayedContent || downloading}
+            onClick={() => void handleDownload()}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-black/[0.045] hover:bg-black/[0.08] text-[#3a3a3c] dark:bg-white/[0.075] dark:hover:bg-white/[0.12] dark:text-[#d8d8de] disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-default"
           >
-            <Download className="w-3 h-3" />
+            {downloading ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Download className="w-3 h-3" />
+            )}
             <span>{tr('下载', 'Download')}</span>
           </button>
           {mode === 'feedback' ? (

@@ -1095,11 +1095,27 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
 
       const seq = ++chatReqSeqRef.current;
+      const pendingFocusConflict =
+        pendingFocusBubbleRef.current?.chatKey === targetIdentity;
+      const cached =
+        resetOffset && !silent && !pendingFocusConflict
+          ? streamCacheRef.current.get(reqStreamKey)
+          : undefined;
+      const effectiveSilent = silent || Boolean(cached);
+
       if (resetOffset) {
         loadingOlderRef.current = false;
         setLoadingOlder(false);
         setLoadOlderFailed(false);
-        if (!silent) {
+        if (cached) {
+          setMessagesChatIdentity(targetIdentity);
+          setTotalChatMessages(cached.total);
+          setMessagesDesc(cached.items);
+          setLoadedStreamKey(reqStreamKey);
+          chatNextOffsetRef.current = cached.items.length;
+          setChatOlderExhausted(cached.items.length >= cached.total);
+          setLoadingChat(false);
+        } else if (!effectiveSilent) {
           setLoadingChat(true);
           setChatOlderExhausted(false);
           chatNextOffsetRef.current = 0;
@@ -1112,13 +1128,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
       try {
         const isSameStreamSilent =
-          resetOffset && silent && loadedStreamKeyRef.current === reqStreamKey;
+          resetOffset &&
+          effectiveSilent &&
+          (Boolean(cached) || loadedStreamKeyRef.current === reqStreamKey);
         const offset = resetOffset
           ? 0
           : Math.max(chatNextOffsetRef.current, currentLen);
+        const silentBaseCount = cached
+          ? cached.items.length
+          : messagesDescRef.current.length;
         const requestLimit = isSameStreamSilent
           ? computeSilentRefreshLimit(
-              messagesDescRef.current.length,
+              silentBaseCount,
               CHAT_PAGE_SIZE,
               MAX_CHAT_SILENT_REFRESH_LIMIT
             )
@@ -1216,7 +1237,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
                 ? new Set<number>(pendingDeletesRef.current.keys())
                 : undefined;
             const mergedSnap = mergeSilentRefreshSnapshot({
-              prev: messagesDescRef.current,
+              prev: cached ? cached.items : messagesDescRef.current,
               freshHead: normalizedItems,
               total: res.total,
               pageSize: CHAT_PAGE_SIZE,
@@ -1266,7 +1287,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         if (seq === chatReqSeqRef.current) {
           if (!resetOffset) {
             setLoadOlderFailed(true);
-          } else if (!silent) {
+          } else if (!effectiveSilent) {
             setMessagesChatIdentity(targetIdentity);
             setMessagesDesc([]);
             setTotalChatMessages(0);

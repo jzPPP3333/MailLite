@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -1160,5 +1161,98 @@ func TestTGSpamNormalizationChannelSearchAndArchivedBlockedVisibility(t *testing
 		if s.SenderKey == "ghost@blocked.biz" {
 			t.Fatalf("已屏蔽发件人不应出现在普通归档夹: %+v", s)
 		}
+	}
+}
+
+func TestUnreadOTPPartialIndexInitialized(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "unread_otp_index.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	var indexSQL string
+	if err := st.readDB.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_unread_otp'`).Scan(&indexSQL); err != nil {
+		t.Fatalf("未读验证码部分索引未创建: %v", err)
+	}
+	upperSQL := strings.ToUpper(indexSQL)
+	if !strings.Contains(upperSQL, "WHERE") || !strings.Contains(upperSQL, "OTP_CODE != ''") || !strings.Contains(upperSQL, "IS_READ = 0") {
+		t.Fatalf("未读验证码索引应为部分索引，实际 SQL: %s", indexSQL)
+	}
+}
+
+func TestSenderAndChannelThreadsKeepLatestDisplayFieldsWithFreshOTPFallback(t *testing.T) {
+	dir := t.TempDir()
+	vault := mustTestVault(t, dir)
+	st, err := Open(filepath.Join(dir, "tg_latest_otp.db"), vault)
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "latest@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secretpassword",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, _, err := st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		UID:         1,
+		FromName:    "Login Bot",
+		FromAddress: "login@example.com",
+		ToAddress:   acc.Email,
+		Subject:     "Your login code",
+		Snippet:     "Code 654321",
+		TextBody:    "login code 654321",
+		OTPCode:     "654321",
+		ReceivedAt:  now.Add(-5 * time.Minute),
+		IsRead:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outMsg, err := st.SaveOutboundMessage(MessageInsert{
+		AccountID:   acc.ID,
+		FromAddress: acc.Email,
+		ToAddress:   "login@example.com",
+		Subject:     "Re: Your login code",
+		Snippet:     "latest reply snippet",
+		TextBody:    "latest reply body",
+		ReceivedAt:  now.Add(-1 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outboundID := outMsg.ID
+
+	threads, total, _, err := st.ListSenderThreadsWithCounts(ThreadQuery{AccountID: acc.ID, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(threads) != 1 {
+		t.Fatalf("sender threads = total %d len %d, want 1", total, len(threads))
+	}
+	th := threads[0]
+	if th.LastMessageID != outboundID || th.LastSubject != "Re: Your login code" || th.LastSnippet != "latest reply snippet" || th.LastOTPCode != "654321" {
+		t.Fatalf("sender latest fields/OTP fallback mismatch: %+v", th)
+	}
+
+	channels, err := st.ListChannelThreads("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(channels) != 1 {
+		t.Fatalf("channels len = %d, want 1", len(channels))
+	}
+	ch := channels[0]
+	if ch.LastMessageID != outboundID || ch.LastSubject != "Re: Your login code" || ch.LastSnippet != "latest reply snippet" || ch.LastOTPCode != "654321" {
+		t.Fatalf("channel latest fields/OTP fallback mismatch: %+v", ch)
 	}
 }

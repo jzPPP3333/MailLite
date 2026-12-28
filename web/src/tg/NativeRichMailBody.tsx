@@ -23,6 +23,7 @@ import { resolveStableRichCollapseState } from '../utils/tgScrollState';
 import {
   getRenderScope,
   isRenderedBodyVisible,
+  registerMemoryReleaser,
   registerRenderedBody,
   setRenderedBodyVisible,
   touchRenderedBody,
@@ -62,6 +63,69 @@ export {
 
 const BLANK_PIXEL_URI =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+const RICH_SANITIZE_CACHE_MAX_ENTRIES = 64;
+
+interface RichSanitizeCacheEntry {
+  purifiedHtml: string;
+  collectedStyles: string[];
+}
+
+const richSanitizeCache = new Map<string, RichSanitizeCacheEntry>();
+
+function fnv1a32Hex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function buildRichSanitizeCacheKey(
+  messageId: number,
+  html: string,
+  allowRemoteCss: boolean,
+  adaptDarkColors: boolean
+): string {
+  return `${messageId}|${html.length}|${fnv1a32Hex(html)}|${allowRemoteCss ? 1 : 0}|${adaptDarkColors ? 1 : 0}`;
+}
+
+function getCachedRichSanitize(key: string): RichSanitizeCacheEntry | undefined {
+  const entry = richSanitizeCache.get(key);
+  if (!entry) return undefined;
+  richSanitizeCache.delete(key);
+  richSanitizeCache.set(key, entry);
+  return entry;
+}
+
+function setCachedRichSanitize(
+  key: string,
+  entry: RichSanitizeCacheEntry
+): void {
+  richSanitizeCache.delete(key);
+  richSanitizeCache.set(key, entry);
+  while (richSanitizeCache.size > RICH_SANITIZE_CACHE_MAX_ENTRIES) {
+    const oldestKey = richSanitizeCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    richSanitizeCache.delete(oldestKey);
+  }
+}
+
+function releaseCachedRichSanitizeForMessage(messageId: number): void {
+  const prefix = `${messageId}|`;
+  for (const key of Array.from(richSanitizeCache.keys())) {
+    if (key.startsWith(prefix)) {
+      richSanitizeCache.delete(key);
+    }
+  }
+}
+
+registerMemoryReleaser(() => {
+  const released = richSanitizeCache.size;
+  richSanitizeCache.clear();
+  return released;
+});
 
 const ALLOWED_TAGS = new Set([
   'div',
@@ -1182,6 +1246,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
 
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
     if (bodyReleased) {
+      releaseCachedRichSanitizeForMessage(messageId);
       if (shadow.childNodes.length > 0) {
         shadow.replaceChildren();
       }
@@ -1189,23 +1254,42 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
       return;
     }
     const parser = new DOMParser();
-    const purifiedHtml = DOMPurify.sanitize(html || '', buildMailDOMPurifyConfig());
-    const parsedDoc = parser.parseFromString(purifiedHtml, 'text/html');
-
-    const collectedStyles: string[] = [];
-    parsedDoc.querySelectorAll('style').forEach((styleNode) => {
-      const safeCss = sanitizeMailStyleSheetNativeCSSOM(
-        sanitizeMailStyleSheet(
-          styleNode.textContent || '',
-          messageId,
-          allowRemoteCss,
-          adaptDarkColors
-        )
-      );
-      if (safeCss.trim()) {
-        collectedStyles.push(safeCss);
-      }
-    });
+    const sanitizeCacheKey = buildRichSanitizeCacheKey(
+      messageId,
+      html || '',
+      allowRemoteCss,
+      adaptDarkColors
+    );
+    const cachedSanitize = getCachedRichSanitize(sanitizeCacheKey);
+    let purifiedHtml: string;
+    let parsedDoc: Document;
+    let collectedStyles: string[];
+    if (cachedSanitize) {
+      purifiedHtml = cachedSanitize.purifiedHtml;
+      collectedStyles = cachedSanitize.collectedStyles;
+      parsedDoc = parser.parseFromString(purifiedHtml, 'text/html');
+    } else {
+      purifiedHtml = DOMPurify.sanitize(html || '', buildMailDOMPurifyConfig());
+      parsedDoc = parser.parseFromString(purifiedHtml, 'text/html');
+      collectedStyles = [];
+      parsedDoc.querySelectorAll('style').forEach((styleNode) => {
+        const safeCss = sanitizeMailStyleSheetNativeCSSOM(
+          sanitizeMailStyleSheet(
+            styleNode.textContent || '',
+            messageId,
+            allowRemoteCss,
+            adaptDarkColors
+          )
+        );
+        if (safeCss.trim()) {
+          collectedStyles.push(safeCss);
+        }
+      });
+      setCachedRichSanitize(sanitizeCacheKey, {
+        purifiedHtml,
+        collectedStyles,
+      });
+    }
 
     const remoteMediaStats = {
       externalTotal: 0,
