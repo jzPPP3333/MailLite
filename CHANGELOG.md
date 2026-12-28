@@ -6,6 +6,18 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [Unreleased]
 
+### 更新说明（简体中文）
+
+#### 问题修复
+- **优化 `/tg` 会话切换流畅度并消除卡顿**：为未读验证码查询补齐部分索引并精简会话列表聚合查询，复用已有会话缓存直接展示并在后台静默刷新，同时为富文本清洗结果增加受字节上限约束的缓存，加快切会话与渲染响应。
+- **修复桌面端诊断日志下载失败**：设置页与诊断日志弹窗改用桌面端原生保存接口导出文本文件（浏览器保持直接下载），正确区分用户取消与保存失败提示。
+
+### What's New (English)
+
+#### Fixed
+- **Faster `/tg` Chat Switching**: Added a partial index for unread OTP queries, trimmed thread-list aggregation columns, rendered cached chat streams immediately with background refresh, and bounded rich-HTML sanitization cache by byte budget.
+- **Desktop Diagnostic Log Download**: Routed diagnostic log export in Settings and the log viewer through the native desktop save dialog (keeping direct Blob download in browsers) while distinguishing user cancellation from write errors.
+
 ---
 
 ## [v1.3.22] - 2026-12-27
