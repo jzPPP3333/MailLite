@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, ArrowDown, ArrowLeft, BellOff, Check, CheckCheck, CheckSquare, ChevronDown, Code2,
   FileText, Filter, FoldVertical, Image as ImageIcon, KeyRound, LayoutList, ListFilter,
@@ -10,7 +10,10 @@ import { getProviderDotColor } from '../../components/ProviderBadge';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { parseAccountConnectionError } from '../../utils/accountError';
-import { triggerMicroFeedback } from '../../utils/animeMotion';
+import {
+  runChatHeaderSwitchAnimation,
+  triggerMicroFeedback,
+} from '../../utils/animeMotion';
 import {
   collectThreadAccountIds,
   formatAccountCompactLabel,
@@ -256,6 +259,24 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
   const [viewFilterOpen, setViewFilterOpen] = useState(false);
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const inlineSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const headerIdentityRef = useRef<HTMLButtonElement | null>(null);
+  const headerIdentityKey =
+    activeChat.kind === 'otp_bot'
+      ? 'otp_bot'
+      : activeChat.kind === 'channel'
+      ? `channel:${activeChat.accountId}`
+      : `sender:${activeChat.senderKey}`;
+  const prevHeaderIdentityKeyRef = useRef<string>(headerIdentityKey);
+
+  useLayoutEffect(() => {
+    if (prevHeaderIdentityKeyRef.current === headerIdentityKey) return;
+    prevHeaderIdentityKeyRef.current = headerIdentityKey;
+    const handle = runChatHeaderSwitchAnimation(
+      headerIdentityRef.current,
+      'tg-chat-header-switch'
+    );
+    return () => handle.cancel();
+  }, [headerIdentityKey]);
 
   useEffect(() => {
     if (!searchBarOpen) return;
@@ -382,6 +403,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
           </button>
 
           <button
+            ref={headerIdentityRef}
             type="button"
             data-tg-inspector-toggle="1"
             onClick={onToggleInspector}
@@ -598,13 +620,14 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
 
           {latestOTPMessage && (
             <button
+              key={`${headerIdentityKey}:${latestOTPMessage.otp_code}`}
               type="button"
               onClick={(e) => {
                 triggerMicroFeedback(e.currentTarget, 'check');
                 onCopyHeaderOTP(latestOTPMessage.otp_code);
               }}
               title={tr('一键复制本会话最新验证码', 'Copy latest OTP in this chat')}
-              className={`hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold transition-colors cursor-pointer tabular-nums shrink-0 ${
+              className={`tg-header-pill-enter hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-semibold transition-colors cursor-pointer tabular-nums shrink-0 ${
                 copiedId === 'header'
                   ? 'bg-emerald-600 text-white'
                   : 'bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:bg-emerald-500/20 dark:text-emerald-300'

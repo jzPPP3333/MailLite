@@ -275,6 +275,146 @@ export function evaluateStickyBottomOnScroll(
 }
 
 export const TG_STREAM_LOADING_DELAY_MS = 180;
+export const TG_CROSS_CHAT_HOLD_MS = 140;
+export const TG_PRIORITIZE_TAIL_COUNT = 6;
+export const TG_PRIORITIZE_FOCUS_RADIUS = 2;
+
+export interface TGStreamPresentationInput<T> {
+  targetStreamKey: string;
+  activeChatIdentity: string;
+  loadedStreamKey: string;
+  messagesChatIdentity: string;
+  messagesDesc: T[];
+  totalChatMessages: number;
+  cachedSnapshot?: { items: T[]; total: number };
+  fallbackTotal: number;
+  loadingChat: boolean;
+  crossChatHoldExpired: boolean;
+}
+
+export interface TGStreamPresentation<T> {
+  isLiveStreamSynced: boolean;
+  isSameChatScopePending: boolean;
+  isCrossChatHolding: boolean;
+  effectiveMessagesDesc: T[];
+  effectiveTotalMessages: number;
+  inspectorMessagesDesc: T[];
+  effectiveStreamReady: boolean;
+  effectiveLoadingChat: boolean;
+}
+
+const EMPTY_STREAM_ITEMS: never[] = [];
+
+/**
+ * 统一决策 TeleMail 切换会话 / 筛选作用域时的消息流展示与短窗保帧策略：
+ * - 命中实时同步或 LRU 缓存：0ms 呈现目标会话消息；
+ * - 跨会话切换且尚未命中缓存：在 TG_CROSS_CHAT_HOLD_MS（140ms）宽限期内保留上一会话消息用于柔和淡降过渡
+ *   （isCrossChatHolding = true），消除切会话瞬间的整屏黑空闪断；超时未返回才清空等待加载胶囊；
+ * - inspectorMessagesDesc 绝不泄露旧会话消息，避免右侧详情栏或底栏路由短暂串台。
+ */
+export function resolveTGStreamPresentation<T>(
+  input: TGStreamPresentationInput<T>
+): TGStreamPresentation<T> {
+  const {
+    targetStreamKey,
+    activeChatIdentity,
+    loadedStreamKey,
+    messagesChatIdentity,
+    messagesDesc,
+    totalChatMessages,
+    cachedSnapshot,
+    fallbackTotal,
+    loadingChat,
+    crossChatHoldExpired,
+  } = input;
+
+  const isLiveStreamSynced = Boolean(
+    targetStreamKey && loadedStreamKey === targetStreamKey
+  );
+  const isSameChatScopePending = Boolean(
+    !isLiveStreamSynced &&
+      !cachedSnapshot &&
+      activeChatIdentity &&
+      messagesChatIdentity === activeChatIdentity
+  );
+  const isCrossChatPending = Boolean(
+    targetStreamKey &&
+      !isLiveStreamSynced &&
+      !cachedSnapshot &&
+      activeChatIdentity &&
+      messagesChatIdentity &&
+      messagesChatIdentity !== activeChatIdentity &&
+      messagesDesc.length > 0
+  );
+  const isCrossChatHolding = isCrossChatPending && !crossChatHoldExpired;
+
+  const effectiveMessagesDesc = isLiveStreamSynced
+    ? messagesDesc
+    : cachedSnapshot
+    ? cachedSnapshot.items
+    : isSameChatScopePending || isCrossChatHolding
+    ? messagesDesc
+    : (EMPTY_STREAM_ITEMS as T[]);
+
+  const inspectorMessagesDesc = isLiveStreamSynced
+    ? messagesDesc
+    : cachedSnapshot
+    ? cachedSnapshot.items
+    : isSameChatScopePending
+    ? messagesDesc
+    : (EMPTY_STREAM_ITEMS as T[]);
+
+  const effectiveTotalMessages = isLiveStreamSynced
+    ? totalChatMessages
+    : cachedSnapshot
+    ? cachedSnapshot.total
+    : isSameChatScopePending
+    ? totalChatMessages
+    : fallbackTotal;
+
+  const effectiveStreamReady = Boolean(
+    targetStreamKey && (isLiveStreamSynced || cachedSnapshot !== undefined)
+  );
+  const effectiveLoadingChat = Boolean(
+    targetStreamKey &&
+      !effectiveStreamReady &&
+      (loadingChat || loadedStreamKey !== targetStreamKey)
+  );
+
+  return {
+    isLiveStreamSynced,
+    isSameChatScopePending,
+    isCrossChatHolding,
+    effectiveMessagesDesc,
+    effectiveTotalMessages,
+    inspectorMessagesDesc,
+    effectiveStreamReady,
+    effectiveLoadingChat,
+  };
+}
+
+/**
+ * 判定气泡流中某条消息是否属于首屏高优立即可见区（同步水合 Shadow DOM 与优先加载图片）：
+ * - 覆盖尾部最近 6 条消息，确保当最新消息为验证码或短回复气泡时，上方首屏可见的富文本大卡片在第 0 帧直接完成最终高度排版，
+ *   不再先渲染 140px 占位框晚 1~2 帧突然撑高跳动；
+ * - 若存在聚焦目标消息，同时覆盖其前后 2 条邻近消息。
+ */
+export function shouldPrioritizeTGMessageHydration(params: {
+  idx: number;
+  totalCount: number;
+  focusedIndex?: number;
+}): boolean {
+  const { idx, totalCount, focusedIndex = -1 } = params;
+  if (totalCount <= 0 || idx < 0 || idx >= totalCount) return false;
+  if (idx >= totalCount - TG_PRIORITIZE_TAIL_COUNT) return true;
+  if (
+    focusedIndex >= 0 &&
+    Math.abs(idx - focusedIndex) <= TG_PRIORITIZE_FOCUS_RADIUS
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export interface TGStreamSnapshot<T extends { id: number }> {
   items: T[];
