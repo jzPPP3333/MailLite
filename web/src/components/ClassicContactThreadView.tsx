@@ -44,6 +44,7 @@ import {
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
   mergeClassicThreadMessagesDesc,
+  shouldAutoScrollClassicThreadOnNewMessage,
   type ClassicContactDrillTarget,
   type ClassicDetailViewMode,
   type ClassicThreadStyle,
@@ -275,6 +276,9 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoFocusPageTriesRef = useRef(0);
   const lastHandledFocusRef = useRef<string>('');
+  const lastRefreshTokenRef = useRef<number>(refreshToken);
+  const prevLatestIdRef = useRef<number>(0);
+  const stickToBottomRef = useRef<boolean>(true);
   const pendingPrependScrollRef = useRef<{
     prevScrollHeight: number;
     prevScrollTop: number;
@@ -465,6 +469,9 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     setTranslateErrById({});
     autoFocusPageTriesRef.current = 0;
     lastHandledFocusRef.current = '';
+    prevLatestIdRef.current = 0;
+    stickToBottomRef.current = true;
+    lastRefreshTokenRef.current = refreshToken;
     if (!senderKey) {
       if (loadingDelayTimerRef.current) {
         clearTimeout(loadingDelayTimerRef.current);
@@ -495,13 +502,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     void loadThreadPage({ reset: true, offset: 0, silent: false });
   }, [scopeKey, senderKey, loadThreadPage]);
 
-  // 外部事件（SSE 新邮件、撤删恢复、写信弹窗发送等）触发静默刷新
-  const refreshMountedRef = useRef(false);
+  // 外部事件（SSE 新邮件、撤删恢复、同步完成、写信发送等）仅在 refreshToken 真正变化时静默刷新，杜绝切换联系人时双发请求
   useEffect(() => {
-    if (!refreshMountedRef.current) {
-      refreshMountedRef.current = true;
-      return;
-    }
+    if (lastRefreshTokenRef.current === refreshToken) return;
+    lastRefreshTokenRef.current = refreshToken;
     if (!senderKey) return;
     void loadThreadPage({ reset: true, offset: 0, silent: true });
   }, [refreshToken, senderKey, loadThreadPage]);
@@ -568,8 +572,41 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   // 中栏目录切换同一联系人的不同邮件时，平滑定位并高亮对应气泡/卡片；不在首屏页时自动翻页补载
   useEffect(() => {
     if (!senderKey || orderedMessages.length === 0) return;
+    const latestMsg = orderedMessages[orderedMessages.length - 1];
+    const latestId = latestMsg?.id || 0;
     const focusKey = `${scopeKey}:${selectedMessageId ?? 0}:${focusNonce}`;
-    if (lastHandledFocusRef.current === focusKey) return;
+    if (lastHandledFocusRef.current === focusKey) {
+      // 同一会话停留期间收到新邮件（尤其是未点开特定单封时）：若贴底或为本人发信则平滑滚至最新消息
+      const prevLatest = prevLatestIdRef.current;
+      prevLatestIdRef.current = Math.max(prevLatest, latestId);
+      const sc = scrollRef.current;
+      if (sc && latestId > prevLatest) {
+        const distFromBottom = Math.max(
+          0,
+          sc.scrollHeight - sc.scrollTop - sc.clientHeight
+        );
+        if (
+          shouldAutoScrollClassicThreadOnNewMessage({
+            prevLatestId: prevLatest,
+            nextLatestId: latestId,
+            latestDirection: latestMsg?.direction,
+            selectedMessageId,
+            distFromBottom,
+            stickToBottom: stickToBottomRef.current,
+          })
+        ) {
+          stickToBottomRef.current = true;
+          const raf = requestAnimationFrame(() => {
+            const curSc = scrollRef.current;
+            if (curSc) {
+              curSc.scrollTo({ top: curSc.scrollHeight, behavior: 'smooth' });
+            }
+          });
+          return () => cancelAnimationFrame(raf);
+        }
+      }
+      return;
+    }
 
     if (selectedMessageId && selectedMessageId > 0) {
       const exists = orderedMessages.some((m) => m.id === selectedMessageId);
@@ -578,6 +615,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           `${scopeKey}:`
         );
         lastHandledFocusRef.current = focusKey;
+        prevLatestIdRef.current = latestId;
         const raf = requestAnimationFrame(() => {
           scrollToAndHighlightMessage(
             selectedMessageId,
@@ -599,6 +637,8 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
     // 未指定特定消息时，首次打开联系人聚合默认滚至最新一条（底部）
     lastHandledFocusRef.current = focusKey;
+    prevLatestIdRef.current = latestId;
+    stickToBottomRef.current = true;
     const raf = requestAnimationFrame(() => {
       const sc = scrollRef.current;
       if (sc) sc.scrollTop = sc.scrollHeight;
@@ -1652,6 +1692,11 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       {/* 主体聚合消息流 */}
       <div
         ref={scrollRef}
+        onScroll={(e) => {
+          const sc = e.currentTarget;
+          const dist = Math.max(0, sc.scrollHeight - sc.scrollTop - sc.clientHeight);
+          stickToBottomRef.current = dist < 140;
+        }}
         data-classic-thread-stream="1"
         className="flex-1 min-h-0 overflow-y-auto px-4 md:px-6 py-4 space-y-3 bg-[#FAF9F6] dark:bg-[#19191D]"
       >

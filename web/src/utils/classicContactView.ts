@@ -179,8 +179,17 @@ export interface MinimalMailContactSource {
   to_address?: string;
 }
 
+export interface MinimalContactFallbackSource {
+  sender_key?: string;
+  sender_name?: string;
+  custom_name?: string;
+  sender_address?: string;
+}
+
 /**
  * 从当前选中的邮件或已钻取的联系人中归一化解析右侧聚合对话的目标联系人。
+ * 当处于聚合模式（detailViewMode === 'thread'）且用户尚未点开任何单封邮件或锁定联系人时，
+ * 自动只读回退到当前列表最新一条邮件/联系人（不触发 mark_read），确保收信后聚合视图立即显现。
  */
 export function resolveClassicDetailContactTarget(params: {
   activeMail: MinimalMailContactSource | null;
@@ -190,34 +199,81 @@ export function resolveClassicDetailContactTarget(params: {
     custom_name?: string;
     sender_address?: string;
   } | null;
+  detailViewMode?: ClassicDetailViewMode;
+  fallbackMail?: MinimalMailContactSource | null;
+  fallbackContact?: MinimalContactFallbackSource | null;
 }): ClassicContactDrillTarget | null {
-  const { activeMail, activeContact, knownSender } = params;
-  if (activeMail) {
-    const isOutbound = activeMail.direction === 'outbound';
+  const {
+    activeMail,
+    activeContact,
+    knownSender,
+    detailViewMode,
+    fallbackMail,
+    fallbackContact,
+  } = params;
+
+  const resolveFromMail = (
+    mail: MinimalMailContactSource,
+    senderHint?: {
+      sender_name?: string;
+      custom_name?: string;
+      sender_address?: string;
+    } | null
+  ): ClassicContactDrillTarget | null => {
+    const isOutbound = mail.direction === 'outbound';
     const rawPeerAddr = (
-      isOutbound ? activeMail.to_address : activeMail.from_address
+      isOutbound ? mail.to_address : mail.from_address
     )
       ?.trim() || '';
     const senderKey = (
-      activeMail.sender_key ||
+      mail.sender_key ||
       rawPeerAddr ||
-      activeMail.from_address ||
-      activeMail.to_address ||
+      mail.from_address ||
+      mail.to_address ||
       ''
     )
       .trim()
       .toLowerCase();
-    if (senderKey) {
+    if (!senderKey) return null;
+    const senderAddress = (
+      senderHint?.sender_address ||
+      rawPeerAddr ||
+      (senderKey.includes('@') ? senderKey : '') ||
+      senderKey
+    ).trim();
+    const senderName = (
+      senderHint?.custom_name?.trim() ||
+      senderHint?.sender_name?.trim() ||
+      (!isOutbound ? mail.from_name?.trim() : '') ||
+      senderAddress ||
+      senderKey
+    ).trim();
+    return {
+      senderKey,
+      senderName: senderName || senderKey,
+      senderAddress: senderAddress || senderKey,
+    };
+  };
+
+  if (activeMail) {
+    const target = resolveFromMail(activeMail, knownSender);
+    if (target) return target;
+  }
+  if (activeContact) {
+    return activeContact;
+  }
+
+  if (detailViewMode === 'thread') {
+    if (fallbackContact?.sender_key?.trim()) {
+      const senderKey = fallbackContact.sender_key.trim().toLowerCase();
       const senderAddress = (
-        knownSender?.sender_address ||
-        rawPeerAddr ||
+        fallbackContact.sender_address ||
         (senderKey.includes('@') ? senderKey : '') ||
         senderKey
       ).trim();
       const senderName = (
-        knownSender?.custom_name?.trim() ||
-        knownSender?.sender_name?.trim() ||
-        (!isOutbound ? activeMail.from_name?.trim() : '') ||
+        fallbackContact.custom_name?.trim() ||
+        fallbackContact.sender_name?.trim() ||
         senderAddress ||
         senderKey
       ).trim();
@@ -227,8 +283,33 @@ export function resolveClassicDetailContactTarget(params: {
         senderAddress: senderAddress || senderKey,
       };
     }
+    if (fallbackMail) {
+      const target = resolveFromMail(fallbackMail, knownSender);
+      if (target) return target;
+    }
   }
-  return activeContact;
+
+  return null;
+}
+
+/**
+ * 判定经典三栏聚合流在收到增量新邮件时是否应自动滚动到底部呈现新消息：
+ * - 用户尚未锁定某封特定单封（selectedMessageId 为空），或本人发出新回复，或当前阅读位置接近底部（< 260px）时自动贴底。
+ */
+export function shouldAutoScrollClassicThreadOnNewMessage(params: {
+  prevLatestId: number;
+  nextLatestId: number;
+  latestDirection?: string;
+  selectedMessageId: number | null;
+  distFromBottom: number;
+  stickToBottom: boolean;
+}): boolean {
+  if (params.prevLatestId <= 0 || params.nextLatestId <= params.prevLatestId) {
+    return false;
+  }
+  if (params.latestDirection === 'outbound') return true;
+  if (params.stickToBottom || params.distFromBottom < 260) return true;
+  return params.selectedMessageId === null && params.distFromBottom < 420;
 }
 
 export interface ClassicThreadCacheSnapshot<T> {
