@@ -1342,6 +1342,7 @@ func (w *AccountWorker) buildMessageInsert(
 		ListUnsubscribePost: parsed.ListUnsubscribePost,
 		DKIMStatus:          parsed.DKIMStatus,
 		Attachments:         parsed.Attachments,
+		CalendarEvents:      parsed.CalendarEvents,
 	}
 	return ins, meta
 }

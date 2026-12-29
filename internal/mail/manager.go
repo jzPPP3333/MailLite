@@ -71,6 +71,7 @@ type Manager struct {
 	notifyFn       func(notify.DesktopNotifyPayload)
 	graphFlagQueue GraphFlagQueue
 	outboxWorker   *outboxWorker
+	actionWorker   *actionWorker
 	bgWG           sync.WaitGroup
 
 	oauthMu           sync.Mutex
@@ -264,6 +265,7 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 	})
 	m.graphFlagQueue = newGraphFlagQueue(m)
 	m.outboxWorker = newOutboxWorker(m)
+	m.actionWorker = newActionWorker(m)
 	return m
 }
 
@@ -283,6 +285,9 @@ func (m *Manager) Start() error {
 	}
 	if err := m.resetAndStartOutboxWorker(); err != nil {
 		return err
+	}
+	if m.actionWorker != nil {
+		m.actionWorker.Start()
 	}
 	for _, acc := range accounts {
 		if acc.Enabled {
@@ -308,6 +313,9 @@ func (m *Manager) Stop() {
 	m.workers = make(map[int64]*AccountWorker)
 	m.mu.Unlock()
 
+	if m.actionWorker != nil {
+		m.actionWorker.Stop()
+	}
 	if m.outboxWorker != nil {
 		m.outboxWorker.Stop()
 	}
