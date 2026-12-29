@@ -334,6 +334,7 @@ func (s *Server) handleCFInboundEmail(w http.ResponseWriter, r *http.Request) {
 		ListUnsubscribe:     parsed.ListUnsubscribe,
 		ListUnsubscribePost: parsed.ListUnsubscribePost,
 		DKIMStatus:          parsed.DKIMStatus,
+		CalendarEvents:      parsed.CalendarEvents,
 	}
 	msgID, inserted, saveErr := s.store.SaveMessage(ins)
 	if saveErr != nil {
