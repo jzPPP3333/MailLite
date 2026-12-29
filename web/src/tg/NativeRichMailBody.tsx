@@ -535,6 +535,7 @@ function enforceComputedContrastGuard(
   if (typeof window === 'undefined' || !window.getComputedStyle) return;
   let visited = 0;
   const MAX_VISITED = 3000;
+  const pendingWrites: Array<() => void> = [];
 
   const walk = (el: HTMLElement, inheritedBgLum: number) => {
     if (visited >= MAX_VISITED) return;
@@ -546,8 +547,10 @@ function enforceComputedContrastGuard(
     if (Number.isFinite(opacity) && opacity < 0.2) return;
 
     if (el instanceof HTMLImageElement) {
-      el.dataset.mhBgLum = inheritedBgLum.toFixed(3);
-      applyDarkLogoFilterIfNeeded(el, inheritedBgLum, adaptDarkColors);
+      pendingWrites.push(() => {
+        el.dataset.mhBgLum = inheritedBgLum.toFixed(3);
+        applyDarkLogoFilterIfNeeded(el, inheritedBgLum, adaptDarkColors);
+      });
       return;
     }
 
@@ -577,9 +580,11 @@ function enforceComputedContrastGuard(
         const boxH = rect.height || parseFloat(cs.height) || 0;
         // 识别无内容、无子节点的全宽细扁信纸阴影/封边空装饰条（如被邮件代理改写为哈希 URL 的 590x50 底部白条），保留 >80px 的真实 Hero 插画块
         if (boxH > 0 && boxH <= 80 && boxW >= 240 && boxW / boxH >= 5.5) {
-          el.style.setProperty('background-image', 'none', 'important');
-          el.style.setProperty('height', '0px', 'important');
-          el.style.setProperty('min-height', '0px', 'important');
+          pendingWrites.push(() => {
+            el.style.setProperty('background-image', 'none', 'important');
+            el.style.setProperty('height', '0px', 'important');
+            el.style.setProperty('min-height', '0px', 'important');
+          });
           return;
         }
       } else if (subtreeText.length > 0 && cs.backgroundRepeat === 'repeat-y') {
@@ -587,7 +592,9 @@ function enforceComputedContrastGuard(
         const hasExplicitHeroHeight = /^\S+\s+\d+(?:\.\d+)?px$/.test(bgSize);
         // 包裹可读正文的纵向无限平铺背景图（repeat-y 信纸中段切片）在暗色下会与翻白文字形成白底白字冲突
         if (!hasExplicitHeroHeight) {
-          el.style.setProperty('background-image', 'none', 'important');
+          pendingWrites.push(() => {
+            el.style.setProperty('background-image', 'none', 'important');
+          });
         }
       }
     }
@@ -614,9 +621,13 @@ function enforceComputedContrastGuard(
       if (fgParsed && fgParsed[3] >= 0.25) {
         const fgLum = computeLuminance(fgParsed[0], fgParsed[1], fgParsed[2]);
         if (currentBgLum <= 0.26 && fgLum <= 0.26) {
-          el.style.setProperty('color', '#f2f2f7', 'important');
+          pendingWrites.push(() => {
+            el.style.setProperty('color', '#f2f2f7', 'important');
+          });
         } else if (adaptDarkColors && currentBgLum >= 0.55 && fgLum >= 0.62) {
-          el.style.setProperty('color', '#1d1d1f', 'important');
+          pendingWrites.push(() => {
+            el.style.setProperty('color', '#1d1d1f', 'important');
+          });
         }
       }
     }
@@ -631,6 +642,7 @@ function enforceComputedContrastGuard(
   };
 
   walk(rootEl, baseBgLum);
+  for (const apply of pendingWrites) apply();
 }
 
 const PARAGRAPH_BLOCK_TAGS = new Set(['p', 'li', 'blockquote']);
@@ -640,6 +652,7 @@ function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
   if (typeof window === 'undefined' || !window.getComputedStyle) return;
   let visited = 0;
   const MAX_VISITED = 2500;
+  const pendingWrites: Array<() => void> = [];
 
   const walk = (el: HTMLElement) => {
     if (visited >= MAX_VISITED) return;
@@ -668,10 +681,13 @@ function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
       const boostedPx = computeBoostedRichFontSizePx(fontSize);
       if (boostedPx !== null) {
         const lineHeightPx = parseFloat(cs.lineHeight);
-        el.style.setProperty('font-size', `${boostedPx}px`, 'important');
-        if (shouldRelaxTightLineHeight(lineHeightPx, boostedPx)) {
-          el.style.setProperty('line-height', '1.6', 'important');
-        }
+        const relaxLineHeight = shouldRelaxTightLineHeight(lineHeightPx, boostedPx);
+        pendingWrites.push(() => {
+          el.style.setProperty('font-size', `${boostedPx}px`, 'important');
+          if (relaxLineHeight) {
+            el.style.setProperty('line-height', '1.6', 'important');
+          }
+        });
       }
     }
 
@@ -685,6 +701,7 @@ function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
   };
 
   walk(rootEl);
+  for (const apply of pendingWrites) apply();
 }
 
 function hasMultiColumnWideContent(
@@ -806,6 +823,20 @@ function reflowSingleColumnContainers(
     }
   }
 
+  type ReflowPatch = {
+    el: HTMLElement;
+    tag: string;
+    rectW: number;
+    attrW: number;
+    minW: number;
+    prevStyle: string | null;
+    prevWidthAttr: string | null;
+    clampedL: number | null;
+    clampedR: number | null;
+    hasInlineMinWidth: boolean;
+  };
+  const patches: ReflowPatch[] = [];
+
   for (const el of candidates) {
     const cs = window.getComputedStyle(el);
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
@@ -825,6 +856,35 @@ function reflowSingleColumnContainers(
 
     const prevStyle = el.getAttribute('style');
     const prevWidthAttr = el.getAttribute('width');
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padR = parseFloat(cs.paddingRight) || 0;
+    patches.push({
+      el,
+      tag,
+      rectW,
+      attrW,
+      minW,
+      prevStyle,
+      prevWidthAttr,
+      clampedL: clampOversizedHorizontalPadding(padL, availWidth),
+      clampedR: clampOversizedHorizontalPadding(padR, availWidth),
+      hasInlineMinWidth: Boolean(el.style.minWidth),
+    });
+  }
+
+  for (const patch of patches) {
+    const {
+      el,
+      tag,
+      rectW,
+      attrW,
+      minW,
+      prevStyle,
+      prevWidthAttr,
+      clampedL,
+      clampedR,
+      hasInlineMinWidth,
+    } = patch;
     restorers.push(() => {
       if (prevStyle === null) {
         el.removeAttribute('style');
@@ -844,7 +904,7 @@ function reflowSingleColumnContainers(
 
     el.style.setProperty('box-sizing', 'border-box', 'important');
     el.style.setProperty('max-width', '100%', 'important');
-    if (minW > availWidth || el.style.minWidth) {
+    if (minW > availWidth || hasInlineMinWidth) {
       el.style.setProperty('min-width', '0px', 'important');
     }
 
@@ -867,10 +927,6 @@ function reflowSingleColumnContainers(
       }
     }
 
-    const padL = parseFloat(cs.paddingLeft) || 0;
-    const padR = parseFloat(cs.paddingRight) || 0;
-    const clampedL = clampOversizedHorizontalPadding(padL, availWidth);
-    const clampedR = clampOversizedHorizontalPadding(padR, availWidth);
     if (clampedL !== null) {
       el.style.setProperty('padding-left', `${clampedL}px`, 'important');
     }
@@ -1043,7 +1099,7 @@ export interface NativeRichMailBodyProps {
   prioritizeImages?: boolean;
 }
 
-export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
+const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
   messageId,
   html,
   variant = 'rich',
@@ -1083,7 +1139,11 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     () => 'rich:' + messageId + ':' + variant,
     [messageId, variant]
   );
-  const [bodyReleased, setBodyReleased] = useState(false);
+  const shouldDeferInitialHydration =
+    !prioritizeImages &&
+    typeof window !== 'undefined' &&
+    typeof IntersectionObserver !== 'undefined';
+  const [bodyReleased, setBodyReleased] = useState(shouldDeferInitialHydration);
   const bodyReleasedRef = useRef(false);
   bodyReleasedRef.current = bodyReleased;
   const releasedHeightRef = useRef(0);
@@ -1102,7 +1162,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
         if (!host || typeof window === 'undefined') return false;
         const rect = host.getBoundingClientRect();
         if (rect.height <= 0) return false;
-        return rect.bottom > -320 && rect.top < window.innerHeight + 320;
+        return rect.bottom > -480 && rect.top < window.innerHeight + 480;
       },
       release: () => {
         if (bodyReleasedRef.current) return false;
@@ -1129,6 +1189,13 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     return unregister;
   }, [renderedBodyId]);
 
+  useEffect(() => {
+    if (prioritizeImages && bodyReleased) {
+      touchRenderedBody(renderedBodyId);
+      setBodyReleased(false);
+    }
+  }, [prioritizeImages, bodyReleased, renderedBodyId]);
+
   // 记录视口可见性：预算回收跳过视口内正文，已释放的正文重新进入视口时再重建
   useEffect(() => {
     const host = hostRef.current;
@@ -1152,7 +1219,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           }
         }
       },
-      { rootMargin: '320px 0px' }
+      { rootMargin: '480px 0px' }
     );
     observer.observe(host);
     rebuildReleasedBodyRef.current = () => {
@@ -1169,6 +1236,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
   }, [renderedBodyId]);
   const onContentResizeRef = useRef(onContentResize);
   onContentResizeRef.current = onContentResize;
+  const onToggleExpandRef = useRef(onToggleExpand);
+  onToggleExpandRef.current = onToggleExpand;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const forceCollapsibleRef = useRef(forceCollapsible);
@@ -2288,6 +2357,13 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     }
   };
 
+  const releasedMinHeightPx = bodyReleased
+    ? releasedHeightRef.current > 0
+      ? releasedHeightRef.current
+      : collapsible
+        ? Math.min(collapseMaxHeight, 160)
+        : 140
+    : 0;
   const appliedMaxHeight = !isLongRichBody
     ? undefined
     : !expanded
@@ -2313,8 +2389,8 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
           data-privacy="rich"
           data-body-released={bodyReleased ? '1' : undefined}
           style={
-            bodyReleased && releasedHeightRef.current > 0
-              ? { minHeight: releasedHeightRef.current + 'px' }
+            bodyReleased && releasedMinHeightPx > 0
+              ? { minHeight: releasedMinHeightPx + 'px' }
               : undefined
           }
           className="w-full min-w-0"
@@ -2328,7 +2404,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             <button
               type="button"
               data-allhub-bubble-expand-btn="collapsed"
-              onClick={onToggleExpand}
+              onClick={() => onToggleExpandRef.current?.()}
               aria-expanded={false}
               title={loadingFullContent && loadingLabel ? loadingLabel : expandLabel}
               aria-label={loadingFullContent && loadingLabel ? loadingLabel : expandLabel}
@@ -2346,7 +2422,7 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
             <button
               type="button"
               data-allhub-bubble-expand-btn="expanded"
-              onClick={onToggleExpand}
+              onClick={() => onToggleExpandRef.current?.()}
               aria-expanded={true}
               title={collapseLabel}
               aria-label={collapseLabel}
@@ -2360,3 +2436,49 @@ export const NativeRichMailBody: React.FC<NativeRichMailBodyProps> = ({
     </div>
   );
 };
+
+function areRichMailAttachmentsEqual(prev?: Attachment[], next?: Attachment[]): boolean {
+  if (prev === next) return true;
+  const prevLen = prev?.length ?? 0;
+  const nextLen = next?.length ?? 0;
+  if (prevLen !== nextLen) return false;
+  if (prevLen === 0) return true;
+  for (let i = 0; i < prevLen; i += 1) {
+    const a = prev![i];
+    const b = next![i];
+    if (a === b) continue;
+    if (!a || !b) return false;
+    if (a.id !== b.id || a.content_id !== b.content_id) return false;
+  }
+  return true;
+}
+
+export function areRichMailBodyPropsEqual(
+  prev: NativeRichMailBodyProps,
+  next: NativeRichMailBodyProps
+): boolean {
+  return (
+    prev.messageId === next.messageId &&
+    prev.html === next.html &&
+    prev.variant === next.variant &&
+    areRichMailAttachmentsEqual(prev.attachments, next.attachments) &&
+    prev.resolvedTheme === next.resolvedTheme &&
+    prev.allowRemoteImages === next.allowRemoteImages &&
+    prev.remoteImageMode === next.remoteImageMode &&
+    prev.collapsible === next.collapsible &&
+    prev.expanded === next.expanded &&
+    prev.forceCollapsible === next.forceCollapsible &&
+    prev.loadingFullContent === next.loadingFullContent &&
+    prev.collapseMaxHeight === next.collapseMaxHeight &&
+    prev.collapseTriggerHeight === next.collapseTriggerHeight &&
+    prev.expandLabel === next.expandLabel &&
+    prev.collapseLabel === next.collapseLabel &&
+    prev.loadingLabel === next.loadingLabel &&
+    prev.prioritizeImages === next.prioritizeImages
+  );
+}
+
+export const NativeRichMailBody = React.memo(
+  NativeRichMailBodyInner,
+  areRichMailBodyPropsEqual
+);

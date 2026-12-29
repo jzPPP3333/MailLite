@@ -3439,6 +3439,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     return messages.find((m) => m.id === selectedMessageId) || null;
   }, [selectedMessageId, detail, messages]);
 
+  const detailContactTargetPrevRef = useRef<ClassicContactDrillTarget | null>(null);
   const detailContactTarget = useMemo(() => {
     const activeMail = detail || pendingDetailSummary;
     const rawKey = activeMail
@@ -3455,11 +3456,25 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           .toLowerCase()
       : activeContact?.senderKey || '';
     const knownSender = rawKey ? senderThreadByKey.get(rawKey) || null : null;
-    return resolveClassicDetailContactTarget({
+    const next = resolveClassicDetailContactTarget({
       activeMail,
       activeContact,
       knownSender,
     });
+    const prev = detailContactTargetPrevRef.current;
+    if (
+      prev === next ||
+      (prev &&
+        next &&
+        prev.senderKey === next.senderKey &&
+        prev.senderName === next.senderName &&
+        prev.senderAddress === next.senderAddress)
+    ) {
+      detailContactTargetPrevRef.current = prev;
+      return prev;
+    }
+    detailContactTargetPrevRef.current = next;
+    return next;
   }, [detail, pendingDetailSummary, activeContact, senderThreadByKey]);
 
   const detailContactSenderThread = useMemo(() => {
