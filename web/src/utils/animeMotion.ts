@@ -628,10 +628,10 @@ export function runPaperRevealAnimation(
 }
 
 /**
- * TeleMail 右侧会话流切换过渡（需在 useLayoutEffect 同步贴底之后、Paint 之前调用）：
- * - 常规点击切换：205ms 纯 GPU 合成微上浮 + 交叉淡入（强 ease-out，前 40ms 即达高可见度，零迟滞零闪烁）；
- * - 高频连切（< 120ms）：自动降档为 95ms 零位移纯淡入，保持极速跟手且不生硬硬闪；
- * - 动画结束后自动 revert() 清理所有内联 transform / opacity，绝不残留 stacking context。
+ * TeleMail 右侧会话视口切换过渡（挂载于固定视口尺寸的 scrollRef，严禁挂在数千像素高的长内容列上以避免 WKWebView 巨型瓦片纹理光栅化卡顿）：
+ * - 常规点击切换：150ms 紧致强 ease-out 视口淡入 + 3.5px 极轻上浮，前 32ms 即清晰显影，跟手零拖沓；
+ * - 高频连切（< 130ms）：自动降档为 80ms 零位移纯 opacity 轻柔过渡；
+ * - 动画结束后自动 revert() 清理所有内联样式，绝不残留 stacking context。
  */
 export function runChatRoomSwitchAnimation(
   el: HTMLElement | null | undefined,
@@ -642,26 +642,26 @@ export function runChatRoomSwitchAnimation(
     clearElementMotionInlineStyles(el);
     return NOOP_HANDLE;
   }
-  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 120);
+  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 130);
   if (isRapid) {
     const anim = animateWaapiEnter(el, {
-      opacity: [0.52, 1],
-      duration: 95,
+      opacity: [0.62, 1],
+      duration: 80,
       ease: 'outQuad',
     });
     return { cancel: () => safeRevertAnimations([anim]) };
   }
   const anim = animateWaapiEnter(el, {
-    opacity: [0.08, 1],
-    transform: ['translate3d(0, 7px, 0)', 'translate3d(0, 0, 0)'],
-    duration: 205,
+    opacity: [0.24, 1],
+    transform: ['translate3d(0, 3.5px, 0)', 'translate3d(0, 0, 0)'],
+    duration: 150,
     ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
   });
   return { cancel: () => safeRevertAnimations([anim]) };
 }
 
 /**
- * TeleMail 顶栏联系人身份区切换过渡（与下方消息流同频呼应）：
+ * TeleMail 顶栏联系人身份区切换过渡（与下方消息视口 150ms 同频呼应）：
  * - 纯 GPU 合成轻微水平微移 + 淡入，高频连切时降档为极轻纯淡入。
  */
 export function runChatHeaderSwitchAnimation(
@@ -673,19 +673,19 @@ export function runChatHeaderSwitchAnimation(
     clearElementMotionInlineStyles(el);
     return NOOP_HANDLE;
   }
-  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 120);
+  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 130);
   if (isRapid) {
     const anim = animateWaapiEnter(el, {
-      opacity: [0.58, 1],
-      duration: 85,
+      opacity: [0.68, 1],
+      duration: 75,
       ease: 'outQuad',
     });
     return { cancel: () => safeRevertAnimations([anim]) };
   }
   const anim = animateWaapiEnter(el, {
-    opacity: [0.22, 1],
-    transform: ['translate3d(5px, 0, 0)', 'translate3d(0, 0, 0)'],
-    duration: 185,
+    opacity: [0.32, 1],
+    transform: ['translate3d(4px, 0, 0)', 'translate3d(0, 0, 0)'],
+    duration: 145,
     ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
   });
   return { cancel: () => safeRevertAnimations([anim]) };

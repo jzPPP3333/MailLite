@@ -1060,6 +1060,24 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   }
   const loadThreadsRef = useRef(loadThreads);
   loadThreadsRef.current = loadThreads;
+  const deferredThreadsSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleDeferredThreadsSync = useCallback((delayMs = 420) => {
+    if (deferredThreadsSyncTimerRef.current) {
+      clearTimeout(deferredThreadsSyncTimerRef.current);
+    }
+    deferredThreadsSyncTimerRef.current = setTimeout(() => {
+      deferredThreadsSyncTimerRef.current = null;
+      loadThreadsRef.current(true);
+    }, delayMs);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (deferredThreadsSyncTimerRef.current) {
+        clearTimeout(deferredThreadsSyncTimerRef.current);
+        deferredThreadsSyncTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const channelFilter =
     activeChat?.kind === 'channel' && (folder === 'otp' || folder === 'starred')
@@ -1225,11 +1243,41 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
                 count: unreadIds.length,
               });
             }
+            const readCount = unreadIds.length;
+            if (target.kind === 'sender') {
+              const sk = target.senderKey;
+              const patchSenderUnread = (list: SenderThread[]) => {
+                let changed = false;
+                const next = list.map((item) => {
+                  if (item.sender_key !== sk || item.unread_count <= 0) return item;
+                  changed = true;
+                  return {
+                    ...item,
+                    unread_count: Math.max(0, item.unread_count - readCount),
+                  };
+                });
+                return changed ? next : list;
+              };
+              setSenders(patchSenderUnread);
+              setPinnedSenders(patchSenderUnread);
+            } else if (target.kind === 'otp_bot') {
+              setOtpBot((prev) =>
+                prev.unread_count > 0
+                  ? { ...prev, unread_count: Math.max(0, prev.unread_count - readCount) }
+                  : prev
+              );
+            }
+            setCounts((prev) =>
+              prev.unread > 0
+                ? { ...prev, unread: Math.max(0, prev.unread - readCount) }
+                : prev
+            );
             normalizedItems = res.items.map((m) => (unreadIds.includes(m.id) ? { ...m, is_read: true } : m));
             api
               .messageAction('mark_read', unreadIds)
               .then(() => {
-                loadThreadsRef.current(true);
+                // 错峰防抖同步线程列表，避开右侧 150ms 切换过渡动画窗口并在连点未读会话时自动合并请求
+                scheduleDeferredThreadsSync(420);
               })
               .catch(() => null);
           } else if (!silent) {
@@ -1323,7 +1371,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       }
     },
-    [debouncedChatSearch, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter, folder]
+    [debouncedChatSearch, viewMode, roomAccountScopeId, channelFilter, otpBotSubFilter, folder, scheduleDeferredThreadsSync]
   );
 
   const consumedWarmTGRef = useRef(canHydrateInitialWarmTG);

@@ -1700,7 +1700,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 !prevMsg || getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
               const isOutbound = msg.direction === 'outbound';
               const isCurrentSelected = selectedMessageId === msg.id;
-              const prioritizeImages = Math.abs(idx - priorityCenterIdx) <= 3;
+              const prioritizeImages =
+                idx === priorityCenterIdx ||
+                (Math.abs(idx - priorityCenterIdx) <= 2 &&
+                  (msg.html_body?.length || 0) <= 28_000);
               const isMailSelected = selectionMode && selectedIds.has(msg.id);
               const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
               const isTranslating = Boolean(translatingIds[msg.id]);

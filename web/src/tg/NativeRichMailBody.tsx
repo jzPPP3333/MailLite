@@ -14,8 +14,10 @@ import {
   buildRichCollapseCacheKey,
   getCachedRichCollapseState,
   getCachedRichImageDimensions,
+  getCachedRichRenderedHeight,
   rememberRichCollapseState,
   rememberRichImageDimensions,
+  rememberRichRenderedHeight,
   resolveImageReservationAttrs,
   shouldForceRefitOnImageLoad,
   shouldUseEagerImageLoad,
@@ -106,12 +108,59 @@ function buildRichSanitizeCacheKey(
   return `${messageId}|${html.length}|${fnv1a32Hex(html)}|${allowRemoteCss ? 1 : 0}|${adaptDarkColors ? 1 : 0}`;
 }
 
-function releaseCachedRichSanitizeForMessage(messageId: number): void {
-  const prefix = `${messageId}|`;
-  for (const key of Array.from(richSanitizeCache.keys())) {
-    if (key.startsWith(prefix)) {
-      richSanitizeCache.delete(key);
-    }
+const pendingRichHydrationJobs = new Map<string, () => void>();
+let richHydrationRafId: number | null = null;
+
+function pumpRichHydrationQueue(): void {
+  richHydrationRafId = null;
+  if (pendingRichHydrationJobs.size === 0) return;
+  // 优先唤醒最后入队（最靠近聊天流底部可见视口）的富文本正文，每帧仅水合 1 封以严控帧耗时 < 16ms
+  const keys = Array.from(pendingRichHydrationJobs.keys());
+  const targetKey = keys[keys.length - 1];
+  if (targetKey === undefined) return;
+  const job = pendingRichHydrationJobs.get(targetKey);
+  pendingRichHydrationJobs.delete(targetKey);
+  try {
+    job?.();
+  } catch {
+    // 忽略已卸载节点的恢复回调
+  }
+  if (
+    pendingRichHydrationJobs.size > 0 &&
+    typeof window !== 'undefined' &&
+    typeof window.requestAnimationFrame === 'function'
+  ) {
+    richHydrationRafId = window.requestAnimationFrame(pumpRichHydrationQueue);
+  }
+}
+
+function scheduleRichBodyHydration(id: string, job: () => void): void {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.requestAnimationFrame !== 'function'
+  ) {
+    job();
+    return;
+  }
+  if (pendingRichHydrationJobs.has(id)) {
+    pendingRichHydrationJobs.delete(id);
+  }
+  pendingRichHydrationJobs.set(id, job);
+  if (richHydrationRafId === null) {
+    richHydrationRafId = window.requestAnimationFrame(pumpRichHydrationQueue);
+  }
+}
+
+function cancelRichBodyHydration(id: string): void {
+  pendingRichHydrationJobs.delete(id);
+  if (
+    pendingRichHydrationJobs.size === 0 &&
+    richHydrationRafId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(richHydrationRafId);
+    richHydrationRafId = null;
   }
 }
 
@@ -527,17 +576,28 @@ function inspectInlineBgAndAdaptStyle(
 }
 
 // 同帧计算样式对比度兜底护栏：杜绝复杂渐变/局部亮暗卡片或继承异常导致的“黑底黑字”与“白底白字”（自动跳过隐藏的 Preheader 摘要节点）
-function enforceComputedContrastGuard(
+const PARAGRAPH_BLOCK_TAGS = new Set(['p', 'li', 'blockquote']);
+
+/**
+ * 单遍合并对比度护栏与字号可读性托底（Single-Pass Read -> Batch Write）：
+ * 每个节点仅调用 1 次 window.getComputedStyle，彻底消除原先双遍全树扫描（3000 + 2500 次）带来的双倍样式重算与同步回流。
+ */
+function enforceComputedContrastAndTypographyGuard(
   rootEl: HTMLElement,
   baseBgLum: number,
-  adaptDarkColors: boolean
+  adaptDarkColors: boolean,
+  boostTypography: boolean
 ): void {
   if (typeof window === 'undefined' || !window.getComputedStyle) return;
   let visited = 0;
-  const MAX_VISITED = 3000;
+  const MAX_VISITED = 1600;
   const pendingWrites: Array<() => void> = [];
 
-  const walk = (el: HTMLElement, inheritedBgLum: number) => {
+  const walk = (
+    el: HTMLElement,
+    inheritedBgLum: number,
+    inFinePrintSubtree: boolean
+  ) => {
     if (visited >= MAX_VISITED) return;
     visited++;
 
@@ -563,6 +623,13 @@ function enforceComputedContrastGuard(
       return;
     }
 
+    const tag = el.tagName.toLowerCase();
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const id = el.id || '';
+    const nextFinePrint =
+      inFinePrintSubtree ||
+      (boostTypography && isFinePrintOrCodeContext(tag, cls, id));
+
     let currentBgLum = inheritedBgLum;
     const bgParsed = parseSimpleCssColor(cs.backgroundColor);
     if (bgParsed && bgParsed[3] > 0.05) {
@@ -578,7 +645,6 @@ function enforceComputedContrastGuard(
         const rect = el.getBoundingClientRect();
         const boxW = rect.width || parseFloat(cs.width) || 0;
         const boxH = rect.height || parseFloat(cs.height) || 0;
-        // 识别无内容、无子节点的全宽细扁信纸阴影/封边空装饰条（如被邮件代理改写为哈希 URL 的 590x50 底部白条），保留 >80px 的真实 Hero 插画块
         if (boxH > 0 && boxH <= 80 && boxW >= 240 && boxW / boxH >= 5.5) {
           pendingWrites.push(() => {
             el.style.setProperty('background-image', 'none', 'important');
@@ -590,7 +656,6 @@ function enforceComputedContrastGuard(
       } else if (subtreeText.length > 0 && cs.backgroundRepeat === 'repeat-y') {
         const bgSize = (cs.backgroundSize || '').trim().toLowerCase();
         const hasExplicitHeroHeight = /^\S+\s+\d+(?:\.\d+)?px$/.test(bgSize);
-        // 包裹可读正文的纵向无限平铺背景图（repeat-y 信纸中段切片）在暗色下会与翻白文字形成白底白字冲突
         if (!hasExplicitHeroHeight) {
           pendingWrites.push(() => {
             el.style.setProperty('background-image', 'none', 'important');
@@ -616,7 +681,8 @@ function enforceComputedContrastGuard(
       }
     }
 
-    if (hasDirectReadableText(el)) {
+    const directReadable = hasDirectReadableText(el);
+    if (directReadable) {
       const fgParsed = parseSimpleCssColor(cs.color);
       if (fgParsed && fgParsed[3] >= 0.25) {
         const fgLum = computeLuminance(fgParsed[0], fgParsed[1], fgParsed[2]);
@@ -632,62 +698,26 @@ function enforceComputedContrastGuard(
       }
     }
 
-    const children = el.children;
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      if (child instanceof HTMLElement) {
-        walk(child, currentBgLum);
-      }
-    }
-  };
-
-  walk(rootEl, baseBgLum);
-  for (const apply of pendingWrites) apply();
-}
-
-const PARAGRAPH_BLOCK_TAGS = new Set(['p', 'li', 'blockquote']);
-
-// 智能富文本字号可读性托底：将邮件硬编码的 12~14.9px 偏小正文温和提升至舒适阅读基准，同时原样保留页脚小字与各级标题层次
-function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
-  if (typeof window === 'undefined' || !window.getComputedStyle) return;
-  let visited = 0;
-  const MAX_VISITED = 2500;
-  const pendingWrites: Array<() => void> = [];
-
-  const walk = (el: HTMLElement) => {
-    if (visited >= MAX_VISITED) return;
-    visited++;
-
-    const tag = el.tagName.toLowerCase();
-    const cls = typeof el.className === 'string' ? el.className : '';
-    const id = el.id || '';
-    if (isFinePrintOrCodeContext(tag, cls, id)) {
-      return;
-    }
-
-    const cs = window.getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden') return;
-    const opacity = parseFloat(cs.opacity);
-    if (Number.isFinite(opacity) && opacity < 0.2) return;
-
-    const fontSize = parseFloat(cs.fontSize);
-    if (Number.isFinite(fontSize) && fontSize <= 3) return;
-
-    const hasReadable =
-      hasDirectReadableText(el) ||
-      (PARAGRAPH_BLOCK_TAGS.has(tag) &&
-        Boolean((el.textContent || '').replace(/\u00a0/g, ' ').trim()));
-    if (hasReadable) {
-      const boostedPx = computeBoostedRichFontSizePx(fontSize);
-      if (boostedPx !== null) {
-        const lineHeightPx = parseFloat(cs.lineHeight);
-        const relaxLineHeight = shouldRelaxTightLineHeight(lineHeightPx, boostedPx);
-        pendingWrites.push(() => {
-          el.style.setProperty('font-size', `${boostedPx}px`, 'important');
-          if (relaxLineHeight) {
-            el.style.setProperty('line-height', '1.6', 'important');
-          }
-        });
+    if (boostTypography && !nextFinePrint) {
+      const hasReadable =
+        directReadable ||
+        (PARAGRAPH_BLOCK_TAGS.has(tag) &&
+          Boolean((el.textContent || '').replace(/\u00a0/g, ' ').trim()));
+      if (hasReadable) {
+        const boostedPx = computeBoostedRichFontSizePx(fontSize);
+        if (boostedPx !== null) {
+          const lineHeightPx = parseFloat(cs.lineHeight);
+          const relaxLineHeight = shouldRelaxTightLineHeight(
+            lineHeightPx,
+            boostedPx
+          );
+          pendingWrites.push(() => {
+            el.style.setProperty('font-size', `${boostedPx}px`, 'important');
+            if (relaxLineHeight) {
+              el.style.setProperty('line-height', '1.6', 'important');
+            }
+          });
+        }
       }
     }
 
@@ -695,12 +725,12 @@ function enforceReadableRichBodyTypography(rootEl: HTMLElement): void {
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
       if (child instanceof HTMLElement) {
-        walk(child);
+        walk(child, currentBgLum, nextFinePrint);
       }
     }
   };
 
-  walk(rootEl);
+  walk(rootEl, baseBgLum, false);
   for (const apply of pendingWrites) apply();
 }
 
@@ -1162,9 +1192,10 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
         if (!host || typeof window === 'undefined') return false;
         const rect = host.getBoundingClientRect();
         if (rect.height <= 0) return false;
-        return rect.bottom > -480 && rect.top < window.innerHeight + 480;
+        return rect.bottom > -240 && rect.top < window.innerHeight + 240;
       },
       release: () => {
+        cancelRichBodyHydration(renderedBodyId);
         if (bodyReleasedRef.current) return false;
         const host = hostRef.current;
         if (host) {
@@ -1186,17 +1217,21 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
         return true;
       },
     });
-    return unregister;
+    return () => {
+      cancelRichBodyHydration(renderedBodyId);
+      unregister();
+    };
   }, [renderedBodyId]);
 
   useEffect(() => {
     if (prioritizeImages && bodyReleased) {
+      cancelRichBodyHydration(renderedBodyId);
       touchRenderedBody(renderedBodyId);
       setBodyReleased(false);
     }
   }, [prioritizeImages, bodyReleased, renderedBodyId]);
 
-  // 记录视口可见性：预算回收跳过视口内正文，已释放的正文重新进入视口时再重建
+  // 记录视口可见性：预算回收跳过视口内正文，已释放的离屏正文通过帧预算队列逐帧水合，杜绝同帧集中挂载卡死主线程
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -1204,6 +1239,7 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
       setRenderedBodyVisible(renderedBodyId, true);
       rebuildReleasedBodyRef.current = () => setBodyReleased(false);
       return () => {
+        cancelRichBodyHydration(renderedBodyId);
         rebuildReleasedBodyRef.current = null;
         setRenderedBodyVisible(renderedBodyId, false);
       };
@@ -1214,12 +1250,23 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
           const visible = entry.isIntersecting;
           setRenderedBodyVisible(renderedBodyId, visible);
           if (visible && bodyReleasedRef.current) {
-            touchRenderedBody(renderedBodyId);
-            setBodyReleased(false);
+            if (prioritizeImagesRef.current) {
+              cancelRichBodyHydration(renderedBodyId);
+              touchRenderedBody(renderedBodyId);
+              setBodyReleased(false);
+            } else {
+              scheduleRichBodyHydration(renderedBodyId, () => {
+                if (!bodyReleasedRef.current) return;
+                touchRenderedBody(renderedBodyId);
+                setBodyReleased(false);
+              });
+            }
+          } else if (!visible) {
+            cancelRichBodyHydration(renderedBodyId);
           }
         }
       },
-      { rootMargin: '480px 0px' }
+      { rootMargin: '220px 0px' }
     );
     observer.observe(host);
     rebuildReleasedBodyRef.current = () => {
@@ -1229,6 +1276,7 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
       observer.observe(currentHost);
     };
     return () => {
+      cancelRichBodyHydration(renderedBodyId);
       rebuildReleasedBodyRef.current = null;
       observer.disconnect();
       setRenderedBodyVisible(renderedBodyId, false);
@@ -1309,7 +1357,8 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
 
     const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
     if (bodyReleased) {
-      releaseCachedRichSanitizeForMessage(messageId);
+      // 仅释放重型 Shadow DOM 节点与事件闭包，保留受 8MB LRU 预算保护的 richSanitizeCache 字符串，
+      // 确保来回切换重型富文本会话时零 DOMPurify / CSSOM 重复清洗开销。
       if (shadow.childNodes.length > 0) {
         shadow.replaceChildren();
       }
@@ -1831,12 +1880,14 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
         bodyContainer.style.padding = '12px 14px';
       }
 
-      // 同帧对比度兜底护栏：确保亮/暗气泡与原信纸张下均不会出现黑底黑字或白底白字
+      // 同帧单遍对比度兜底护栏与字号托底：确保亮/暗气泡与原信纸张下均无黑底黑字或白底白字，且仅执行 1 次全树读取
       const hostBaseLum = adaptDarkColors ? 0.16 : 0.96;
-      enforceComputedContrastGuard(scrollWrap, hostBaseLum, adaptDarkColors);
-      if (!isOriginalPaper) {
-        enforceReadableRichBodyTypography(scrollWrap);
-      }
+      enforceComputedContrastAndTypographyGuard(
+        scrollWrap,
+        hostBaseLum,
+        adaptDarkColors,
+        !isOriginalPaper
+      );
     }
 
     onRemoteMediaStatsRef.current?.({ ...remoteMediaStats });
@@ -1998,8 +2049,13 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
     };
     const syncLayoutAndHeight = (forceRefit = false) => {
       fitToAvailableWidth(forceRefit);
-      if (!collapsibleRef.current) return;
       const h = measureScrollWrapHeight();
+      if (!collapsibleRef.current) {
+        if (collapseCacheKeyRef.current && h > 16) {
+          rememberRichRenderedHeight(collapseCacheKeyRef.current, h);
+        }
+        return;
+      }
 
       const prevLong = measuredLongLocal;
       const nextLong = resolveStableRichCollapseState({
@@ -2013,6 +2069,13 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
       measuredLongLocal = nextLong;
       if (collapseCacheKeyRef.current) {
         rememberRichCollapseState(collapseCacheKeyRef.current, nextLong);
+        const visualH =
+          nextLong && !expandedRef.current
+            ? Math.min(h, collapseMaxHeightRef.current)
+            : h;
+        if (visualH > 16) {
+          rememberRichRenderedHeight(collapseCacheKeyRef.current, visualH);
+        }
       }
 
       const prevClamped = prevLong && !expandedRef.current;
@@ -2357,12 +2420,17 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
     }
   };
 
+  const cachedRenderedHeight = bodyReleased
+    ? getCachedRichRenderedHeight(collapseCacheKey)
+    : undefined;
   const releasedMinHeightPx = bodyReleased
     ? releasedHeightRef.current > 0
       ? releasedHeightRef.current
-      : collapsible
-        ? Math.min(collapseMaxHeight, 160)
-        : 140
+      : cachedRenderedHeight !== undefined && cachedRenderedHeight > 0
+        ? cachedRenderedHeight
+        : collapsible
+          ? Math.min(collapseMaxHeight, 160)
+          : 140
     : 0;
   const appliedMaxHeight = !isLongRichBody
     ? undefined

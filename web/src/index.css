@@ -6698,14 +6698,11 @@ html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-classic']::view-tran
   animation: tgFreshBubbleSpringIn 290ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* 6. TeleMail 会话切换平滑过渡：跨会话短窗保帧淡降 + 顶栏胶囊入场 + 左侧选中行柔亮 */
-.tg-stream-content-col[data-tg-chat-switching='1'] {
-  opacity: 0.42;
-  transform: translate3d(0, -3px, 0);
+/* 6. TeleMail 会话切换平滑过渡：视口级短窗保帧轻淡降（严禁对长内容列施加 transform 避免 WKWebView 巨型瓦片层）+ 顶栏胶囊入场 + 左侧选中行柔亮 */
+.tg-stream-scroll-viewport[data-tg-chat-switching='1'] {
+  opacity: 0.45;
   pointer-events: none;
-  transition:
-    opacity 110ms cubic-bezier(0.32, 0.72, 0, 1),
-    transform 110ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: opacity 95ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 @keyframes tgHeaderPillEnter {
@@ -6742,7 +6739,7 @@ html:not([data-mh-pane-resizing='1']):not([data-mh-pane-animating='1'])
   .mh-pressable,
   .tg-stream-search-fold,
   .anime-sliding-pill,
-  .tg-stream-content-col[data-tg-chat-switching='1'] {
+  .tg-stream-scroll-viewport[data-tg-chat-switching='1'] {
     transition: none !important;
   }
   .mh-pressable:active:not(:disabled):not([aria-disabled='true']) {

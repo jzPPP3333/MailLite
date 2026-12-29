@@ -276,8 +276,10 @@ export function evaluateStickyBottomOnScroll(
 
 export const TG_STREAM_LOADING_DELAY_MS = 180;
 export const TG_CROSS_CHAT_HOLD_MS = 140;
-export const TG_PRIORITIZE_TAIL_COUNT = 6;
-export const TG_PRIORITIZE_FOCUS_RADIUS = 2;
+export const TG_PRIORITIZE_TAIL_COUNT = 5;
+export const TG_PRIORITIZE_FOCUS_RADIUS = 1;
+export const TG_SYNC_HYDRATE_MAX_RICH_COUNT = 2;
+export const TG_SYNC_HYDRATE_HTML_CHAR_BUDGET = 48_000;
 
 export interface TGStreamPresentationInput<T> {
   targetStreamKey: string;
@@ -393,11 +395,76 @@ export function resolveTGStreamPresentation<T>(
   };
 }
 
+export interface HydrationBudgetMessageLike {
+  has_html?: boolean;
+  html_body?: string | null;
+}
+
 /**
- * 判定气泡流中某条消息是否属于首屏高优立即可见区（同步水合 Shadow DOM 与优先加载图片）：
- * - 覆盖尾部最近 6 条消息，确保当最新消息为验证码或短回复气泡时，上方首屏可见的富文本大卡片在第 0 帧直接完成最终高度排版，
- *   不再先渲染 140px 占位框晚 1~2 帧突然撑高跳动；
- * - 若存在聚焦目标消息，同时覆盖其前后 2 条邻近消息。
+ * 按 HTML 字符预算计算首屏应立即同步水合的消息下标集合：
+ * - 纯文本消息（无 Shadow DOM 开销）不占富文本预算，确保底部短验证码/短回复气泡上方的首张富文本大卡片首帧同步就位；
+ * - 最新 1 封（或聚焦目标）富文本邮件无条件首帧同步水合；
+ * - 继续向上扫描至多 TG_PRIORITIZE_TAIL_COUNT 条：仅当累计富文本封数 <= 2 且累计 HTML 字符数 <= 48KB 时才同步水合，
+ *   防止 16~40 封重型 HTML 会话（250KB+）在首帧同步水合多封大邮件导致主线程百毫秒级卡顿。
+ */
+export function computeBudgetedRichHydrationSet(
+  messages: readonly HydrationBudgetMessageLike[],
+  focusedIndex = -1
+): Set<number> {
+  const result = new Set<number>();
+  const len = messages.length;
+  if (len <= 0) return result;
+
+  let richCount = 0;
+  let htmlChars = 0;
+
+  const tryInclude = (idx: number, forceFirstRich: boolean): boolean => {
+    if (idx < 0 || idx >= len || result.has(idx)) return true;
+    const msg = messages[idx];
+    const bodyLen = msg?.has_html && msg.html_body ? msg.html_body.length : 0;
+    if (bodyLen <= 0) {
+      result.add(idx);
+      return true;
+    }
+    if (forceFirstRich && richCount === 0) {
+      result.add(idx);
+      richCount += 1;
+      htmlChars += bodyLen;
+      return true;
+    }
+    if (
+      richCount < TG_SYNC_HYDRATE_MAX_RICH_COUNT &&
+      htmlChars + bodyLen <= TG_SYNC_HYDRATE_HTML_CHAR_BUDGET
+    ) {
+      result.add(idx);
+      richCount += 1;
+      htmlChars += bodyLen;
+      return true;
+    }
+    return false;
+  };
+
+  if (focusedIndex >= 0 && focusedIndex < len) {
+    tryInclude(focusedIndex, true);
+    for (let d = 1; d <= TG_PRIORITIZE_FOCUS_RADIUS; d++) {
+      tryInclude(focusedIndex + d, false);
+      tryInclude(focusedIndex - d, false);
+    }
+  }
+
+  const minTailIdx = Math.max(0, len - TG_PRIORITIZE_TAIL_COUNT);
+  for (let i = len - 1; i >= minTailIdx; i--) {
+    const ok = tryInclude(i, focusedIndex < 0);
+    if (!ok && richCount >= TG_SYNC_HYDRATE_MAX_RICH_COUNT) {
+      break;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 轻量下标级兜底判定（无消息体信息时按尾部窗口与聚焦半径判定）。
  */
 export function shouldPrioritizeTGMessageHydration(params: {
   idx: number;
