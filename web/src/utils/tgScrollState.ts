@@ -276,10 +276,67 @@ export function evaluateStickyBottomOnScroll(
 
 export const TG_STREAM_LOADING_DELAY_MS = 180;
 export const TG_CROSS_CHAT_HOLD_MS = 140;
+export const TG_STREAM_CACHE_FRESH_MS = 12_000;
 export const TG_PRIORITIZE_TAIL_COUNT = 5;
 export const TG_PRIORITIZE_FOCUS_RADIUS = 1;
 export const TG_SYNC_HYDRATE_MAX_RICH_COUNT = 2;
 export const TG_SYNC_HYDRATE_HTML_CHAR_BUDGET = 48_000;
+
+/**
+ * 计算 TeleMail 当前 DOM 实际正在渲染的正文所属作用域标识：
+ * - 跨会话保帧过渡期间（尚未切换为目标会话消息），保留旧 messagesChatIdentity，避免误杀保帧画面；
+ * - 其余场景（尤其是命中缓存 0ms 渲染目标会话时），优先采用 activeChatIdentity，
+ *   彻底杜绝 messagesChatIdentity 晚一帧更新导致 setRenderScope 误把刚挂载的新会话主卡片 Shadow DOM 抽空闪烁。
+ */
+export function resolveTGRenderScopeIdentity(params: {
+  isCrossChatHolding: boolean;
+  activeChatIdentity: string;
+  messagesChatIdentity: string;
+}): string {
+  if (params.isCrossChatHolding) {
+    return params.messagesChatIdentity || params.activeChatIdentity || 'idle';
+  }
+  return params.activeChatIdentity || params.messagesChatIdentity || 'idle';
+}
+
+export interface ChatSnapshotComparableMessage {
+  id: number;
+  is_read?: boolean;
+  is_starred?: boolean;
+  subject?: string;
+  html_body?: string | null;
+  text_body?: string | null;
+  translated_body?: string | null;
+  translated_html?: string | null;
+}
+
+/**
+ * 判断后台静默刷新返回的消息列表是否与当前渲染快照完全一致：
+ * 一致时保持原数组引用不触发多余 React 重绘，消除切完会话 15ms 后不必要的二次刷新抖动。
+ */
+export function areTGStreamMessageSnapshotsEqual<
+  T extends ChatSnapshotComparableMessage
+>(prev: readonly T[], next: readonly T[]): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.is_read !== b.is_read ||
+      a.is_starred !== b.is_starred ||
+      a.subject !== b.subject ||
+      (a.html_body?.length || 0) !== (b.html_body?.length || 0) ||
+      (a.text_body?.length || 0) !== (b.text_body?.length || 0) ||
+      (a.translated_body?.length || 0) !== (b.translated_body?.length || 0) ||
+      (a.translated_html?.length || 0) !== (b.translated_html?.length || 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export interface TGStreamPresentationInput<T> {
   targetStreamKey: string;
@@ -486,6 +543,7 @@ export function shouldPrioritizeTGMessageHydration(params: {
 export interface TGStreamSnapshot<T extends { id: number }> {
   items: T[];
   total: number;
+  fetchedAt?: number;
 }
 
 export interface TGStreamSnapshotCache<T extends { id: number }> {

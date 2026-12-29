@@ -365,7 +365,10 @@ export function createByteBudgetedTGStreamCache<
 
   const set = (streamKey: string, snapshot: TGStreamSnapshot<T>): void => {
     if (!streamKey) return;
-    store.set(streamKey, snapshot);
+    store.set(streamKey, {
+      ...snapshot,
+      fetchedAt: snapshot.fetchedAt ?? Date.now(),
+    });
   };
 
   const patchMessage = (id: number, updater: (msg: T) => T): void => {
