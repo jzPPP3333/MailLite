@@ -628,6 +628,70 @@ export function runPaperRevealAnimation(
 }
 
 /**
+ * TeleMail 右侧会话流切换过渡（需在 useLayoutEffect 同步贴底之后、Paint 之前调用）：
+ * - 常规点击切换：205ms 纯 GPU 合成微上浮 + 交叉淡入（强 ease-out，前 40ms 即达高可见度，零迟滞零闪烁）；
+ * - 高频连切（< 120ms）：自动降档为 95ms 零位移纯淡入，保持极速跟手且不生硬硬闪；
+ * - 动画结束后自动 revert() 清理所有内联 transform / opacity，绝不残留 stacking context。
+ */
+export function runChatRoomSwitchAnimation(
+  el: HTMLElement | null | undefined,
+  channelKey = 'tg-chat-room-switch'
+): CancellableMotionHandle {
+  if (!el) return NOOP_HANDLE;
+  if (!canRunRichMotion() || isPaneTransitioning()) {
+    clearElementMotionInlineStyles(el);
+    return NOOP_HANDLE;
+  }
+  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 120);
+  if (isRapid) {
+    const anim = animateWaapiEnter(el, {
+      opacity: [0.52, 1],
+      duration: 95,
+      ease: 'outQuad',
+    });
+    return { cancel: () => safeRevertAnimations([anim]) };
+  }
+  const anim = animateWaapiEnter(el, {
+    opacity: [0.08, 1],
+    transform: ['translate3d(0, 7px, 0)', 'translate3d(0, 0, 0)'],
+    duration: 205,
+    ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  });
+  return { cancel: () => safeRevertAnimations([anim]) };
+}
+
+/**
+ * TeleMail 顶栏联系人身份区切换过渡（与下方消息流同频呼应）：
+ * - 纯 GPU 合成轻微水平微移 + 淡入，高频连切时降档为极轻纯淡入。
+ */
+export function runChatHeaderSwitchAnimation(
+  el: HTMLElement | null | undefined,
+  channelKey = 'tg-chat-header-switch'
+): CancellableMotionHandle {
+  if (!el) return NOOP_HANDLE;
+  if (!canRunRichMotion() || isPaneTransitioning()) {
+    clearElementMotionInlineStyles(el);
+    return NOOP_HANDLE;
+  }
+  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 120);
+  if (isRapid) {
+    const anim = animateWaapiEnter(el, {
+      opacity: [0.58, 1],
+      duration: 85,
+      ease: 'outQuad',
+    });
+    return { cancel: () => safeRevertAnimations([anim]) };
+  }
+  const anim = animateWaapiEnter(el, {
+    opacity: [0.22, 1],
+    transform: ['translate3d(5px, 0, 0)', 'translate3d(0, 0, 0)'],
+    duration: 185,
+    ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  });
+  return { cancel: () => safeRevertAnimations([anim]) };
+}
+
+/**
  * 经典三栏「邮件 ⇄ 联系人」切换时的视口首屏错峰动效：
  * 仅对前 12 行与前 10 行内的芯片使用原生 WAAPI（fill: 'backwards'），
  * 需在 useLayoutEffect（Paint 之前）调用，既完整保留逐行上浮 + 芯片弹性入场质感，

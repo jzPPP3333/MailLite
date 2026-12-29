@@ -100,7 +100,9 @@ import {
   useTelegramShortcuts, useTelegramUndoToast,
 } from './useTelegramShortcuts';
 import {
+  TG_CROSS_CHAT_HOLD_MS,
   buildTGStreamKey,
+  resolveTGStreamPresentation,
   shouldInvalidateStreamKeyForIncomingMessage,
   type SnapBottomRequest,
 } from '../utils/tgScrollState';
@@ -601,8 +603,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     };
   }, []);
 
-  // 会话切换即释放上一会话的已渲染正文与快照缓存，不再等 60s 后台裁剪：
-  // 每份 HTML 正文都会留下一份解析文档与监听器，跨会话累积是内存上涨的主要来源。
+  // 会话切换即释放上一会话已挂载的 Shadow DOM 正文与监听器，避免跨会话 DOM 累积；
+  // 轻量的 JSON 会话快照由 streamCacheRef（16 条 / 10MB 字节预算 LRU + 后台隐藏 60s / 内存回收自动裁剪）守护，
+  // 保证来回切换最近会话与悬停预取 0ms 瞬开不回退冷加载。
   const renderScopeKey = useMemo(
     () =>
       'tg:' +
@@ -614,9 +617,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   useLayoutEffect(() => {
     setRenderScope(renderScopeKey);
-    streamCacheRef.current.pruneExcept(
-      loadedStreamKeyRef.current || targetStreamKeyRef.current || null
-    );
   }, [renderScopeKey]);
 
   // 宿主「释放内存」时同步裁剪会话快照缓存
@@ -1382,7 +1382,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         loadedStreamKeyRef.current === reqStreamKey ||
         streamCacheRef.current.get(reqStreamKey) !== undefined ||
         prefetchInFlightRef.current.has(reqStreamKey) ||
-        prefetchInFlightRef.current.size >= 2
+        prefetchInFlightRef.current.size >= 3
       ) {
         return;
       }
@@ -3175,47 +3175,65 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
   targetStreamKeyRef.current = targetStreamKey;
 
-  const isLiveStreamSynced = Boolean(targetStreamKey && loadedStreamKey === targetStreamKey);
-  isLiveStreamSyncedRef.current = isLiveStreamSynced;
   const cachedStreamSnap =
-    !isLiveStreamSynced && targetStreamKey
+    targetStreamKey && loadedStreamKey !== targetStreamKey
       ? streamCacheRef.current.get(targetStreamKey)
       : undefined;
-  const isSameChatScopePending = Boolean(
-    !isLiveStreamSynced &&
+  const [expiredCrossChatHoldKey, setExpiredCrossChatHoldKey] = useState('');
+  const isCrossChatPendingRaw = Boolean(
+    targetStreamKey &&
+      loadedStreamKey !== targetStreamKey &&
       !cachedStreamSnap &&
       activeChatIdentity &&
-      messagesChatIdentity === activeChatIdentity
+      messagesChatIdentity &&
+      messagesChatIdentity !== activeChatIdentity &&
+      messagesDesc.length > 0
   );
-  const effectiveMessagesDesc = isLiveStreamSynced
-    ? messagesDesc
-    : cachedStreamSnap
-    ? cachedStreamSnap.items
-    : isSameChatScopePending
-    ? messagesDesc
-    : [];
-  const effectiveTotalMessages = isLiveStreamSynced
-    ? totalChatMessages
-    : cachedStreamSnap
-    ? cachedStreamSnap.total
-    : isSameChatScopePending
-    ? totalChatMessages
-    : activeChat?.kind === 'sender'
-    ? currentSenderThread?.total_count || 0
-    : activeChat?.kind === 'otp_bot'
-    ? otpBot.total_count
-    : 0;
-  const effectiveStreamReady = Boolean(
-    targetStreamKey && (isLiveStreamSynced || cachedStreamSnap !== undefined)
-  );
-  const effectiveLoadingChat = Boolean(
-    activeChat && !effectiveStreamReady && (loadingChat || loadedStreamKey !== targetStreamKey)
-  );
+  useEffect(() => {
+    if (!isCrossChatPendingRaw) {
+      setExpiredCrossChatHoldKey('');
+      return;
+    }
+    const holdKey = targetStreamKey;
+    setExpiredCrossChatHoldKey('');
+    const timer = window.setTimeout(() => {
+      setExpiredCrossChatHoldKey(holdKey);
+    }, TG_CROSS_CHAT_HOLD_MS);
+    return () => window.clearTimeout(timer);
+  }, [isCrossChatPendingRaw, targetStreamKey]);
+
+  const fallbackTotalMessages =
+    activeChat?.kind === 'sender'
+      ? currentSenderThread?.total_count || 0
+      : activeChat?.kind === 'otp_bot'
+      ? otpBot.total_count
+      : 0;
+  const streamPresentation = resolveTGStreamPresentation({
+    targetStreamKey,
+    activeChatIdentity,
+    loadedStreamKey,
+    messagesChatIdentity,
+    messagesDesc,
+    totalChatMessages,
+    cachedSnapshot: cachedStreamSnap,
+    fallbackTotal: fallbackTotalMessages,
+    loadingChat,
+    crossChatHoldExpired:
+      Boolean(targetStreamKey) && expiredCrossChatHoldKey === targetStreamKey,
+  });
+  const isLiveStreamSynced = streamPresentation.isLiveStreamSynced;
+  isLiveStreamSyncedRef.current = isLiveStreamSynced;
+  const effectiveMessagesDesc = streamPresentation.effectiveMessagesDesc;
+  const inspectorMessagesDesc = streamPresentation.inspectorMessagesDesc;
+  const effectiveTotalMessages = streamPresentation.effectiveTotalMessages;
+  const effectiveStreamReady = streamPresentation.effectiveStreamReady;
+  const effectiveLoadingChat = streamPresentation.effectiveLoadingChat;
+  const isCrossChatSwitching = streamPresentation.isCrossChatHolding;
   const hasMoreThreads =
     viewMode === 'sender' && !threadsExhausted && senders.length < totalSenders;
   const hasMoreOlder = isLiveStreamSynced
     ? !chatOlderExhausted && effectiveMessagesDesc.length < effectiveTotalMessages
-    : effectiveMessagesDesc.length < effectiveTotalMessages;
+    : !isCrossChatSwitching && effectiveMessagesDesc.length < effectiveTotalMessages;
 
   const handleLoadOlderMessages = useCallback(
     (manual = false) => {
@@ -3392,6 +3410,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           accounts={accounts} unreadCount={counts.unread} accountScopeId={roomAccountScopeId} sidebarAccountScopeId={accountScopeId}
           onChangeAccountScope={handleChangeAccountScopeFromRoom}
           streamKey={targetStreamKey} streamReady={effectiveStreamReady}
+          isCrossChatSwitching={isCrossChatSwitching}
           snapBottomRequest={snapBottomRequest}
           messagesDesc={effectiveMessagesDesc} total={effectiveTotalMessages}
           hasMoreOlder={hasMoreOlder}
@@ -3429,7 +3448,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           currentSenderThread={currentSenderThread} customFolders={customFolders}
           accounts={accounts} accountScopeId={roomAccountScopeId}
           streamReady={isLiveStreamSynced} hasChatSearch={Boolean(debouncedChatSearch)}
-          messagesDesc={effectiveMessagesDesc} total={effectiveTotalMessages}
+          messagesDesc={inspectorMessagesDesc} total={effectiveTotalMessages}
           onClose={handleCloseInspector}
           onChangeAccountScope={handleChangeAccountScopeFromRoom}
           onPrefAction={handlePrefAction} onToggleFolderMembership={handleToggleFolderMembership}

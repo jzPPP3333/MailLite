@@ -1,4 +1,6 @@
 import {
+  TG_CROSS_CHAT_HOLD_MS,
+  TG_PRIORITIZE_TAIL_COUNT,
   TG_STREAM_LOADING_DELAY_MS,
   buildTGStreamKey,
   buildTGStreamScopeKey,
@@ -12,8 +14,10 @@ import {
   resolveActiveRoomStreamSnapshot,
   resolveInitialStreamScrollAction,
   resolveStableRichCollapseState,
+  resolveTGStreamPresentation,
   shouldInvalidateStreamKeyForIncomingMessage,
   shouldKeepStickToBottomOnScroll,
+  shouldPrioritizeTGMessageHydration,
   type PaneResizeScrollAnchor,
   type PrependAnchorSnapshot,
   type ReadingScrollAnchor,
@@ -1064,6 +1068,96 @@ function assert(cond: unknown, msg: string): void {
       currentAnchorTopOffset: Number.NaN,
     }) === null,
     'currentAnchorTopOffset 为 NaN 应返回 null'
+  );
+}
+
+// 19. 会话切换短窗保帧与零串台决策（resolveTGStreamPresentation）
+{
+  assert(
+    TG_CROSS_CHAT_HOLD_MS > 0 && TG_CROSS_CHAT_HOLD_MS < TG_STREAM_LOADING_DELAY_MS,
+    '短窗保帧时长应小于延迟加载胶囊阈值，确保超时后无缝衔接加载提示'
+  );
+  const prevMsgs = [{ id: 101 }, { id: 102 }];
+  const cachedMsgs = [{ id: 201 }];
+
+  // 跨会话切入且未命中缓存、处于宽限期内：消息流保帧淡降，但 streamReady=false 且详情面板不串台
+  const holding = resolveTGStreamPresentation({
+    targetStreamKey: 'sender:x|scope:0|filter:all|q:',
+    activeChatIdentity: 'sender:x',
+    loadedStreamKey: 'sender:vercel|scope:0|filter:all|q:',
+    messagesChatIdentity: 'sender:vercel',
+    messagesDesc: prevMsgs,
+    totalChatMessages: 2,
+    fallbackTotal: 3,
+    loadingChat: true,
+    crossChatHoldExpired: false,
+  });
+  assert(holding.isCrossChatHolding === true, '宽限期内应开启跨会话保帧过渡');
+  assert(holding.effectiveMessagesDesc === prevMsgs, '保帧期消息流保留上一会话避免闪黑');
+  assert(holding.inspectorMessagesDesc.length === 0, '保帧期右侧详情栏严禁泄露旧会话消息');
+  assert(holding.effectiveStreamReady === false, '保帧期流未就绪，禁止提前贴底盖章');
+  assert(holding.effectiveLoadingChat === true, '保帧期仍处于加载态');
+
+  // 超过宽限期仍未返回：立即释放旧消息，进入等待加载态
+  const expired = resolveTGStreamPresentation({
+    targetStreamKey: 'sender:x|scope:0|filter:all|q:',
+    activeChatIdentity: 'sender:x',
+    loadedStreamKey: 'sender:vercel|scope:0|filter:all|q:',
+    messagesChatIdentity: 'sender:vercel',
+    messagesDesc: prevMsgs,
+    totalChatMessages: 2,
+    fallbackTotal: 3,
+    loadingChat: true,
+    crossChatHoldExpired: true,
+  });
+  assert(expired.isCrossChatHolding === false, '宽限期到期后应退出保帧');
+  assert(expired.effectiveMessagesDesc.length === 0, '宽限期到期后应清空旧消息');
+  assert(expired.effectiveStreamReady === false, '宽限期到期后仍未就绪');
+
+  // 命中缓存：立即关闭保帧并 0ms 呈现目标会话
+  const cachedHit = resolveTGStreamPresentation({
+    targetStreamKey: 'sender:x|scope:0|filter:all|q:',
+    activeChatIdentity: 'sender:x',
+    loadedStreamKey: 'sender:vercel|scope:0|filter:all|q:',
+    messagesChatIdentity: 'sender:vercel',
+    messagesDesc: prevMsgs,
+    totalChatMessages: 2,
+    cachedSnapshot: { items: cachedMsgs, total: 1 },
+    fallbackTotal: 3,
+    loadingChat: false,
+    crossChatHoldExpired: false,
+  });
+  assert(cachedHit.isCrossChatHolding === false, '命中缓存时不得进入旧会话保帧');
+  assert(cachedHit.effectiveStreamReady === true, '命中缓存时应立即标记就绪');
+  assert(cachedHit.effectiveMessagesDesc === cachedMsgs, '命中缓存时立即返回目标消息');
+  assert(cachedHit.inspectorMessagesDesc === cachedMsgs, '命中缓存时详情栏同步使用目标消息');
+}
+
+// 20. 首屏富文本优先水合窗口（shouldPrioritizeTGMessageHydration）：覆盖底部 6 条，消除短气泡上方大卡片晚两帧撑高跳动
+{
+  assert(TG_PRIORITIZE_TAIL_COUNT === 6, '首屏优先水合窗口应覆盖最后 6 条消息');
+  // 3 条消息（如大卡片 + 验证码气泡 + 留言回复气泡）：第 0 条也必须立即同步水合
+  assert(
+    shouldPrioritizeTGMessageHydration({ idx: 0, totalCount: 3 }) === true,
+    '3 条消息会话中第 0 条可见大卡片必须立即水合'
+  );
+  // 40 条长会话：最后 6 条（34..39）同步水合，更早离屏消息（0..33）维持懒水合
+  assert(
+    shouldPrioritizeTGMessageHydration({ idx: 34, totalCount: 40 }) === true,
+    '40 条会话中倒数第 6 条应同步水合'
+  );
+  assert(
+    shouldPrioritizeTGMessageHydration({ idx: 33, totalCount: 40 }) === false,
+    '40 条会话中更早离屏消息保持懒水合以控内存'
+  );
+  // 聚焦历史消息时同时覆盖其前后 2 条邻近消息
+  assert(
+    shouldPrioritizeTGMessageHydration({ idx: 10, totalCount: 40, focusedIndex: 12 }) === true,
+    '聚焦历史消息前 2 条应优先水合'
+  );
+  assert(
+    shouldPrioritizeTGMessageHydration({ idx: 9, totalCount: 40, focusedIndex: 12 }) === false,
+    '聚焦范围之外的离屏消息继续懒水合'
   );
 }
 

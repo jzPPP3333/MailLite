@@ -243,7 +243,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
               senderName: displaySenderName,
               senderAddress: item.sender_address,
             });
-          }, 65);
+          }, 35);
         }}
         onMouseLeave={() => {
           if (hoverPrefetchTimerRef.current) {

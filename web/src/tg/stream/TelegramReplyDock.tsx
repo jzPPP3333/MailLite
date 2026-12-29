@@ -262,7 +262,10 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
   const lastAppliedQuoteNonceRef = useRef<number>(quotedSelectionNonce ?? 0);
   const lastAppliedPresetNonceRef = useRef<number>(0);
 
-  const [replyFromAccountId, setReplyFromAccountId] = useState<number>(0);
+  const [manualReplyFrom, setManualReplyFrom] = useState<{
+    identity: string;
+    accountId: number;
+  } | null>(null);
   const [routeMenuChatKey, setRouteMenuChatKey] = useState<string | null>(
     null
   );
@@ -299,6 +302,43 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     manualReplyTo && manualReplyTo.identity === chatIdentity
       ? manualReplyTo.value
       : resolvedAutoReplyTo;
+  // 渲染期同步派生当前会话发件邮箱账号，彻底消除跨会话首帧沿用旧账号胶囊再跳变
+  const resolvedAutoReplyFromAccountId = useMemo(() => {
+    if (IS_LITE_EDITION || isOTPBot) return 0;
+    if (activeChat.kind === 'channel') {
+      return activeChat.accountId;
+    }
+    if (activeChat.kind === 'sender') {
+      const refMsg = quotedMsg || orderedMessages[orderedMessages.length - 1];
+      const isFeedbackTarget = isOfficialFeedbackEmail(
+        activeChat.senderAddress || activeChat.senderKey
+      );
+      const rawPreferredId =
+        refMsg?.account_id || currentSenderThread?.last_account_id;
+      return isFeedbackTarget
+        ? pickFeedbackSenderAccountId(accounts, rawPreferredId) || 0
+        : rawPreferredId ||
+          accounts.find((a) => a.enabled)?.id ||
+          accounts[0]?.id ||
+          0;
+    }
+    return 0;
+  }, [
+    activeChat,
+    isOTPBot,
+    orderedMessages,
+    currentSenderThread,
+    accounts,
+    quotedMsg,
+  ]);
+  const hasManualReplyFrom = Boolean(
+    manualReplyFrom &&
+      manualReplyFrom.identity === chatIdentity &&
+      accounts.some((a) => a.id === manualReplyFrom.accountId)
+  );
+  const replyFromAccountId = hasManualReplyFrom
+    ? manualReplyFrom!.accountId
+    : resolvedAutoReplyFromAccountId;
   const feedbackVersionState = useFeedbackVersionState();
   const isOfficialFeedbackTarget =
     activeChat.kind === 'sender'
@@ -334,7 +374,6 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     [retainedQuotedMsg, failedQuotedImageIds]
   );
   const routeMenuWrapRef = useRef<HTMLDivElement | null>(null);
-  const userEditedReplyFromRef = useRef(false);
   const userEditedSubjectRef = useRef(false);
   const replyLoadGenRef = useRef(0);
   const sendingIdentitiesRef = useRef<Set<string>>(new Set());
@@ -373,7 +412,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
     setSendErr('');
     setSendingReply(sendingIdentitiesRef.current.has(chatIdentity));
     setIsDraggingFiles(false);
-    userEditedReplyFromRef.current = false;
+    setManualReplyFrom(null);
     userEditedSubjectRef.current = false;
 
     if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
@@ -776,11 +815,8 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       lastAppliedQuoteNonceRef.current !== quotedSelectionNonce
     ) {
       lastAppliedQuoteNonceRef.current = quotedSelectionNonce;
-      userEditedReplyFromRef.current = false;
+      setManualReplyFrom(null);
       setManualReplyTo(null);
-      if (quotedMsg.account_id) {
-        setReplyFromAccountId(quotedMsg.account_id);
-      }
       userEditedSubjectRef.current = false;
       setReplySubject('');
       if (!IS_LITE_EDITION && !isOTPBot && chatIdentity) {
@@ -800,47 +836,6 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
       }
     }
   }, [quotedMsg, quotedSelectionNonce, chatIdentity, isOTPBot]);
-
-  // 自动匹配最合理的发件邮箱账号（回复目标地址已由 resolvedAutoReplyTo 在渲染期同步派生，零跨会话首帧闪屏）
-  useEffect(() => {
-    if (IS_LITE_EDITION || isOTPBot) return;
-    if (activeChat.kind === 'channel') {
-      if (
-        !userEditedReplyFromRef.current ||
-        !accounts.some((a) => a.id === replyFromAccountId)
-      ) {
-        setReplyFromAccountId(activeChat.accountId);
-      }
-    } else if (activeChat.kind === 'sender') {
-      const refMsg = quotedMsg || orderedMessages[orderedMessages.length - 1];
-      const isFeedbackTarget = isOfficialFeedbackEmail(
-        activeChat.senderAddress || activeChat.senderKey
-      );
-      const rawPreferredId =
-        refMsg?.account_id || currentSenderThread?.last_account_id;
-      const preferredId = isFeedbackTarget
-        ? pickFeedbackSenderAccountId(accounts, rawPreferredId) || 0
-        : rawPreferredId ||
-          accounts.find((a) => a.enabled)?.id ||
-          accounts[0]?.id ||
-          0;
-      if (
-        !userEditedReplyFromRef.current ||
-        replyFromAccountId === 0 ||
-        !accounts.some((a) => a.id === replyFromAccountId)
-      ) {
-        setReplyFromAccountId(preferredId);
-      }
-    }
-  }, [
-    activeChat,
-    isOTPBot,
-    orderedMessages,
-    currentSenderThread,
-    accounts,
-    quotedMsg,
-    replyFromAccountId,
-  ]);
 
   // 自适应调整回复框高度（1 ~ 5 行）
   useEffect(() => {
@@ -924,7 +919,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
 
       const senderOverride = resolveReplyDockSenderOverride({
         replyFromAccountId,
-        userEditedReplyFrom: userEditedReplyFromRef.current,
+        userEditedReplyFrom: hasManualReplyFrom,
         isNewTopicMode,
         quotedMsg,
         orderedMessages,
@@ -1524,8 +1519,10 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                                       role="option"
                                       aria-selected={isSelected}
                                       onClick={() => {
-                                        userEditedReplyFromRef.current = true;
-                                        setReplyFromAccountId(a.id);
+                                        setManualReplyFrom({
+                                          identity: chatIdentity,
+                                          accountId: a.id,
+                                        });
                                       }}
                                       className={`w-full px-2 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
                                         isSelected
@@ -1713,7 +1710,7 @@ export const TelegramReplyDock: React.FC<TelegramReplyDockProps> = ({
                         }
                         const senderOverride = resolveReplyDockSenderOverride({
                           replyFromAccountId,
-                          userEditedReplyFrom: userEditedReplyFromRef.current,
+                          userEditedReplyFrom: hasManualReplyFrom,
                           isNewTopicMode,
                           quotedMsg,
                           orderedMessages,
