@@ -296,12 +296,20 @@ func TestServerBatchAccountsAndSafeHTMLAPI(t *testing.T) {
 
 	respAfterPin, _ := http.Get(ts.URL + "/api/tg/threads?mode=sender")
 	var afterPin struct {
-		Senders []store.SenderThread `json:"senders"`
+		Senders         []store.SenderThread `json:"senders"`
+		TriageCleanable *int                 `json:"triage_cleanable"`
 	}
 	_ = json.NewDecoder(respAfterPin.Body).Decode(&afterPin)
 	_ = respAfterPin.Body.Close()
 	if len(afterPin.Senders) != 1 || !afterPin.Senders[0].IsPinned || afterPin.Senders[0].TotalCount != 3 || afterPin.Senders[0].LastDirection != "outbound" {
 		t.Fatalf("置顶还原及双向消息合并异常: %+v", afterPin.Senders)
+	}
+	respTriage, _ := http.Get(ts.URL + "/api/tg/triage")
+	var triagePlan store.TGTriagePlan
+	_ = json.NewDecoder(respTriage.Body).Decode(&triagePlan)
+	_ = respTriage.Body.Close()
+	if afterPin.TriageCleanable == nil || *afterPin.TriageCleanable != triagePlan.TotalCleanable {
+		t.Fatalf("/api/tg/threads triage_cleanable=%v 应等于 /api/tg/triage total_cleanable=%d", afterPin.TriageCleanable, triagePlan.TotalCleanable)
 	}
 
 	// 9. 验证外部脚本自动化只读接码 Token API 鉴权与取码

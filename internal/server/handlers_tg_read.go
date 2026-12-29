@@ -68,7 +68,7 @@ func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 	if bundle.Senders == nil {
 		bundle.Senders = []store.SenderThread{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"mode":            "sender",
 		"senders":         bundle.Senders,
 		"total":           bundle.Total,
@@ -76,7 +76,11 @@ func (s *Server) handleTGThreads(w http.ResponseWriter, r *http.Request) {
 		"archived":        bundle.Archived,
 		"category_counts": bundle.CategoryCounts,
 		"custom_folders":  bundle.CustomFolders,
-	})
+	}
+	if bundle.TriageCleanable != nil {
+		payload["triage_cleanable"] = *bundle.TriageCleanable
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handleTGMessages(w http.ResponseWriter, r *http.Request) {
