@@ -1,0 +1,38 @@
+services:
+  maillite:
+    image: ghcr.io/jzppp3333/maillite:latest
+    build: ../..
+    container_name: maillite
+    restart: unless-stopped
+    # 只绑定本机回环地址，公网流量统一经 cloudflared Sidecar 转发，不直接暴露 18888 端口
+    ports:
+      - "127.0.0.1:18888:18888"
+    environment:
+      - TZ=Asia/Shanghai
+      # 首次启动访问口令（必填，登录后台后可在设置页修改）
+      - MAILBOX_ACCESS_PIN=${MAILBOX_ACCESS_PIN:?请先设置环境变量 MAILBOX_ACCESS_PIN}
+      # 可选：固定主加密密钥（未设置时自动在 /data/.master.key 生成并持久化）
+      - MAILBOX_MASTER_KEY=${MAILBOX_MASTER_KEY:-}
+      # 可选：自定义运行用户 UID/GID
+      - PUID=${PUID:-}
+      - PGID=${PGID:-}
+    volumes:
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: maillite-cloudflared
+    restart: unless-stopped
+    depends_on:
+      maillite:
+        condition: service_healthy
+    environment:
+      # 在 Cloudflare Zero Trust 控制台创建 Tunnel 后获取的令牌
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:?请先设置环境变量 CLOUDFLARE_TUNNEL_TOKEN}
+    # 同属默认 Compose 网络，Tunnel 的 Public Hostname 后端填写 http://maillite:18888
+    command: tunnel --no-autoupdate run

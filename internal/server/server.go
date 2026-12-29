@@ -75,6 +75,9 @@ type Server struct {
 	shareLimiters map[string]*shareIPBucket
 	sharePollSem  *semaphore.Weighted
 
+	cfInboundRateMu sync.Mutex
+	cfInboundRates  map[string]*cfInboundRateBucket
+
 	sseWatchMu       sync.Mutex
 	sseClientCount   int
 	sseWatchActive   bool
@@ -1079,6 +1082,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/settings/pairing", s.handleCreatePairing)
 	s.mux.HandleFunc("POST /api/settings/revoke-sessions", s.handleRevokeSessions)
 	s.mux.HandleFunc("POST /api/settings/api-token", s.handleGenerateAPIToken)
+	s.mux.HandleFunc("POST /api/settings/cf-inbound/rotate-secret", s.handleCFInboundRotateSecret)
+	s.mux.HandleFunc("POST /api/settings/cf-inbound/account", s.handleCFInboundBindAccount)
 	if !config.IsLite {
 		s.mux.HandleFunc("POST /api/settings/totp/setup", s.handleTOTPSetup)
 		s.mux.HandleFunc("POST /api/settings/totp/enable", s.handleTOTPEnable)
@@ -1155,6 +1160,7 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/v1/otp/latest", s.handleAutomationLatestOTP)
 	s.mux.HandleFunc("GET /api/v1/messages", s.handleAutomationListMessages)
+	s.mux.HandleFunc("POST /api/v1/inbound/cf-email", s.handleCFInboundEmail)
 	s.mux.HandleFunc("GET /api/tg/otp-bot/audit", s.handleOTPBotAudit)
 	s.mux.HandleFunc("POST /api/tg/otp-bot/interact", s.handleTGOTPBotInteract)
 

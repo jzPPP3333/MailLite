@@ -77,6 +77,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	googleSecretMasked := strings.TrimSpace(cfg.GoogleClientSecret) != ""
 	hasNtfyToken := strings.TrimSpace(cfg.NtfyToken) != ""
 	hasWebhookSecret := strings.TrimSpace(cfg.WebhookSecret) != ""
+	hasCFInboundSecret := strings.TrimSpace(cfg.CFInboundSecret) != ""
 	cfg.BarkURL = ""
 	cfg.TGBotToken = ""
 	cfg.APIToken = ""
@@ -84,6 +85,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	cfg.GoogleClientSecret = ""
 	cfg.NtfyToken = ""
 	cfg.WebhookSecret = ""
+	cfg.CFInboundSecret = ""
+	cfg.HasCFInboundSecret = hasCFInboundSecret
 	cfg.HasNtfyToken = hasNtfyToken
 	cfg.HasWebhookSecret = hasWebhookSecret
 	cfg.HasGoogleClientSecret = googleSecretMasked
@@ -145,6 +148,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	next.NtfyToken = strings.TrimSpace(next.NtfyToken)
 	next.WebhookURL = strings.TrimSpace(next.WebhookURL)
 	next.WebhookSecret = strings.TrimSpace(next.WebhookSecret)
+	next.CFInboundSecret = strings.TrimSpace(next.CFInboundSecret)
 	next.DNDStart = strings.TrimSpace(next.DNDStart)
 	next.DNDEnd = strings.TrimSpace(next.DNDEnd)
 	if err := validatePushEndpointURL("NTFY Topic URL", next.NtfyURL); err != nil && next.NtfyURL != "CLEAR" {
@@ -170,6 +174,14 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		next.WebhookSecret = oldCfg.WebhookSecret
 	} else if next.WebhookSecret == "CLEAR" {
 		next.WebhookSecret = ""
+	}
+	if next.CFInboundSecret == "" {
+		next.CFInboundSecret = oldCfg.CFInboundSecret
+	} else if next.CFInboundSecret == "CLEAR" {
+		next.CFInboundSecret = ""
+	}
+	if next.CFInboundAccountID <= 0 {
+		next.CFInboundAccountID = oldCfg.CFInboundAccountID
 	}
 	if next.DNDStart == "" {
 		next.DNDStart = oldCfg.DNDStart
@@ -289,6 +301,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 				next.WebhookEnabled = oldCfg.WebhookEnabled
 				next.WebhookURL = oldCfg.WebhookURL
 				next.WebhookSecret = oldCfg.WebhookSecret
+				next.CFInboundEnabled = oldCfg.CFInboundEnabled
+				next.CFInboundSecret = oldCfg.CFInboundSecret
+				next.CFInboundAccountID = oldCfg.CFInboundAccountID
 				next.DNDEnabled = oldCfg.DNDEnabled
 				next.DNDStart = oldCfg.DNDStart
 				next.DNDEnd = oldCfg.DNDEnd
@@ -342,6 +357,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	hasGoogleSecret := strings.TrimSpace(next.GoogleClientSecret) != ""
 	hasNtfyToken := strings.TrimSpace(next.NtfyToken) != ""
 	hasWebhookSecret := strings.TrimSpace(next.WebhookSecret) != ""
+	hasCFInboundSecret := strings.TrimSpace(next.CFInboundSecret) != ""
 	respCfg.BarkURL = ""
 	respCfg.TGBotToken = ""
 	respCfg.APIToken = ""
@@ -349,6 +365,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	respCfg.GoogleClientSecret = ""
 	respCfg.NtfyToken = ""
 	respCfg.WebhookSecret = ""
+	respCfg.CFInboundSecret = ""
+	respCfg.HasCFInboundSecret = hasCFInboundSecret
 	respCfg.HasNtfyToken = hasNtfyToken
 	respCfg.HasWebhookSecret = hasWebhookSecret
 	respCfg.HasGoogleClientSecret = hasGoogleSecret

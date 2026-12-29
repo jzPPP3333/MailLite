@@ -69,6 +69,10 @@ type SystemSettings struct {
 	DNDEnabled             bool                 `json:"dnd_enabled"`
 	DNDStart               string               `json:"dnd_start,omitempty"`
 	DNDEnd                 string               `json:"dnd_end,omitempty"`
+	CFInboundEnabled       bool                 `json:"cf_inbound_enabled"`
+	CFInboundSecret        string               `json:"cf_inbound_secret,omitempty"`
+	HasCFInboundSecret     bool                 `json:"has_cf_inbound_secret,omitempty"`
+	CFInboundAccountID     int64                `json:"cf_inbound_account_id,omitempty"`
 }
 
 // DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译与自动更新）
@@ -1707,10 +1711,14 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	if cfg.WebhookSecret, err = decryptField("webhook_secret", cfg.WebhookSecret); err != nil {
 		return DefaultSettings(), err
 	}
+	if cfg.CFInboundSecret, err = decryptField("cf_inbound_secret", cfg.CFInboundSecret); err != nil {
+		return DefaultSettings(), err
+	}
 	cfg.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
 	cfg.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
 	cfg.HasNtfyToken = strings.TrimSpace(cfg.NtfyToken) != ""
 	cfg.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
+	cfg.HasCFInboundSecret = strings.TrimSpace(cfg.CFInboundSecret) != ""
 	if cfg.IdleKeepaliveSec < 45 {
 		cfg.IdleKeepaliveSec = 55
 	}
@@ -1771,10 +1779,14 @@ func (s *Store) SaveSettings(cfg SystemSettings) error {
 	if toStore.WebhookSecret, err = s.vault.EncryptOptional(cfg.WebhookSecret); err != nil {
 		return err
 	}
+	if toStore.CFInboundSecret, err = s.vault.EncryptOptional(cfg.CFInboundSecret); err != nil {
+		return err
+	}
 	toStore.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
 	toStore.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
 	toStore.HasNtfyToken = strings.TrimSpace(cfg.NtfyToken) != ""
 	toStore.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
+	toStore.HasCFInboundSecret = strings.TrimSpace(cfg.CFInboundSecret) != ""
 
 	raw, err := json.Marshal(toStore)
 	if err != nil {
