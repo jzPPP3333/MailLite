@@ -18,7 +18,15 @@ var reOAuthTenant = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$`)
 const (
 	AuthTypePassword = "password"
 	AuthTypeOAuth2   = "oauth2"
+
+	// CFInboundProvider 标记仅承接 Cloudflare Email Routing 实时推送、无远端 IMAP/Graph 服务器的逻辑收件账号
+	CFInboundProvider = "cf_inbound"
 )
+
+// IsCFInboundProvider 判断账号提供方是否为 Cloudflare Email Routing 纯入站逻辑账号
+func IsCFInboundProvider(provider string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), CFInboundProvider)
+}
 
 // NormalizeAuthType 规范化并校验邮箱认证方式（默认 password，支持 oauth2）
 func NormalizeAuthType(raw string) (string, error) {
@@ -326,6 +334,7 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	if err != nil {
 		return nil, err
 	}
+	isCFInbound := IsCFInboundProvider(in.Provider)
 
 	encryptedPwd := ""
 	if strings.TrimSpace(in.Password) != "" {
@@ -366,7 +375,8 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 		if err != nil {
 			return nil, err
 		}
-	} else if encryptedPwd == "" {
+	} else if encryptedPwd == "" && !isCFInbound {
+		// cf_inbound 逻辑账号只承接 Webhook 推送入库，不连接任何远端邮箱服务器，允许不设置密码
 		return nil, errors.New("请输入应用专用密码或客户端授权码")
 	}
 
@@ -407,6 +417,12 @@ func (s *Store) CreateAccount(in AccountInput) (*Account, error) {
 	pauseBackgroundPoll := 0
 	if in.PauseBackgroundPoll != nil && *in.PauseBackgroundPoll {
 		pauseBackgroundPoll = 1
+	}
+	if isCFInbound {
+		pauseBackgroundPoll = 1
+		if strings.TrimSpace(in.IMAPHost) == "" {
+			in.IMAPHost = "cf-inbound.local"
+		}
 	}
 	groupName := ""
 	if in.GroupName != nil {

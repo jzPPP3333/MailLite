@@ -658,6 +658,17 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 		} else {
 			storageUID = computeStorageUID(mbox, in.UID)
 		}
+	} else if transport == CFInboundProvider && remoteID != "" {
+		// Cloudflare Email Routing 实时入站按 128 位 remote_id 精确去重，避免 32 位哈希截断碰撞
+		var existingID int64
+		if err := tx.QueryRow(`SELECT id FROM messages WHERE account_id = ? AND remote_id = ?`, in.AccountID, remoteID).Scan(&existingID); err == nil {
+			return existingID, false, nil
+		} else if err != sql.ErrNoRows {
+			return 0, false, err
+		}
+		if err := tx.QueryRow(`SELECT COALESCE(MIN(uid), 0) - 1 FROM messages WHERE account_id = ? AND uid < 0`, in.AccountID).Scan(&storageUID); err != nil {
+			return 0, false, fmt.Errorf("分配 Cloudflare 入站负数 UID 失败: %w", err)
+		}
 	} else {
 		storageUID = computeStorageUID(mbox, in.UID)
 	}
