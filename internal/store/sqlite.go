@@ -125,7 +125,7 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 	writeDB.SetMaxIdleConns(1)
 	writeDB.SetConnMaxLifetime(0)
 
-	readDB, err := openSQLiteDB(dbPath)
+	readDB, err := openReadOnlySQLiteDB(dbPath)
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("打开读数据库连接失败: %w", err)
@@ -146,9 +146,21 @@ func Open(dbPath string, vault *crypto.Vault) (*Store, error) {
 		_ = s.Close()
 		return nil, err
 	}
-	if _, err := s.writeDB.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_unread_otp ON messages(is_deleted, is_read, received_at DESC, id DESC) WHERE is_deleted = 0 AND is_read = 0 AND otp_code != '';`); err != nil {
+	tgVisiblePred := sqlTGDefaultVisibleCondition("")
+	if _, err := s.writeDB.Exec(fmt.Sprintf(`
+		CREATE INDEX IF NOT EXISTS idx_messages_unread_otp ON messages(is_deleted, is_read, received_at DESC, id DESC) WHERE is_deleted = 0 AND is_read = 0 AND otp_code != '';
+		CREATE INDEX IF NOT EXISTS idx_messages_tg_agg_cover ON messages(
+			is_deleted, sender_key, received_at DESC, id DESC,
+			account_id, direction, mailbox, is_read, is_starred,
+			otp_code, verify_url, from_name, from_address
+		) WHERE is_deleted = 0 AND %s;
+		CREATE INDEX IF NOT EXISTS idx_messages_ch_agg_cover ON messages(
+			is_deleted, account_id, received_at DESC, id DESC,
+			direction, mailbox, is_read, is_starred, otp_code, verify_url
+		) WHERE is_deleted = 0 AND %s;
+	`, tgVisiblePred, tgVisiblePred)); err != nil {
 		_ = s.Close()
-		return nil, fmt.Errorf("创建未读验证码部分索引失败: %w", err)
+		return nil, fmt.Errorf("创建会话聚合覆盖索引失败: %w", err)
 	}
 	var totalMessages int64
 	if err := s.readDB.QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&totalMessages); err != nil {

@@ -3,6 +3,7 @@ package mail
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/emersion/go-imap/v2"
@@ -934,7 +935,13 @@ func HumanizeError(provider, host, proxyUsed string, err error) string {
 		return fmt.Sprintf("无法连接到本地代理 %s（连接被拒绝），请确认代理软件正在运行且端口一致（原始信息: %s）", RedactProxyURL(proxyUsed), msg)
 	}
 	if strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") {
+		if isEstablishedIMAPCommandTimeoutLower(lower) {
+			return fmt.Sprintf("邮件服务器 %s 长连接保活响应超时（常见于休眠唤醒、网络切换或空闲连接断开），正在自动重建连接（原始信息: %s）", host, msg)
+		}
 		if proxyUsed == "" && isOverseasMailEndpoint(provider, host) {
+			if hasLocalTUNSourceIP(msg) {
+				return fmt.Sprintf("连接海外邮件服务器 %s 超时（检测到流量已由本机 TUN 虚拟网卡接管）：请检查代理节点是否可用且放行了 TCP 993 邮件端口，或在左上角「设置」中显式配置本地代理端口（原始信息: %s）", host, msg)
+			}
 			return fmt.Sprintf("直连海外邮件服务器 %s 超时：请点击左上角「设置」一键检测并配置本地代理端口，或在账号「高级选项」中检查代理分流策略（原始信息: %s）", host, msg)
 		}
 		if proxyUsed != "" {
@@ -944,7 +951,53 @@ func HumanizeError(provider, host, proxyUsed string, err error) string {
 	}
 	if proxyUsed == "" && isOverseasMailEndpoint(provider, host) &&
 		(strings.Contains(lower, "connection reset") || strings.Contains(lower, "tls 握手失败: eof") || strings.Contains(lower, "tls handshake") && strings.Contains(lower, "eof")) {
+		if hasLocalTUNSourceIP(msg) {
+			return fmt.Sprintf("连接海外邮件服务器 %s 被网络中断（检测到流量已由本机 TUN 虚拟网卡接管）：请检查当前代理节点是否稳定放行 TCP 993 端口（原始信息: %s）", host, msg)
+		}
 		return fmt.Sprintf("直连海外邮件服务器 %s 被网络中断（Connection Reset / EOF）：建议在左上角「设置」中开启并配置本地代理后再试（原始信息: %s）", host, msg)
 	}
 	return msg
+}
+
+func isEstablishedIMAPCommandTimeoutLower(lower string) bool {
+	if !strings.Contains(lower, "timeout") && !strings.Contains(lower, "deadline exceeded") {
+		return false
+	}
+	return strings.Contains(lower, "cannot read tag") ||
+		strings.Contains(lower, "进入 imap idle") ||
+		strings.Contains(lower, "退出 imap idle") ||
+		strings.Contains(lower, "imap 命令响应超时")
+}
+
+// hasLocalTUNSourceIP 检测 Go net.OpError（如 "read tcp 172.18.0.1:56490->52.96.42.66:993"）中的本地源 IP
+// 是否属于本机 TUN 透明代理虚拟网卡常见地址段（198.18.0.0/15 Fake-IP/TUN 段，或 Mihomo/Clash/Sing-box 常见 utun 点对点主机地址）。
+func hasLocalTUNSourceIP(msg string) bool {
+	idx := strings.Index(msg, "->")
+	if idx <= 0 {
+		return false
+	}
+	left := strings.TrimSpace(msg[:idx])
+	if sp := strings.LastIndexByte(left, ' '); sp >= 0 {
+		left = left[sp+1:]
+	}
+	ap, err := netip.ParseAddrPort(left)
+	if err != nil {
+		return false
+	}
+	ip := ap.Addr().Unmap()
+	if !ip.Is4() {
+		return false
+	}
+	b := ip.As4()
+	// RFC 2544 / 主流代理软件标准 TUN 网段 198.18.0.0/15
+	if b[0] == 198 && (b[1] == 18 || b[1] == 19) {
+		return true
+	}
+	// Clash Verge / Mihomo / Surge 常用自定义 TUN IPv4 宿主机点对点首地址（172.18.0.1/30、172.19.0.1/30、28.0.0.1/8）
+	// 注：Docker 容器内源地址通常为 .0.2+（.0.1 为宿主机网桥），仅精确匹配 .0.1 避免容器内直连误判。
+	if (b[0] == 172 && (b[1] == 18 || b[1] == 19) && b[2] == 0 && b[3] == 1) ||
+		(b[0] == 28 && b[1] == 0 && b[2] == 0 && b[3] == 1) {
+		return true
+	}
+	return false
 }

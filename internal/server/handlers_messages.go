@@ -336,7 +336,7 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	if !s.isAttachmentPathAllowed(localPath) {

@@ -530,6 +530,7 @@ export interface TGThreadsResponse {
   archived: ArchivedSummary;
   category_counts?: TGCategoryCounts;
   custom_folders?: TGCustomFolder[];
+  triage_cleanable?: number;
 }
 
 export interface TriageSenderCandidate {
