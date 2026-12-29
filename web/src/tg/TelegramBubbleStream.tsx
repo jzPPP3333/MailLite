@@ -35,6 +35,7 @@ import {
 import {
   runChatRoomSwitchAnimation,
   type CancellableMotionHandle,
+  type ChatSwitchDirection,
 } from '../utils/animeMotion';
 import { useAppVisibility } from '../hooks/useAppVisibility';
 import { useI18n } from '../i18n';
@@ -209,6 +210,7 @@ interface TelegramBubbleStreamProps {
   streamKey: string;
   streamReady: boolean;
   isCrossChatSwitching?: boolean;
+  chatSwitchDirection?: ChatSwitchDirection;
   snapBottomRequest?: SnapBottomRequest | null;
   messagesDesc: ChatBubbleMessage[];
   total: number;
@@ -277,7 +279,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     activeChat, otpBotSummary, otpBotSubFilter = 'all', onChangeOTPBotSubFilter, onBotsChanged,
     viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
     currentSenderThread, accounts, unreadCount, accountScopeId = 0, sidebarAccountScopeId,
-    onChangeAccountScope, streamKey, streamReady, isCrossChatSwitching = false, snapBottomRequest,
+    onChangeAccountScope, streamKey, streamReady, isCrossChatSwitching = false, chatSwitchDirection = 0, snapBottomRequest,
     messagesDesc, total, hasMoreOlder, loading, loadingOlder, loadOlderFailed = false,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
     onOpenPalette, onToggleInspector,
@@ -331,6 +333,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const settledStreamKeyRef = useRef<string>('');
   const prevAnimatedStreamKeyRef = useRef<string>('');
+  const chatSwitchDirectionRef = useRef<ChatSwitchDirection>(chatSwitchDirection);
+  chatSwitchDirectionRef.current = chatSwitchDirection;
   const roomSwitchAnimRef = useRef<CancellableMotionHandle | null>(null);
   const prevLatestIdRef = useRef<number>(0);
   const lastHandledFocusNonceRef = useRef<number>(0);
@@ -1271,7 +1275,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       roomSwitchAnimRef.current?.cancel();
       roomSwitchAnimRef.current = runChatRoomSwitchAnimation(
         scrollRef.current,
-        'tg-chat-room-switch'
+        'tg-chat-room-switch',
+        chatSwitchDirectionRef.current
       );
     };
 
@@ -2675,6 +2680,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         activeChat={activeChat} viewMode={viewMode} meta={headerMeta} currentSenderThread={currentSenderThread}
         accounts={accounts} accountScopeId={accountScopeId} linkedAccountIds={linkedAccountIds} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
+        chatSwitchDirection={chatSwitchDirection}
         allowRemoteImages={allowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
         bubbleMaxHeight={bubbleMaxHeight} collapseLongBubbles={collapseLongBubbles}
         searchBarOpen={searchBarOpen} chatSearch={chatSearch}

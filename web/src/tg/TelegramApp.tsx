@@ -25,6 +25,7 @@ import { UpdateModal } from '../components/UpdateModal';
 import { WallpaperStage } from '../components/WallpaperStage';
 import { IS_LITE_EDITION } from '../edition';
 import { AnimatedFloatingPresence, useRetainedValue } from '../hooks/useAnimeMotion';
+import type { ChatSwitchDirection } from '../utils/animeMotion';
 import {
   clearWarmWorkbenchCache,
   notifyBootDataReady,
@@ -101,7 +102,10 @@ import {
 } from './useTelegramShortcuts';
 import {
   TG_CROSS_CHAT_HOLD_MS,
+  TG_STREAM_CACHE_FRESH_MS,
+  areTGStreamMessageSnapshotsEqual,
   buildTGStreamKey,
+  resolveTGRenderScopeIdentity,
   resolveTGStreamPresentation,
   shouldInvalidateStreamKeyForIncomingMessage,
   type SnapBottomRequest,
@@ -414,6 +418,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [syncingAll, setSyncingAll] = useState(false);
 
   const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(initialRoute.activeChat);
+  const [chatSwitchDirection, setChatSwitchDirection] = useState<ChatSwitchDirection>(0);
   const activeChatRef = useRef<ActiveChatTarget | null>(activeChat);
   activeChatRef.current = activeChat;
   const [mobileInRoom, setMobileInRoom] = useState<boolean>(initialRoute.mobileInRoom);
@@ -602,22 +607,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       window.removeEventListener('maillite:host-visibility', onHostVisibility);
     };
   }, []);
-
-  // 会话切换即释放上一会话已挂载的 Shadow DOM 正文与监听器，避免跨会话 DOM 累积；
-  // 轻量的 JSON 会话快照由 streamCacheRef（16 条 / 10MB 字节预算 LRU + 后台隐藏 60s / 内存回收自动裁剪）守护，
-  // 保证来回切换最近会话与悬停预取 0ms 瞬开不回退冷加载。
-  const renderScopeKey = useMemo(
-    () =>
-      'tg:' +
-      (messagesChatIdentity ||
-        (activeChat ? getChatIdentity(activeChat) : '') ||
-        'idle'),
-    [messagesChatIdentity, activeChat]
-  );
-
-  useLayoutEffect(() => {
-    setRenderScope(renderScopeKey);
-  }, [renderScopeKey]);
 
   // 宿主「释放内存」时同步裁剪会话快照缓存
   useEffect(() => {
@@ -1143,16 +1132,82 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         setLoadingOlder(false);
         setLoadOlderFailed(false);
         if (cached) {
+          const cachedUnreadIds = cached.items
+            .filter((m) => !m.is_read)
+            .map((m) => m.id);
+          let effectiveCachedItems = cached.items;
+          if (cachedUnreadIds.length > 0) {
+            setUnreadBanner({
+              chatKey: targetIdentity,
+              firstUnreadId: cachedUnreadIds[cachedUnreadIds.length - 1],
+              count: cachedUnreadIds.length,
+            });
+            const readCount = cachedUnreadIds.length;
+            if (target.kind === 'sender') {
+              const sk = target.senderKey;
+              const patchSenderUnread = (list: SenderThread[]) => {
+                let changed = false;
+                const next = list.map((item) => {
+                  if (item.sender_key !== sk || item.unread_count <= 0) return item;
+                  changed = true;
+                  return {
+                    ...item,
+                    unread_count: Math.max(0, item.unread_count - readCount),
+                  };
+                });
+                return changed ? next : list;
+              };
+              setSenders(patchSenderUnread);
+              setPinnedSenders(patchSenderUnread);
+            } else if (target.kind === 'otp_bot') {
+              setOtpBot((prev) =>
+                prev.unread_count > 0
+                  ? { ...prev, unread_count: Math.max(0, prev.unread_count - readCount) }
+                  : prev
+              );
+            }
+            setCounts((prev) =>
+              prev.unread > 0
+                ? { ...prev, unread: Math.max(0, prev.unread - readCount) }
+                : prev
+            );
+            effectiveCachedItems = cached.items.map((m) =>
+              cachedUnreadIds.includes(m.id) ? { ...m, is_read: true } : m
+            );
+            streamCacheRef.current.set(reqStreamKey, {
+              items: effectiveCachedItems,
+              total: cached.total,
+              fetchedAt: cached.fetchedAt ?? Date.now(),
+            });
+            api
+              .messageAction('mark_read', cachedUnreadIds)
+              .then(() => {
+                scheduleDeferredThreadsSync(420);
+              })
+              .catch(() => null);
+          }
+
           messagesChatIdentityRef.current = targetIdentity;
-          messagesDescRef.current = cached.items;
+          messagesDescRef.current = effectiveCachedItems;
           loadedStreamKeyRef.current = reqStreamKey;
           setMessagesChatIdentity(targetIdentity);
           setTotalChatMessages(cached.total);
-          setMessagesDesc(cached.items);
+          setMessagesDesc((prev) =>
+            areTGStreamMessageSnapshotsEqual(prev, effectiveCachedItems)
+              ? prev
+              : effectiveCachedItems
+          );
           setLoadedStreamKey(reqStreamKey);
-          chatNextOffsetRef.current = cached.items.length;
-          setChatOlderExhausted(cached.items.length >= cached.total);
+          chatNextOffsetRef.current = effectiveCachedItems.length;
+          setChatOlderExhausted(effectiveCachedItems.length >= cached.total);
           setLoadingChat(false);
+
+          // 12s 内的新鲜缓存且无 SSE 失效：直接复用，跳过冗余的二次网络请求与二次重渲染
+          const cacheAgeMs =
+            cached.fetchedAt !== undefined ? Date.now() - cached.fetchedAt : Infinity;
+          if (cacheAgeMs >= 0 && cacheAgeMs < TG_STREAM_CACHE_FRESH_MS) {
+            return;
+          }
         } else if (!effectiveSilent) {
           setLoadingChat(true);
           setChatOlderExhausted(false);
@@ -1314,11 +1369,19 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             });
             chatNextOffsetRef.current = mergedSnap.nextOffset;
             setChatOlderExhausted(mergedSnap.exhausted);
-            setMessagesDesc(mergedSnap.items);
+            const keepPrevRef = areTGStreamMessageSnapshotsEqual(
+              messagesDescRef.current,
+              mergedSnap.items
+            );
+            const nextItems = keepPrevRef ? messagesDescRef.current : mergedSnap.items;
+            if (!keepPrevRef) {
+              setMessagesDesc(nextItems);
+            }
             setLoadedStreamKey(reqStreamKey);
             streamCacheRef.current.set(reqStreamKey, {
-              items: mergedSnap.items,
+              items: nextItems,
               total: res.total,
+              fetchedAt: Date.now(),
             });
           } else {
             chatNextOffsetRef.current = normalizedItems.length;
@@ -1516,6 +1579,75 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         target.kind === 'channel' || alignedMode === 'channel'
           ? 0
           : accountScopeId;
+
+      // 计算列表点击方向（向下切 +1 / 向上切 -1），供右侧视口与顶栏执行同方向丝滑微滑过渡
+      let nextSwitchDir: ChatSwitchDirection = 0;
+      if (prevIdentity && prevIdentity !== nextIdentity) {
+        const orderedIds: string[] = [];
+        if (alignedMode === 'channel') {
+          orderedIds.push('otp_bot');
+          for (const ch of channels) orderedIds.push(`channel:${ch.account_id}`);
+        } else {
+          orderedIds.push('otp_bot');
+          const seenKeys = new Set<string>();
+          for (const ps of pinnedSenders) {
+            if (!seenKeys.has(ps.sender_key)) {
+              seenKeys.add(ps.sender_key);
+              orderedIds.push(`sender:${ps.sender_key}`);
+            }
+          }
+          for (const s of sendersRef.current) {
+            if (!seenKeys.has(s.sender_key)) {
+              seenKeys.add(s.sender_key);
+              orderedIds.push(`sender:${s.sender_key}`);
+            }
+          }
+        }
+        const prevIdx = orderedIds.indexOf(prevIdentity);
+        const nextIdx = orderedIds.indexOf(nextIdentity);
+        if (prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx) {
+          nextSwitchDir = nextIdx > prevIdx ? 1 : -1;
+        }
+      }
+      setChatSwitchDirection(nextSwitchDir);
+
+      // 命中会话 LRU 缓存时在同一次事件批处理中原子提交 messagesChatIdentity / messagesDesc / loadedStreamKey：
+      // 消除“帧 1 用旧 messagesChatIdentity 渲染缓存 -> 帧 2 setRenderScope 误杀新会话主卡片 Shadow DOM 闪空 1 帧”的竞态。
+      const nextChannelFilter =
+        target.kind === 'channel' && (folder === 'otp' || folder === 'starred')
+          ? folder
+          : 'all';
+      const nextStreamKey = buildTGStreamKey({
+        target,
+        viewMode: alignedMode,
+        accountScopeId: nextRoomScope,
+        folder:
+          target.kind === 'channel'
+            ? nextChannelFilter
+            : target.kind === 'otp_bot'
+            ? (otpBotSubFilter as unknown as TGFolderFilter)
+            : folder === 'spam'
+            ? 'spam'
+            : 'all',
+        search: '',
+      });
+      const cachedHit =
+        nextStreamKey && nextIdentity !== prevIdentity
+          ? streamCacheRef.current.get(nextStreamKey)
+          : undefined;
+      if (cachedHit) {
+        messagesChatIdentityRef.current = nextIdentity;
+        messagesDescRef.current = cachedHit.items;
+        loadedStreamKeyRef.current = nextStreamKey;
+        setMessagesChatIdentity(nextIdentity);
+        setTotalChatMessages(cachedHit.total);
+        setMessagesDesc(cachedHit.items);
+        setLoadedStreamKey(nextStreamKey);
+        chatNextOffsetRef.current = cachedHit.items.length;
+        setChatOlderExhausted(cachedHit.items.length >= cachedHit.total);
+        setLoadingChat(false);
+      }
+
       setRoomAccountScopeId(nextRoomScope);
       setChatSearchInput('');
       setDebouncedChatSearch('');
@@ -1532,8 +1664,95 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
       setMobileInRoom(true);
     },
-    [viewMode, folder, accountScopeId, setViewModePersisted, setDebouncedChatSearch]
+    [viewMode, folder, accountScopeId, otpBotSubFilter, channels, pinnedSenders, setViewModePersisted, setDebouncedChatSearch]
   );
+
+  // 首屏及当前会话上下相邻会话空闲只读预热：绝不标已读，让用户首次点击列表相邻会话同样 0ms 缓存命中零错拍切换
+  useEffect(() => {
+    if (debouncedChatSearch.trim() !== '') return;
+    if (typeof window === 'undefined') return;
+    const candidates: ActiveChatTarget[] = [];
+    if (viewMode === 'channel') {
+      const curIdx =
+        activeChat?.kind === 'channel'
+          ? channels.findIndex((c) => c.account_id === activeChat.accountId)
+          : -1;
+      const pickIndices = new Set<number>([0, 1, 2, 3]);
+      if (curIdx >= 0) {
+        for (const d of [-2, -1, 1, 2]) {
+          if (curIdx + d >= 0 && curIdx + d < channels.length) {
+            pickIndices.add(curIdx + d);
+          }
+        }
+      }
+      for (const idx of pickIndices) {
+        const ch = channels[idx];
+        if (ch) candidates.push({ kind: 'channel', accountId: ch.account_id });
+      }
+    } else {
+      const visibleList: SenderThread[] = [];
+      const seen = new Set<string>();
+      for (const ps of pinnedSenders) {
+        if (!seen.has(ps.sender_key)) {
+          seen.add(ps.sender_key);
+          visibleList.push(ps);
+        }
+      }
+      for (const s of senders) {
+        if (!seen.has(s.sender_key)) {
+          seen.add(s.sender_key);
+          visibleList.push(s);
+        }
+        if (visibleList.length >= 24) break;
+      }
+      const curIdx =
+        activeChat?.kind === 'sender'
+          ? visibleList.findIndex((s) => s.sender_key === activeChat.senderKey)
+          : -1;
+      const pickIndices: number[] = [];
+      if (curIdx >= 0) {
+        for (const d of [1, -1, 2, -2]) {
+          const i = curIdx + d;
+          if (i >= 0 && i < visibleList.length) pickIndices.push(i);
+        }
+      }
+      for (let i = 0; i < Math.min(6, visibleList.length); i++) {
+        if (!pickIndices.includes(i)) pickIndices.push(i);
+      }
+      for (const idx of pickIndices.slice(0, 6)) {
+        const s = visibleList[idx];
+        if (!s) continue;
+        if (activeChat?.kind === 'sender' && activeChat.senderKey === s.sender_key) {
+          continue;
+        }
+        candidates.push({
+          kind: 'sender',
+          senderKey: s.sender_key,
+          senderName: s.sender_name,
+          senderAddress: s.sender_address,
+        });
+      }
+    }
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    let stepTimer: ReturnType<typeof setTimeout> | null = null;
+    let cursor = 0;
+    const pump = () => {
+      if (cancelled || cursor >= candidates.length) return;
+      handlePrefetchChat(candidates[cursor]);
+      cursor += 1;
+      if (cursor < candidates.length) {
+        stepTimer = setTimeout(pump, 90);
+      }
+    };
+    const startTimer = setTimeout(pump, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(startTimer);
+      if (stepTimer) clearTimeout(stepTimer);
+    };
+  }, [activeChat, viewMode, senders, pinnedSenders, channels, debouncedChatSearch, handlePrefetchChat]);
 
   const handleOpenComposeModal = useCallback(
     (
@@ -3277,6 +3496,19 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const effectiveStreamReady = streamPresentation.effectiveStreamReady;
   const effectiveLoadingChat = streamPresentation.effectiveLoadingChat;
   const isCrossChatSwitching = streamPresentation.isCrossChatHolding;
+  const renderScopeKey = useMemo(
+    () =>
+      'tg:' +
+      resolveTGRenderScopeIdentity({
+        isCrossChatHolding: isCrossChatSwitching,
+        activeChatIdentity,
+        messagesChatIdentity,
+      }),
+    [isCrossChatSwitching, activeChatIdentity, messagesChatIdentity]
+  );
+  useLayoutEffect(() => {
+    setRenderScope(renderScopeKey);
+  }, [renderScopeKey]);
   const hasMoreThreads =
     viewMode === 'sender' && !threadsExhausted && senders.length < totalSenders;
   const hasMoreOlder = isLiveStreamSynced
@@ -3459,6 +3691,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onChangeAccountScope={handleChangeAccountScopeFromRoom}
           streamKey={targetStreamKey} streamReady={effectiveStreamReady}
           isCrossChatSwitching={isCrossChatSwitching}
+          chatSwitchDirection={chatSwitchDirection}
           snapBottomRequest={snapBottomRequest}
           messagesDesc={effectiveMessagesDesc} total={effectiveTotalMessages}
           hasMoreOlder={hasMoreOlder}

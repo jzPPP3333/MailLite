@@ -2,6 +2,7 @@ import {
   TG_CROSS_CHAT_HOLD_MS,
   TG_PRIORITIZE_TAIL_COUNT,
   TG_STREAM_LOADING_DELAY_MS,
+  areTGStreamMessageSnapshotsEqual,
   buildTGStreamKey,
   buildTGStreamScopeKey,
   computeBodyToggleScrollTop,
@@ -15,6 +16,7 @@ import {
   resolveActiveRoomStreamSnapshot,
   resolveInitialStreamScrollAction,
   resolveStableRichCollapseState,
+  resolveTGRenderScopeIdentity,
   resolveTGStreamPresentation,
   shouldInvalidateStreamKeyForIncomingMessage,
   shouldKeepStickToBottomOnScroll,
@@ -1182,6 +1184,44 @@ function assert(cond: unknown, msg: string): void {
     shouldPrioritizeTGMessageHydration({ idx: 11, totalCount: 40, focusedIndex: 12 }) === true &&
       shouldPrioritizeTGMessageHydration({ idx: 10, totalCount: 40, focusedIndex: 12 }) === false,
     '聚焦半径 ±1 校验正确'
+  );
+}
+
+// 21. 渲染作用域与快照等值回归守卫（消灭缓存切回时 setRenderScope 误杀主卡片 Shadow DOM 闪空 1 帧与二次无效重绘）
+{
+  // 命中缓存（非跨会话保帧态）：即便 messagesChatIdentity 尚为旧会话，作用域也必须立即跟随 activeChatIdentity
+  assert(
+    resolveTGRenderScopeIdentity({
+      isCrossChatHolding: false,
+      activeChatIdentity: 'sender:system@vercel.com',
+      messagesChatIdentity: 'sender:verify@x.com',
+    }) === 'sender:system@vercel.com',
+    '非保帧态下渲染作用域必须立即对齐 activeChatIdentity，避免误杀新会话刚挂载的 Shadow DOM'
+  );
+
+  // 跨会话短窗保帧态：页面上展示的仍是旧会话消息，作用域维持旧 messagesChatIdentity 保护保帧内容
+  assert(
+    resolveTGRenderScopeIdentity({
+      isCrossChatHolding: true,
+      activeChatIdentity: 'sender:verify@x.com',
+      messagesChatIdentity: 'sender:system@vercel.com',
+    }) === 'sender:system@vercel.com',
+    '跨会话保帧态应保持旧会话作用域'
+  );
+
+  const snapA = [
+    { id: 1, is_read: true, is_starred: false, subject: 'Hi', html_body: '<p>a</p>', text_body: 'a' },
+    { id: 2, is_read: true, is_starred: true, subject: 'OTP', html_body: '<p>123</p>', text_body: '123' },
+  ];
+  const snapASame = snapA.map((x) => ({ ...x }));
+  const snapADiffRead = [{ ...snapA[0], is_read: false }, { ...snapA[1] }];
+  assert(
+    areTGStreamMessageSnapshotsEqual(snapA, snapASame) === true,
+    '字段完全一致的后台对账快照应判为相等以跳过无效重绘'
+  );
+  assert(
+    areTGStreamMessageSnapshotsEqual(snapA, snapADiffRead) === false,
+    '已读状态变化时必须识别差异并触发更新'
   );
 }
 

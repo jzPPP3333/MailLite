@@ -627,65 +627,82 @@ export function runPaperRevealAnimation(
   return { cancel: () => safeRevertAnimations([anim]) };
 }
 
+export type ChatSwitchDirection = -1 | 0 | 1;
+
 /**
- * TeleMail 右侧会话视口切换过渡（挂载于固定视口尺寸的 scrollRef，严禁挂在数千像素高的长内容列上以避免 WKWebView 巨型瓦片纹理光栅化卡顿）：
- * - 常规点击切换：150ms 紧致强 ease-out 视口淡入 + 3.5px 极轻上浮，前 32ms 即清晰显影，跟手零拖沓；
- * - 高频连切（< 130ms）：自动降档为 80ms 零位移纯 opacity 轻柔过渡；
+ * TeleMail 右侧会话视口切换过渡（挂载于固定视口尺寸的 scrollRef，严禁挂在数千像素高的长内容列上）：
+ * - 严格遵守「零暗闪（No Fade-Through-Black）」法则：起始透明度维持在 0.88（连切 0.93），
+ *   绝不把整屏打暗至 0.2~0.4 造成肉眼眨眼闪黑；
+ * - 结合左侧列表点击方向（向下切 +1 -> 从下方 +9px 顺滑上浮落座；向上切 -1 -> 从上方 -9px 顺滑下沉落座），
+ *   用 Apple Fluid 阻尼曲线提供清晰、自然、连贯的丝滑空间过渡；
  * - 动画结束后自动 revert() 清理所有内联样式，绝不残留 stacking context。
  */
 export function runChatRoomSwitchAnimation(
   el: HTMLElement | null | undefined,
-  channelKey = 'tg-chat-room-switch'
+  channelKey = 'tg-chat-room-switch',
+  direction: ChatSwitchDirection = 0
 ): CancellableMotionHandle {
   if (!el) return NOOP_HANDLE;
   if (!canRunRichMotion() || isPaneTransitioning()) {
     clearElementMotionInlineStyles(el);
     return NOOP_HANDLE;
   }
-  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 130);
+  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 125);
+  const offsetY = direction === -1 ? -9 : direction === 1 ? 9 : 6;
   if (isRapid) {
+    const rapidOffsetY = direction === -1 ? -4 : direction === 1 ? 4 : 3;
     const anim = animateWaapiEnter(el, {
-      opacity: [0.62, 1],
-      duration: 80,
-      ease: 'outQuad',
+      opacity: [0.93, 1],
+      transform: [
+        `translate3d(0, ${rapidOffsetY}px, 0)`,
+        'translate3d(0, 0, 0)',
+      ],
+      duration: 90,
+      ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
     });
     return { cancel: () => safeRevertAnimations([anim]) };
   }
   const anim = animateWaapiEnter(el, {
-    opacity: [0.24, 1],
-    transform: ['translate3d(0, 3.5px, 0)', 'translate3d(0, 0, 0)'],
-    duration: 150,
+    opacity: [0.88, 1],
+    transform: [`translate3d(0, ${offsetY}px, 0)`, 'translate3d(0, 0, 0)'],
+    duration: 175,
     ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
   });
   return { cancel: () => safeRevertAnimations([anim]) };
 }
 
 /**
- * TeleMail 顶栏联系人身份区切换过渡（与下方消息视口 150ms 同频呼应）：
- * - 纯 GPU 合成轻微水平微移 + 淡入，高频连切时降档为极轻纯淡入。
+ * TeleMail 顶栏联系人身份区切换过渡（与下方消息视口同方向、同高明度呼应，零暗闪）：
+ * - 起始透明度 0.86，随列表切换方向轻微纵向跟进 4px，高频连切自动收敛为 80ms 2px 轻移。
  */
 export function runChatHeaderSwitchAnimation(
   el: HTMLElement | null | undefined,
-  channelKey = 'tg-chat-header-switch'
+  channelKey = 'tg-chat-header-switch',
+  direction: ChatSwitchDirection = 0
 ): CancellableMotionHandle {
   if (!el) return NOOP_HANDLE;
   if (!canRunRichMotion() || isPaneTransitioning()) {
     clearElementMotionInlineStyles(el);
     return NOOP_HANDLE;
   }
-  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 130);
+  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 125);
+  const offsetY = direction === -1 ? -4 : direction === 1 ? 4 : 3;
   if (isRapid) {
     const anim = animateWaapiEnter(el, {
-      opacity: [0.68, 1],
-      duration: 75,
-      ease: 'outQuad',
+      opacity: [0.93, 1],
+      transform: [
+        `translate3d(0, ${offsetY > 0 ? 2 : -2}px, 0)`,
+        'translate3d(0, 0, 0)',
+      ],
+      duration: 80,
+      ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
     });
     return { cancel: () => safeRevertAnimations([anim]) };
   }
   const anim = animateWaapiEnter(el, {
-    opacity: [0.32, 1],
-    transform: ['translate3d(4px, 0, 0)', 'translate3d(0, 0, 0)'],
-    duration: 145,
+    opacity: [0.86, 1],
+    transform: [`translate3d(0, ${offsetY}px, 0)`, 'translate3d(0, 0, 0)'],
+    duration: 160,
     ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
   });
   return { cancel: () => safeRevertAnimations([anim]) };

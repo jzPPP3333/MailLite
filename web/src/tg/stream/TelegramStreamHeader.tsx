@@ -13,6 +13,7 @@ import { parseAccountConnectionError } from '../../utils/accountError';
 import {
   runChatHeaderSwitchAnimation,
   triggerMicroFeedback,
+  type ChatSwitchDirection,
 } from '../../utils/animeMotion';
 import {
   collectThreadAccountIds,
@@ -205,6 +206,7 @@ interface TelegramStreamHeaderProps {
   copiedId: string | number | null;
   chatDisplayMode: 'bubble' | 'card';
   defaultBodyMode: DefaultMailBodyMode;
+  chatSwitchDirection?: ChatSwitchDirection;
   allowRemoteImages: boolean;
   attachmentThumbHeight: number;
   bubbleMaxHeight: number;
@@ -242,7 +244,7 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
   const {
     activeChat, meta, currentSenderThread, accounts, accountScopeId,
     linkedAccountIds,
-    latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode,
+    latestOTPMessage, copiedId, chatDisplayMode, defaultBodyMode, chatSwitchDirection = 0,
     allowRemoteImages, attachmentThumbHeight, bubbleMaxHeight, collapseLongBubbles, searchBarOpen, chatSearch, inspectorOpen,
     activeUnreadBanner, showUnreadJumpBar, onBackMobile,
     onOpenPalette, onToggleInspector, onChangeAccountScope,
@@ -260,6 +262,8 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const inlineSearchInputRef = useRef<HTMLInputElement | null>(null);
   const headerIdentityRef = useRef<HTMLButtonElement | null>(null);
+  const headerSwitchDirectionRef = useRef<ChatSwitchDirection>(chatSwitchDirection);
+  headerSwitchDirectionRef.current = chatSwitchDirection;
   const headerIdentityKey =
     activeChat.kind === 'otp_bot'
       ? 'otp_bot'
@@ -273,7 +277,8 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
     prevHeaderIdentityKeyRef.current = headerIdentityKey;
     const handle = runChatHeaderSwitchAnimation(
       headerIdentityRef.current,
-      'tg-chat-header-switch'
+      'tg-chat-header-switch',
+      headerSwitchDirectionRef.current
     );
     return () => handle.cancel();
   }, [headerIdentityKey]);
