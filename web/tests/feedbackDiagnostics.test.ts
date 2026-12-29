@@ -288,4 +288,41 @@ assert(
   'recent server errors retained window should be capped at latest 10'
 );
 
+// 相邻两条 sql_slow 共享完全相同的 context 行时，去重后不得把第二个事件的截断 summary 追加到末尾
+const sharedLines = [
+  '{"time":"2026-12-29T13:39:25.743902+08:00","level":"WARN","msg":"sql_slow","dur_ms":394}',
+  '{"time":"2026-12-29T13:39:25.743904+08:00","level":"WARN","msg":"sql_slow","dur_ms":391}',
+];
+const overlapBundle: DiagnosticLogBundle = {
+  ...fullBundle,
+  events: [
+    {
+      id: 'evt-slow-1',
+      time: '2026-12-29T13:39:25.743904+08:00',
+      level: 'WARN',
+      kind: 'sql',
+      summary: 'sql_slow (391ms) · WITH agg AS ( SELECT m.sender_key',
+      context: sharedLines,
+    },
+    {
+      id: 'evt-slow-2',
+      time: '2026-12-29T13:39:25.743902+08:00',
+      level: 'WARN',
+      kind: 'sql',
+      summary: 'sql_slow (394ms) · WITH agg AS ( SELECT m.sender_key',
+      context: sharedLines,
+    },
+  ],
+};
+const overlapSelected = buildSelectedDiagnosticsContent(overlapBundle, [
+  'evt-slow-1',
+  'evt-slow-2',
+]);
+assert(
+  !overlapSelected.content.includes('sql_slow (391ms) ·') &&
+    !overlapSelected.content.includes('sql_slow (394ms) ·') &&
+    overlapSelected.lineCount === 2,
+  `overlapping context events should not append summary fallback line: ${overlapSelected.content}`
+);
+
 console.log('feedbackDiagnostics.test.ts passed');

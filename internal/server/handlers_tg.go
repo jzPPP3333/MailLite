@@ -74,7 +74,7 @@ func (s *Server) handleTestBark(w http.ResponseWriter, r *http.Request) {
 		ProxyURL:    mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -127,7 +127,7 @@ func (s *Server) handleTestNtfy(w http.ResponseWriter, r *http.Request) {
 		ProxyURL: mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -182,7 +182,7 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		ProxyURL: mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -241,7 +241,7 @@ func (s *Server) handleTranslateMessage(w http.ResponseWriter, r *http.Request) 
 
 	res, err := translate.TranslateTo(r.Context(), targetLang, detail.Subject, detail.TextBody, detail.HTMLBody, proxyUsed, detail.OTPCode, detail.VerifyURL)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 
@@ -265,7 +265,7 @@ func (s *Server) handleTGSendMail(w http.ResponseWriter, r *http.Request) {
 	}
 	summary, err := s.manager.SendMail(r.Context(), in)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, summary)
@@ -326,7 +326,7 @@ func (s *Server) handleTestTelegramBot(w http.ResponseWriter, r *http.Request) {
 		},
 	}, tgCfg)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

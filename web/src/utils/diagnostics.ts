@@ -193,14 +193,20 @@ export function buildSelectedDiagnosticsContent(
   const emittedLines = new Set<string>();
   for (const { ev } of picked) {
     const lines: string[] = [];
-    for (const rawLine of ev.context || []) {
+    const rawContext = Array.isArray(ev.context) ? ev.context : [];
+    for (const rawLine of rawContext) {
       const line = String(rawLine ?? '').replace(/\r$/, '');
       if (lines.length > 0 && lines[lines.length - 1] === line) continue;
       if (emittedLines.has(line)) continue;
       emittedLines.add(line);
       lines.push(line);
     }
-    if (lines.length === 0 && ev.summary && !emittedLines.has(ev.summary)) {
+    if (
+      rawContext.length === 0 &&
+      lines.length === 0 &&
+      ev.summary &&
+      !emittedLines.has(ev.summary)
+    ) {
       emittedLines.add(ev.summary);
       lines.push(ev.summary);
     }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +270,21 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
+}
+
+const statusClientClosedRequest = 499
+
+func isClientCanceledRequest(r *http.Request, err error) bool {
+	return r != nil && err != nil && errors.Is(r.Context().Err(), context.Canceled)
+}
+
+// writeUpstreamError 在客户端主动关闭/卸载窗口取消请求时返回 499，避免误判为 502 服务端错误污染诊断日志。
+func writeUpstreamError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	if isClientCanceledRequest(r, err) {
+		writeError(w, statusClientClosedRequest, "客户端已取消请求")
+		return
+	}
+	writeError(w, http.StatusBadGateway, msg)
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {

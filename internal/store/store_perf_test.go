@@ -537,3 +537,129 @@ func TestStorePerfNormalizationWritePaths(t *testing.T) {
 		t.Fatalf("非 INBOX 文件夹大小写应保留: got=%q err=%v", kept, err)
 	}
 }
+
+func TestReadOnlyDSNCoveringIndexAndTriageBundle(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "ro_dsn.db")
+	roDSN := buildReadOnlySQLiteDSN(dbPath)
+	parts := strings.SplitN(roDSN, "?", 2)
+	if len(parts) != 2 {
+		t.Fatalf("buildReadOnlySQLiteDSN 缺少查询参数: %s", roDSN)
+	}
+	values, err := url.ParseQuery(parts[1])
+	if err != nil {
+		t.Fatalf("解析只读 DSN 失败: %v", err)
+	}
+	pragmaSet := make(map[string]bool)
+	for _, p := range values["_pragma"] {
+		pragmaSet[p] = true
+	}
+	if !pragmaSet["query_only(ON)"] {
+		t.Fatalf("只读 DSN 应启用 query_only(ON)，实际=%v", values["_pragma"])
+	}
+	for _, forbidden := range []string{"journal_mode(WAL)", "wal_autocheckpoint(1000)"} {
+		if pragmaSet[forbidden] {
+			t.Fatalf("只读 DSN 不应包含写锁初始化 PRAGMA %s，实际=%v", forbidden, values["_pragma"])
+		}
+	}
+
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "tg_cover.db"), mustTestVault(t, dir))
+	if err != nil {
+		t.Fatalf("Open 失败: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateAccount(AccountInput{
+		Email:    "cover@example.com",
+		Provider: "custom",
+		IMAPHost: "imap.example.com",
+		IMAPPort: 993,
+		Password: "secret",
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	now := time.Now().UTC()
+	_, _, err = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         1,
+		Subject:     "Your login code is 492817",
+		FromName:    "GitHub",
+		FromAddress: "noreply@github.com",
+		ToAddress:   acc.Email,
+		ReceivedAt:  now,
+		TextBody:    "Your GitHub verification code is 492817",
+		OTPCode:     "492817",
+	})
+	if err != nil {
+		t.Fatalf("SaveMessage OTP 失败: %v", err)
+	}
+	_, _, err = st.SaveMessage(MessageInsert{
+		AccountID:   acc.ID,
+		Mailbox:     "INBOX",
+		UID:         2,
+		Subject:     "Weekly Digest Newsletter",
+		FromName:    "CrowdSec News",
+		FromAddress: "newsletter@mktg.crowdsec.net",
+		ToAddress:   acc.Email,
+		ReceivedAt:  now.Add(-time.Minute),
+		TextBody:    strings.Repeat("large newsletter body ", 500),
+		IsRead:      true,
+	})
+	if err != nil {
+		t.Fatalf("SaveMessage Feed 失败: %v", err)
+	}
+
+	rows, err := st.readDB.Query(`
+		EXPLAIN QUERY PLAN
+		WITH agg AS (
+			SELECT m.sender_key, COUNT(*),
+				COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN m.verify_url != '' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN m.direction = 'outbound' THEN 1 ELSE 0 END), 0),
+				COALESCE(SUM(CASE WHEN m.is_starred = 1 THEN 1 ELSE 0 END), 0),
+				MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_name) != '' THEN m.from_name ELSE '' END),
+				MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_address) != '' THEN m.from_address ELSE '' END),
+				MAX(printf('%s|%020d', COALESCE(m.received_at, ''), m.id))
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE m.is_deleted = 0 AND a.exclude_from_unified = 0 AND ` + sqlTGDefaultVisibleCondition("m") + `
+			GROUP BY m.sender_key
+		)
+		SELECT * FROM agg
+	`)
+	if err != nil {
+		t.Fatalf("EXPLAIN QUERY PLAN 失败: %v", err)
+	}
+	defer rows.Close()
+	usedCovering := false
+	var planDetails []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatalf("扫描执行计划失败: %v", err)
+		}
+		planDetails = append(planDetails, detail)
+		if strings.Contains(detail, "USING COVERING INDEX idx_messages_tg_agg_cover") {
+			usedCovering = true
+		}
+	}
+	if !usedCovering {
+		t.Fatalf("期望命中覆盖索引 idx_messages_tg_agg_cover，实际计划: %v", planDetails)
+	}
+
+	bundle, err := st.QueryTGThreadsView("sender", ThreadQuery{Limit: 50})
+	if err != nil {
+		t.Fatalf("QueryTGThreadsView 失败: %v", err)
+	}
+	plan, err := st.GetTGTriagePlan(0)
+	if err != nil {
+		t.Fatalf("GetTGTriagePlan 失败: %v", err)
+	}
+	if bundle.TriageCleanable == nil || *bundle.TriageCleanable != plan.TotalCleanable {
+		t.Fatalf("bundle.TriageCleanable=%v 应严格等于 plan.TotalCleanable=%d", bundle.TriageCleanable, plan.TotalCleanable)
+	}
+}

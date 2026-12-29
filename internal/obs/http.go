@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -232,12 +233,17 @@ func Middleware(opts HTTPOptions, next http.Handler) http.Handler {
 			slog.String("peer", peerIP(r.RemoteAddr)),
 			slog.String("ua", truncateRunes(r.UserAgent(), 80)),
 		}
-		if status >= http.StatusInternalServerError && strings.TrimSpace(meta.serverErrMsg) != "" {
+		clientCanceled := errors.Is(r.Context().Err(), context.Canceled)
+		if clientCanceled {
+			attrs = append(attrs, slog.Bool("client_canceled", true))
+		} else if status >= http.StatusInternalServerError && strings.TrimSpace(meta.serverErrMsg) != "" {
 			attrs = append(attrs, slog.String("err", Redact(meta.serverErrMsg)))
 		}
 
 		level := slog.LevelDebug
 		switch {
+		case clientCanceled:
+			level = slog.LevelDebug
 		case status >= http.StatusInternalServerError:
 			level = slog.LevelError
 		case status >= http.StatusBadRequest:

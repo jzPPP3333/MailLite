@@ -917,8 +917,9 @@ func (w *AccountWorker) loop(ctx context.Context) {
 			}
 		}
 
-		// 若长连接曾稳定运行后仅因代理/服务端空闲 EOF 回收（排除协议语法错误与频控拒绝），静默极速重连不标红报错
-		if time.Since(sessionStart) > 25*time.Second && isBenignDisconnect(err) && !isThrottleOrQuotaError(err) {
+		// 若长连接曾稳定运行后仅因代理/服务端空闲 EOF 回收或休眠唤醒半开死连接保活超时（排除协议语法错误与频控拒绝），静默极速重连不标红报错
+		if time.Since(sessionStart) > 25*time.Second && (isBenignDisconnect(err) || isEstablishedSessionIdleTimeout(err)) && !isThrottleOrQuotaError(err) {
+			slog.Debug("worker_idle_session_recycled", "account_id", acc.ID, "account", obs.MaskEmail(acc.Email), "err", err.Error())
 			select {
 			case <-ctx.Done():
 				return
@@ -1605,6 +1606,14 @@ func isBenignDisconnect(err error) bool {
 		strings.Contains(s, "connection reset") ||
 		strings.Contains(s, "broken pipe") ||
 		strings.Contains(s, "closed network connection")
+}
+
+// isEstablishedSessionIdleTimeout 判断已稳定建立的 IMAP 会话是否因休眠唤醒、网络切换或 NAT 半开回收触发保活读超时。
+func isEstablishedSessionIdleTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isEstablishedIMAPCommandTimeoutLower(strings.ToLower(err.Error()))
 }
 
 func isThrottleOrQuotaError(err error) bool {

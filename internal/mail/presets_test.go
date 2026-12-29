@@ -315,4 +315,32 @@ func TestComprehensiveProviderPresetsAndMXAutodiscover(t *testing.T) {
 	if !strings.Contains(overseasTimeout, "直连海外邮件服务器") || !strings.Contains(overseasTimeout, "代理") {
 		t.Fatalf("expected overseas direct timeout proxy guidance for iCloud, got: %s", overseasTimeout)
 	}
+
+	// 已建立 IMAP 会话后的 IDLE / tag 读取保活超时不应误报为“直连海外超时请配代理”
+	idleReadTimeoutErr := errors.New("进入 IMAP IDLE 失败: IMAP 命令响应超时 (15s): in response: cannot read tag: read tcp 172.18.0.1:54917->108.177.98.109:993: i/o timeout")
+	if !isEstablishedSessionIdleTimeout(idleReadTimeoutErr) {
+		t.Fatalf("expected established session idle timeout to be recognized")
+	}
+	idleHumanized := HumanizeError("gmail", "imap.gmail.com", "", idleReadTimeoutErr)
+	if strings.Contains(idleHumanized, "直连海外邮件服务器") || !strings.Contains(idleHumanized, "长连接保活响应超时") {
+		t.Fatalf("expected idle keepalive timeout message without direct-proxy false alarm, got: %s", idleHumanized)
+	}
+
+	// 建连/TLS 握手阶段经由本机 TUN 虚拟网卡 (172.18.0.1 / 198.18.0.1) 超时应准确指出 TUN 接管，而 Docker 容器源地址 172.18.0.2 保持常规直连判断
+	tunHandshakeErr := errors.New("TLS 握手失败: read tcp 172.18.0.1:56490->52.96.42.66:993: i/o timeout")
+	if isEstablishedSessionIdleTimeout(tunHandshakeErr) {
+		t.Fatalf("TLS handshake timeout must not be classified as established idle timeout")
+	}
+	tunHumanized := HumanizeError("outlook", "outlook.office365.com", "", tunHandshakeErr)
+	if !strings.Contains(tunHumanized, "TUN 虚拟网卡") || strings.Contains(tunHumanized, "直连海外邮件服务器") {
+		t.Fatalf("expected TUN virtual NIC timeout hint, got: %s", tunHumanized)
+	}
+	rfc2544TunHumanized := HumanizeError("gmail", "imap.gmail.com", "", errors.New("read tcp 198.18.0.1:51234->142.250.141.109:993: i/o timeout"))
+	if !strings.Contains(rfc2544TunHumanized, "TUN 虚拟网卡") {
+		t.Fatalf("expected 198.18.0.1 TUN detection, got: %s", rfc2544TunHumanized)
+	}
+	dockerSrcHumanized := HumanizeError("gmail", "imap.gmail.com", "", errors.New("read tcp 172.18.0.2:51234->142.250.141.109:993: i/o timeout"))
+	if !strings.Contains(dockerSrcHumanized, "直连海外邮件服务器") {
+		t.Fatalf("expected Docker container bridge 172.18.0.2 to keep direct overseas guidance, got: %s", dockerSrcHumanized)
+	}
 }

@@ -929,6 +929,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         });
         if (seq !== threadsReqSeqRef.current) return;
         setOtpBot(res.otp_bot || INITIAL_OTP_BOT);
+        if (typeof res.triage_cleanable === 'number') {
+          setTriageBadgeCount(res.triage_cleanable);
+        } else {
+          void refreshTriageBadge();
+        }
         if (res.archived) setArchivedSummary(res.archived);
         if (res.mode === 'sender' && res.category_counts) setCategoryCounts(res.category_counts);
         if (res.custom_folders) {
@@ -1026,7 +1031,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
       }
     },
-    [viewMode, accountScopeId, activeFolderId, folder, groupSortMode, viewingArchived, debouncedSearch, mergeKnownSenders]
+    [viewMode, accountScopeId, activeFolderId, folder, groupSortMode, viewingArchived, debouncedSearch, mergeKnownSenders, refreshTriageBadge]
   );
 
   const handleLoadMoreThreads = useCallback(
@@ -1340,10 +1345,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     consumedWarmTGRef.current = false;
     loadThreads(useSilent);
   }, [loadThreads]);
-
-  useEffect(() => {
-    refreshTriageBadge();
-  }, [refreshTriageBadge]);
 
   const activeChatIdentity = useMemo(() => getChatIdentity(activeChat), [activeChat]);
 
@@ -2484,7 +2485,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         ? new Set(res.archivedSenderKeys)
         : undefined
     );
-    refreshTriageBadge();
     if (activeChat) loadChatMessages(activeChat, true, 0);
 
     const parts: string[] = [];
@@ -2525,7 +2525,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       streamCacheRef.current.clear();
       loadOverview();
       loadThreads(true);
-      refreshTriageBadge();
       if (activeChatRef.current) loadChatMessages(activeChatRef.current, true, 0);
     } catch {
       // ignore
@@ -2583,7 +2582,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     }
     loadOverview();
     loadThreads(true);
-    refreshTriageBadge();
   });
 
   const handleBatchSenderPrefs = useStableCallback(
@@ -2645,7 +2643,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         }
         loadOverview();
         loadThreads(true);
-        refreshTriageBadge();
         showUndoToast(
           {
             message,
@@ -2983,7 +2980,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       setUnreadBanner(null);
       loadOverview();
       loadThreads(true);
-      refreshTriageBadge();
       showQuickToast(
         affected > 0
           ? tr(`已将 ${affected} 封邮件标为已读`, `Marked ${affected} emails as read`)
@@ -3677,7 +3673,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onSaved={() => {
           loadOverview();
           loadThreads(true);
-          refreshTriageBadge();
           if (activeChat) loadChatMessages(activeChat, true, 0);
         }}
       />
@@ -3689,7 +3684,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         onAccountsChanged={() => {
           loadOverview();
           loadThreads(true);
-          refreshTriageBadge();
           if (activeChat) loadChatMessages(activeChat, true, 0);
         }}
         onClose={() => setSettingsOpen(false)}

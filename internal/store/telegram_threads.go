@@ -610,6 +610,8 @@ func (s *Store) scanSenderThreads(
 	var otpBot OTPBotSummary
 	var arch ArchivedSummary
 	var counts CategoryCounts
+	seenFeedsTotal := 0
+	triageFeedCount := 0
 	catFilter := strings.ToLower(strings.TrimSpace(q.Category))
 	filtered := make([]SenderThread, 0)
 
@@ -648,6 +650,18 @@ func (s *Store) scanSenderThreads(
 			!IsOfficialFeedbackAddress(t.SenderAddress) {
 			t.CustomName = customName
 			t.SenderName = customName
+		}
+
+		normOverride := strings.ToLower(strings.TrimSpace(rawOverride))
+		if normOverride != "people" && normOverride != "feeds" {
+			normOverride = ""
+		}
+		cat := InferSenderCategory(t.SenderKey, addrForInfer, normOverride, t.OTPCount, verifyCount, t.OutboundCount)
+		if collectSidebar && !isBlocked && !isArchived && cat == "feeds" {
+			seenFeedsTotal++
+			if seenFeedsTotal <= 300 && pinned == 0 && t.StarredCount == 0 && triageFeedCount < 50 {
+				triageFeedCount++
+			}
 		}
 
 		folderIDs := make([]int64, 0)
@@ -690,16 +704,13 @@ func (s *Store) scanSenderThreads(
 		}
 
 		t.FolderIDs = folderIDs
-		normOverride := strings.ToLower(strings.TrimSpace(rawOverride))
-		if normOverride == "people" || normOverride == "feeds" {
-			t.CategoryOverride = normOverride
-		}
+		t.CategoryOverride = normOverride
 		normSceneOv := strings.ToLower(strings.TrimSpace(rawSceneOverride))
 		if IsValidScene(normSceneOv) {
 			t.SceneOverride = normSceneOv
 		}
 
-		t.Category = InferSenderCategory(t.SenderKey, addrForInfer, t.CategoryOverride, t.OTPCount, verifyCount, t.OutboundCount)
+		t.Category = cat
 		t.Scene = InferSenderScene(t.SenderKey, t.SenderName, addrForInfer, t.LastSubject, t.Category, t.SceneOverride, t.OTPCount, verifyCount)
 		t.IsPinned = pinned != 0
 		t.IsMuted = muted != 0
@@ -749,14 +760,21 @@ func (s *Store) scanSenderThreads(
 		s.hydrateCrossAccountIDs(paged, cond, q.AccountID)
 	}
 
+	var triageCleanable *int
+	if collectSidebar {
+		cleanable := otpBot.UnreadCount + triageFeedCount
+		triageCleanable = &cleanable
+	}
+
 	return &TGThreadsBundle{
-		Mode:           "sender",
-		Senders:        paged,
-		Total:          total,
-		OTPBot:         otpBot,
-		Archived:       arch,
-		CategoryCounts: counts,
-		CustomFolders:  exportCustomFoldersFromSnapshots(snaps),
+		Mode:            "sender",
+		Senders:         paged,
+		Total:           total,
+		OTPBot:          otpBot,
+		Archived:        arch,
+		CategoryCounts:  counts,
+		CustomFolders:   exportCustomFoldersFromSnapshots(snaps),
+		TriageCleanable: triageCleanable,
 	}, nil
 }
 

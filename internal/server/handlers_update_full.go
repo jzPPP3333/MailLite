@@ -65,7 +65,7 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 		DataDir:  dataDir,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	s.sanitizeReleaseCheckForClient(r, res)
@@ -103,7 +103,7 @@ func (s *Server) handleStageUpdate(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	if staged != nil && s.hub != nil {
@@ -161,7 +161,7 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 
