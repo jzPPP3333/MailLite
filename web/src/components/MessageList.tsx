@@ -47,6 +47,8 @@ import {
   FolderPlus,
   Folder,
   Languages,
+  Clock,
+  RotateCcw,
 } from 'lucide-react';
 import {
   copyText,
@@ -102,6 +104,11 @@ import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
 import { formatLocalizedRelativeTime } from '../utils/time';
 import { formatOtpDisplayCode } from '../utils/classicScope';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
+import {
+  formatSnoozeRemainingLabel,
+  formatUnixDateTime,
+  snoozeIsActive,
+} from '../utils/actionsHelpers';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import {
   formatMailTimeBucketLabel,
@@ -178,6 +185,12 @@ interface MessageListProps {
   onReplyMessage?: (msg: MessageSummary) => void;
   onReplyAllMessage?: (msg: MessageSummary) => void;
   onForwardMessage?: (msg: MessageSummary) => void;
+  /** 行动快捷操作：稍后处理 (H) / 转为待办 (T) / 加入日程 */
+  onSnoozeMessage?: (msg: MessageSummary) => void;
+  onConvertToTask?: (msg: MessageSummary) => void;
+  onAddToCalendar?: (msg: MessageSummary) => void;
+  /** 稍后处理列表行内一键提前回流 */
+  onClearSnooze?: (msg: MessageSummary) => void;
   onComposeToContact?: (email: string) => void;
   onBatchAction?: (
     action: 'mark_read' | 'mark_unread' | 'star' | 'unstar' | 'delete',
@@ -267,6 +280,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   onReplyMessage,
   onReplyAllMessage,
   onForwardMessage,
+  onSnoozeMessage,
+  onConvertToTask,
+  onAddToCalendar,
+  onClearSnooze,
   onComposeToContact,
   onBatchAction,
   onBatchSenderPrefAction,
@@ -3303,6 +3320,29 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                   </span>
                                 )
                               )}
+                              {msg.snoozed_until &&
+                                msg.snoozed_until > 0 &&
+                                (snoozeIsActive(msg.snoozed_until, Date.now()) ||
+                                  selectedFilter === 'snoozed') && (
+                                  <span
+                                    title={
+                                      msg.snooze_note
+                                        ? `${formatUnixDateTime(msg.snoozed_until)} · ${msg.snooze_note}`
+                                        : formatUnixDateTime(msg.snoozed_until)
+                                    }
+                                    data-snooze-pill="1"
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-[0.5px] rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-200 text-[10px] font-semibold shrink-0 tabular-nums"
+                                  >
+                                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                                    <span>
+                                      {formatSnoozeRemainingLabel(
+                                        msg.snoozed_until,
+                                        Date.now(),
+                                        isEn
+                                      )}
+                                    </span>
+                                  </span>
+                                )}
                             </div>
 
                             <span
@@ -3369,6 +3409,20 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                   }`}
                                 />
                               </button>
+
+                              {onClearSnooze && msg.snoozed_until && msg.snoozed_until > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => onClearSnooze(msg)}
+                                  title={tr('提前回流（立即恢复收件）', 'Return now (restore to inbox)')}
+                                  aria-label={tr('提前回流', 'Return now')}
+                                  data-clear-snooze="1"
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md text-[10.5px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-500/15 dark:hover:bg-amber-500/20 transition-colors cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>{tr('提前回流', 'Return now')}</span>
+                                </button>
+                              )}
 
                               {onDeleteMessage && (
                                 <button
@@ -3520,6 +3574,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           accounts={accounts}
           onClose={() => setMsgCtxMenu(null)}
           onOpenMessage={onSelectMessage}
+          onSnoozeMessage={onSnoozeMessage}
+          onConvertToTask={onConvertToTask}
+          onAddToCalendar={onAddToCalendar}
           onReply={onReplyMessage}
           onReplyAll={onReplyAllMessage}
           onForward={onForwardMessage}

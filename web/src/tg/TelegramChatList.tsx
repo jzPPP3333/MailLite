@@ -13,6 +13,7 @@ import {
   Folder,
   FolderPlus,
   KeyRound,
+  ListTodo,
   Loader2,
   PanelLeft,
   PanelLeftOpen,
@@ -129,6 +130,10 @@ export type ActiveChatTarget =
     }
   | { kind: 'channel'; accountId: number };
 
+/** 行动助手 Bot 虚拟会话：仅存在于 TeleMail 应用内部，不传给既有对话/回复组件，避免破坏其窄联合类型 */
+export type TelegramActionBotTarget = { kind: 'action_bot' };
+export type TelegramActiveChatTarget = ActiveChatTarget | TelegramActionBotTarget;
+
 interface TelegramChatListProps {
   viewMode: TGViewMode;
   categoryCounts: TGCategoryCounts;
@@ -150,7 +155,7 @@ interface TelegramChatListProps {
   channels: ChannelThread[];
   otpBot: OTPBotSummary;
   triageBadgeCount: number;
-  activeChat: ActiveChatTarget | null;
+  activeChat: TelegramActiveChatTarget | null;
   searchQuery: string;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   loading: boolean;
@@ -181,8 +186,14 @@ interface TelegramChatListProps {
   onOpenPalette: () => void;
   onOpenTriage: () => void;
   onRefreshTriage?: () => void;
-  onSelectChat: (chat: ActiveChatTarget) => void;
-  onPrefetchChat?: (chat: ActiveChatTarget) => void;
+  onSelectChat: (chat: TelegramActiveChatTarget) => void;
+  onPrefetchChat?: (chat: TelegramActiveChatTarget) => void;
+  actionBotCounts?: {
+    tasks_open?: number;
+    snoozed?: number;
+    upcoming_events?: number;
+    upcoming_meetings?: number;
+  };
   onLoadMoreThreads?: (manual?: boolean) => void;
   onPrefAction: (senderKey: string, action: TGPrefAction) => void;
   onMarkSenderRead: (senderKey: string) => void;
@@ -265,6 +276,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onRefreshTriage,
   onSelectChat,
   onPrefetchChat,
+  actionBotCounts,
   onLoadMoreThreads,
   onPrefAction,
   onMarkSenderRead,
@@ -2543,12 +2555,12 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               otpBotPinned={otpBotPinned}
               hasExpandableDialogs={hasPinnedDialogsDock}
               autoCompacted={hasPinnedDialogsDock && pinnedStripCollapsed}
-              activeChat={activeChat}
+              activeChat={activeChat as ActiveChatTarget | null}
               open={expandedPinnedRailOpen}
               ariaHidden={!pinnedRailOpen}
               onToggleCollapse={handleTogglePinnedDockMode}
-              onSelectChat={onSelectChat}
-              onPrefetchChat={onPrefetchChat}
+              onSelectChat={onSelectChat as (chat: ActiveChatTarget) => void}
+              onPrefetchChat={onPrefetchChat as ((chat: ActiveChatTarget) => void) | undefined}
               onOpenContextMenu={openContextMenu}
               onOpenOTPBotContextMenu={
                 onToggleOTPBotPinned ? openOTPBotContextMenu : undefined
@@ -2571,6 +2583,54 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             onScroll={handleListScroll}
             className="tg-pane-list-scroll pane-quiet-scrollbar relative w-full min-w-0 max-w-full flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-1.5 pb-[calc(4rem+env(safe-area-inset-bottom,0px))]"
           >
+            {/* 置顶：行动助手 Bot（待办 / 日程 / 会议 / 稍后处理原生融合入口） */}
+            {viewMode === 'sender' && (() => {
+              const actionSelected = activeChat?.kind === 'action_bot';
+              const totalTasks = actionBotCounts?.tasks_open ?? 0;
+              const totalEvents = Math.max(
+                actionBotCounts?.upcoming_events ?? 0,
+                actionBotCounts?.upcoming_meetings ?? 0
+              );
+              const totalSnoozed = actionBotCounts?.snoozed ?? 0;
+              return (
+                <button
+                  type="button"
+                  data-tg-action-bot-row="1"
+                  data-selected={actionSelected ? '1' : '0'}
+                  onPointerDown={(e) => {
+                    if (e.button === 0 && !actionSelected) {
+                      onPrefetchChat?.({ kind: 'action_bot' });
+                    }
+                  }}
+                  onClick={() => onSelectChat({ kind: 'action_bot' })}
+                  title={tr('行动助手 Bot · 待办 / 日程 / 会议 / 稍后处理', 'Action Assistant Bot · Tasks / Calendar / Meetings / Snoozed')}
+                  className={`group w-full mb-1.5 px-2.5 py-2 rounded-[12px] flex items-center gap-2.5 text-left transition-colors cursor-pointer border ${
+                    actionSelected
+                      ? 'bg-tg-accent/10 border-tg-accent/35 dark:bg-tg-accent/16 dark:border-tg-accent/40'
+                      : 'bg-white/65 hover:bg-white border-black/[0.06] dark:bg-white/[0.04] dark:hover:bg-white/[0.075] dark:border-white/[0.07]'
+                  }`}
+                >
+                  <span className="w-9 h-9 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
+                    <ListTodo className="w-4.5 h-4.5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-semibold truncate text-[#18181B] dark:text-tg-text">
+                        {tr('行动助手', 'Action Assistant')}
+                      </span>
+                      <span className="text-[10px] font-mono opacity-55 shrink-0">BOT</span>
+                    </span>
+                    <span className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 dark:text-tg-muted">
+                      <span className="tabular-nums">{tr(`待办 ${totalTasks}`, `${totalTasks} tasks`)}</span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">{tr(`日程 ${totalEvents}`, `${totalEvents} events`)}</span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">{tr(`稍后 ${totalSnoozed}`, `${totalSnoozed} snoozed`)}</span>
+                    </span>
+                  </span>
+                </button>
+              );
+            })()}
             {leavingStreamSnapshot && leavingStreamSnapshot.rows.length > 0 && (
               <div
                 aria-hidden="true"

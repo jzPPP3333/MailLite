@@ -23,6 +23,9 @@ import {
   Reply,
   ReplyAll,
   RotateCcw,
+  Clock,
+  ListTodo,
+  CalendarPlus,
   ShieldCheck,
   Star,
   Trash2,
@@ -136,6 +139,12 @@ interface ClassicMessageContextMenuProps {
   onSelectForBatch?: (msg: MessageSummary) => void;
   onCopyText: (text: string, toastLabel: string) => void;
   onDelete: (msg: MessageSummary) => void;
+  /** 行动快捷项：稍后处理 (H) */
+  onSnoozeMessage?: (msg: MessageSummary) => void;
+  /** 行动快捷项：转为待办 (T) */
+  onConvertToTask?: (msg: MessageSummary) => void;
+  /** 行动快捷项：加入日程 */
+  onAddToCalendar?: (msg: MessageSummary) => void;
 }
 
 const ESTIMATED_MSG_MENU_WIDTH = 240;
@@ -166,6 +175,9 @@ export const ClassicMessageContextMenu: React.FC<
   onSelectForBatch,
   onCopyText,
   onDelete,
+  onSnoozeMessage,
+  onConvertToTask,
+  onAddToCalendar,
 }) => {
   const { tr } = useI18n();
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -408,6 +420,62 @@ export const ClassicMessageContextMenu: React.FC<
           </span>
           <span className={kbdCls}>F</span>
         </button>
+      )}
+
+      {(onSnoozeMessage || onConvertToTask || onAddToCalendar) && (
+        <>
+          <div className={sepCls} />
+          {onSnoozeMessage && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onSnoozeMessage(msg);
+                onClose();
+              }}
+              className={itemCls}
+            >
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <Clock className={iconCls} />
+                <span className="truncate">{tr('稍后处理', 'Snooze')}</span>
+              </span>
+              <span className={kbdCls}>H</span>
+            </button>
+          )}
+          {onConvertToTask && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onConvertToTask(msg);
+                onClose();
+              }}
+              className={itemCls}
+            >
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <ListTodo className={iconCls} />
+                <span className="truncate">{tr('转为待办', 'Convert to task')}</span>
+              </span>
+              <span className={kbdCls}>T</span>
+            </button>
+          )}
+          {onAddToCalendar && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onAddToCalendar(msg);
+                onClose();
+              }}
+              className={itemCls}
+            >
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <CalendarPlus className={iconCls} />
+                <span className="truncate">{tr('加入日程', 'Add to calendar')}</span>
+              </span>
+            </button>
+          )}
+        </>
       )}
 
       <div className={sepCls} />

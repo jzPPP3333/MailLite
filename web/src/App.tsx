@@ -30,6 +30,8 @@ import {
 } from './api/client';
 import { Sidebar } from './components/Sidebar';
 import { MessageList } from './components/MessageList';
+import { ClassicActionCenterPane } from './components/actions/ClassicActionCenterPane';
+import { ActionSnoozePopover } from './components/actions/ActionSnoozePopover';
 import {
   MessageDetail,
   type MailTranslationPatch,
@@ -113,6 +115,13 @@ import {
 } from './utils/officialFeedback';
 import { findMatchingSavedSearch } from './utils/savedSearchMatch';
 import { resolveSidebarDisplayCounts } from './utils/classicScope';
+import {
+  buildTaskTitleFromMessage,
+  computeDefaultCalendarSlot,
+  isActionCenterFilter,
+  isActionFilter,
+  subscribeActionsChanged,
+} from './utils/actionsHelpers';
 import { resolveClassicLayoutShortcutDigit } from './utils/classicLayoutPrefs';
 import {
   isEditableEventTarget,
@@ -209,6 +218,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const [selectedFilter, setSelectedFilter] = useState<MailFilter>('all');
   const [selectedAccountId, setSelectedAccountId] = useState<number>(0);
+  /** 行动类数据（待办/日程/会议/稍后处理）外部刷新信号：SSE actions_changed 或任意本地行动变更后自增 */
+  const [actionRefreshTick, setActionRefreshTick] = useState(0);
+  const [snoozeModal, setSnoozeModal] = useState<{
+    messageId: number;
+    subject?: string;
+    snoozedUntil?: number;
+    note?: string;
+  } | null>(null);
   const [customFolders, setCustomFolders] = useState<TGCustomFolder[]>(
     () => initialWarmTG?.response?.custom_folders ?? []
   );
@@ -870,6 +887,17 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const loadMessages = useCallback(
     async (resetOffset = true, currentLen = 0, silent = false) => {
+      if (isActionCenterFilter(selectedFilter)) {
+        // 行动中心（待办/日程/会议）接管中栏时不请求邮件列表
+        listReqSeqRef.current += 1;
+        loadingMoreRef.current = false;
+        messagesRef.current = [];
+        setMessages([]);
+        setTotalMessages(0);
+        setLoadingList(false);
+        setLoadingMore(false);
+        return;
+      }
       if (!resetOffset && loadingMoreRef.current) return;
       const seq = ++listReqSeqRef.current;
       if (resetOffset) {
@@ -1139,6 +1167,21 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     };
   }, []);
 
+  // 监听 SSE actions_changed：实时刷新概览计数、当前行动面板与稍后处理列表
+  const handleActionDataChanged = useCallback(() => {
+    setActionRefreshTick((t) => t + 1);
+    void loadOverview(filterRef.current.selectedAccountId);
+  }, [loadOverview]);
+  useEffect(() => {
+    return subscribeActionsChanged(() => {
+      setActionRefreshTick((t) => t + 1);
+      void loadOverview(filterRef.current.selectedAccountId);
+      if (filterRef.current.selectedFilter === 'snoozed') {
+        void loadMessagesRef.current(true, 0, true).catch(() => null);
+      }
+    });
+  }, [loadOverview]);
+
   useMailboxSSE({
     onConnectionChange: setSseConnected,
     onReconnect: () => {
@@ -1383,12 +1426,105 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       setSelectedAccountId(accountId);
       setActiveFolderId(0);
       setActiveContact(null);
-      if (filter === 'feedback' || filter === 'spam' || filter === 'sent') {
+      if (
+        filter === 'feedback' ||
+        filter === 'spam' ||
+        filter === 'sent' ||
+        isActionFilter(filter)
+      ) {
         setListViewMode('messages');
       }
       setMobileReading(false);
     },
     []
+  );
+
+  const openSnoozeForMessage = useCallback(
+    (
+      messageId: number,
+      subject?: string,
+      snoozedUntil?: number,
+      note?: string
+    ) => {
+      if (!messageId || messageId <= 0) return;
+      setSnoozeModal({ messageId, subject, snoozedUntil, note });
+    },
+    []
+  );
+
+  const handleClearSnoozeMessage = useCallback(
+    async (messageId: number, summary?: Pick<MessageSummary, 'snoozed_until' | 'snooze_note'>) => {
+      if (!messageId || messageId <= 0) return;
+      try {
+        await api.clearMessageSnooze(messageId);
+        setActionRefreshTick((t) => t + 1);
+        const cleared = { snoozed_until: 0, snooze_note: '' } as const;
+        setDetail((prev) =>
+          prev && prev.id === messageId ? ({ ...prev, ...cleared } as MessageDetailType) : prev
+        );
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, ...cleared } : m))
+        );
+        void loadMessagesRef.current(true, 0, true).catch(() => null);
+        void loadOverview(filterRef.current.selectedAccountId);
+        showSentToast(tr('已恢复收件', 'Returned to inbox'));
+      } catch (e: unknown) {
+        showSentToast(
+          e instanceof Error && e.message
+            ? e.message
+            : tr('提前回流失败', 'Failed to return message')
+        );
+      }
+      void summary;
+    },
+    [loadOverview, showSentToast, tr]
+  );
+
+  const handleConvertMessageToTask = useCallback(
+    async (summary: Pick<MessageSummary, 'id' | 'subject'>) => {
+      if (!summary || !summary.id) return;
+      try {
+        await api.createTask({
+          message_id: summary.id,
+          title: buildTaskTitleFromMessage(summary.subject, isEn),
+        });
+        setActionRefreshTick((t) => t + 1);
+        void loadOverview(filterRef.current.selectedAccountId);
+        showSentToast(tr('已转为待办', 'Converted to task'));
+      } catch (e: unknown) {
+        showSentToast(
+          e instanceof Error && e.message
+            ? e.message
+            : tr('转为待办失败', 'Failed to create task')
+        );
+      }
+    },
+    [isEn, loadOverview, showSentToast, tr]
+  );
+
+  const handleAddMessageToCalendar = useCallback(
+    async (summary: Pick<MessageSummary, 'id' | 'subject'>) => {
+      if (!summary || !summary.id) return;
+      const slot = computeDefaultCalendarSlot(Date.now());
+      try {
+        await api.createCalendarEvent({
+          message_id: summary.id,
+          title: buildTaskTitleFromMessage(summary.subject, isEn),
+          start_at: slot.start_at,
+          end_at: slot.end_at,
+        });
+        setActionRefreshTick((t) => t + 1);
+        void loadOverview(filterRef.current.selectedAccountId);
+        showSentToast(tr('已加入日程', 'Added to calendar'));
+      } catch (e: unknown) {
+        showSentToast(
+          e instanceof Error && e.message
+            ? e.message
+            : tr('加入日程失败', 'Failed to add to calendar')
+        );
+      }
+    },
+    [isEn, loadOverview, showSentToast, tr]
   );
 
   const handleSelectFolder = useCallback((folderId: number) => {
@@ -1504,6 +1640,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         cur.selectedFilter === 'unread' ||
         cur.selectedFilter === 'sent' ||
         cur.selectedFilter === 'spam' ||
+        isActionFilter(cur.selectedFilter) ||
         (cur.selectedFilter === 'otp' && !full.otp_code) ||
         (cur.selectedFilter === 'starred' && !full.is_starred)
       ) {
@@ -3353,6 +3490,22 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             return;
           }
 
+          if (lowKey === 'h' && currentSummary) {
+            ev.preventDefault();
+            openSnoozeForMessage(
+              currentSummary.id,
+              currentSummary.subject,
+              (currentSummary as MessageSummary).snoozed_until,
+              (currentSummary as MessageSummary).snooze_note
+            );
+            return;
+          }
+          if (lowKey === 't' && currentSummary) {
+            ev.preventDefault();
+            void handleConvertMessageToTask(currentSummary);
+            return;
+          }
+
           if (!IS_LITE_EDITION) {
             if (lowKey === 'c') {
               ev.preventDefault();
@@ -3735,6 +3888,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           return tr('垃圾邮件', 'Spam');
         case 'feedback':
           return tr('官方反馈 Bot', 'Feedback Bot');
+        case 'tasks':
+          return tr('待办', 'Tasks');
+        case 'calendar':
+          return tr('日程', 'Calendar');
+        case 'meetings':
+          return tr('会议', 'Meetings');
+        case 'snoozed':
+          return tr('稍后处理', 'Snoozed');
         default:
           return tr('全部收件', 'Inbox');
       }
@@ -3941,6 +4102,19 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           mobileReading ? 'hidden md:flex' : 'flex'
         } w-full md:w-auto h-full shrink-0 relative`}
       >
+        {isActionCenterFilter(selectedFilter) ? (
+          <ClassicActionCenterPane
+            filter={selectedFilter as 'tasks' | 'calendar' | 'meetings'}
+            accountId={selectedAccountId}
+            layoutStyle={classicLayoutStyle}
+            listWidth={listWidth}
+            refreshTick={actionRefreshTick}
+            onOpenMessageById={(id) => void focusMessageById(id)}
+            onChanged={handleActionDataChanged}
+            onOpenMobileMenu={handleOpenMobileMenu}
+            onOpenPalette={handleOpenPalette}
+          />
+        ) : (
         <MessageList
           messages={messages}
           total={totalMessages}
@@ -3986,6 +4160,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onReplyMessage={!IS_LITE_EDITION ? handleListReply : undefined}
           onReplyAllMessage={!IS_LITE_EDITION ? handleListReplyAll : undefined}
           onForwardMessage={!IS_LITE_EDITION ? handleListForward : undefined}
+          onSnoozeMessage={(m) =>
+            openSnoozeForMessage(m.id, m.subject, m.snoozed_until, m.snooze_note)
+          }
+          onConvertToTask={(m) => void handleConvertMessageToTask(m)}
+          onAddToCalendar={(m) => void handleAddMessageToCalendar(m)}
+          onClearSnooze={(m) => void handleClearSnoozeMessage(m.id, m)}
           onComposeToContact={!IS_LITE_EDITION ? handleComposeToContact : undefined}
           onMarkAllRead={handleMarkAllRead}
           markingAllRead={markingAllRead}
@@ -4024,6 +4204,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onChangeContactSortMode={setContactSortMode}
           senderThreadByKey={senderThreadByKey}
         />
+        )}
         {/* 桌面端中栏与右栏交界隐形拖拽调宽热区（平时完全透明，悬停轻柔提示，支持双击恢复默认宽度） */}
         <PaneResizeHandle
           anchor="left"
@@ -4119,6 +4300,25 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             onForward={!IS_LITE_EDITION ? handleDetailForward : undefined}
             onViewContactMessages={handleViewContactMessages}
             onUnblockSender={handleUnblockSender}
+            onOpenSnooze={(id) => {
+              const d = detail && detail.id === id ? detail : null;
+              openSnoozeForMessage(
+                id,
+                d?.subject,
+                (d as MessageSummary | null)?.snoozed_until,
+                (d as MessageSummary | null)?.snooze_note
+              );
+            }}
+            onClearSnooze={(id) => handleClearSnoozeMessage(id)}
+            onConvertToTask={(id) => {
+              const target = detail && detail.id === id ? detail : messages.find((m) => m.id === id);
+              if (target) void handleConvertMessageToTask(target);
+            }}
+            onAddToCalendar={(id) => {
+              const target = detail && detail.id === id ? detail : messages.find((m) => m.id === id);
+              if (target) void handleAddMessageToCalendar(target);
+            }}
+            actionRefreshTick={actionRefreshTick}
           />
         )}
       </div>
@@ -4356,6 +4556,50 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         open={updateModalOpen}
         onClose={() => setUpdateModalOpen(false)}
       />
+
+      {snoozeModal && (
+        <ActionSnoozePopover
+          open={Boolean(snoozeModal)}
+          messageId={snoozeModal.messageId}
+          messageSubject={snoozeModal.subject}
+          currentSnoozedUntil={snoozeModal.snoozedUntil}
+          currentSnoozeNote={snoozeModal.note}
+          onClose={() => setSnoozeModal(null)}
+          onDone={(res) => {
+            const target = snoozeModal;
+            setSnoozeModal(null);
+            setActionRefreshTick((t) => t + 1);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === target.messageId
+                  ? {
+                      ...m,
+                      snoozed_until: res.snoozedUntil,
+                      snooze_note: res.cleared ? '' : target.note || '',
+                    }
+                  : m
+              )
+            );
+            setDetail((prev) =>
+              prev && prev.id === target.messageId
+                ? ({
+                    ...prev,
+                    snoozed_until: res.snoozedUntil,
+                    snooze_note: res.cleared ? '' : target.note || '',
+                  } as MessageDetailType)
+                : prev
+            );
+            void loadMessagesRef.current(true, 0, true).catch(() => null);
+            void loadOverview(filterRef.current.selectedAccountId);
+            showSentToast(
+              res.cleared
+                ? tr('已恢复收件', 'Returned to inbox')
+                : tr('已稍后处理', 'Snoozed')
+            );
+          }}
+          onError={(msg) => showSentToast(msg)}
+        />
+      )}
     </div>
   );
 };
