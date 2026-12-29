@@ -857,6 +857,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     ]
   );
 
+  const loadContactsRef = useRef(loadContacts);
+  loadContactsRef.current = loadContacts;
+
   const handleLoadMoreContacts = useCallback(() => {
     if (contactsLoading || contactsLoadingMoreRef.current || contactsExhausted) return;
     if (contactsRef.current.length >= contactsTotal) return;
@@ -1142,8 +1145,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       clearWarmWorkbenchCache();
       detailCacheRef.current.clear();
       clearClassicThreadCache();
+      contactsLoadedScopeRef.current = '';
+      messagesLoadedScopeRef.current = '';
+      setThreadRefreshToken((t) => t + 1);
       void loadOverview(filterRef.current.selectedAccountId);
-      loadMessagesRef.current(true, 0, true).catch(() => null);
+      if (filterRef.current.listViewMode === 'contacts') {
+        loadContactsRef.current(true, true).catch(() => null);
+      } else {
+        loadMessagesRef.current(true, 0, true).catch(() => null);
+      }
     },
     onOverviewCounts: (nextGlobalCounts) => {
       setCounts(nextGlobalCounts);
@@ -1183,16 +1193,27 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       const cur = filterRef.current;
       const accId = Number(payload.account_id || 0);
       if (cur.selectedAccountId === 0 || cur.selectedAccountId === accId) {
+        const refreshCurrentListAndThread = () => {
+          clearClassicThreadCache();
+          contactsLoadedScopeRef.current = '';
+          messagesLoadedScopeRef.current = '';
+          setThreadRefreshToken((t) => t + 1);
+          if (filterRef.current.listViewMode === 'contacts') {
+            loadContactsRef.current(true, true).catch(() => null);
+          } else {
+            loadMessagesRef.current(true, 0, true).catch(() => null);
+          }
+        };
         if (payload.done) {
           if (historyRefreshTimerRef.current) {
             clearTimeout(historyRefreshTimerRef.current);
             historyRefreshTimerRef.current = null;
           }
-          loadMessagesRef.current(true, 0, true).catch(() => null);
+          refreshCurrentListAndThread();
         } else if (!historyRefreshTimerRef.current) {
           historyRefreshTimerRef.current = setTimeout(() => {
             historyRefreshTimerRef.current = null;
-            loadMessagesRef.current(true, 0, true).catch(() => null);
+            refreshCurrentListAndThread();
           }, 2000);
         }
       }
@@ -1245,9 +1266,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         void loadFolders(cur.selectedAccountId);
       }
       if (cur.listViewMode === 'contacts') {
+        messagesLoadedScopeRef.current = '';
         void loadContacts(true, true);
         return;
       }
+      contactsLoadedScopeRef.current = '';
 
       if (cur.activeContact) {
         const incomingSenderKey = (
@@ -2533,7 +2556,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     setSyncingAll(true);
     try {
       await api.syncAll();
-      await Promise.all([loadOverview(), loadMessages(true, 0)]);
+      clearClassicThreadCache();
+      contactsLoadedScopeRef.current = '';
+      messagesLoadedScopeRef.current = '';
+      setThreadRefreshToken((t) => t + 1);
+      await Promise.all([
+        loadOverview(),
+        filterRef.current.listViewMode === 'contacts'
+          ? loadContactsRef.current(true, true)
+          : loadMessages(true, 0),
+      ]);
     } finally {
       setTimeout(() => setSyncingAll(false), 500);
     }
@@ -2544,7 +2576,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       setSyncingAccountId(id);
       try {
         await api.syncAccount(id);
-        await Promise.all([loadOverview(), loadMessages(true, 0)]);
+        clearClassicThreadCache();
+        contactsLoadedScopeRef.current = '';
+        messagesLoadedScopeRef.current = '';
+        setThreadRefreshToken((t) => t + 1);
+        await Promise.all([
+          loadOverview(),
+          filterRef.current.listViewMode === 'contacts'
+            ? loadContactsRef.current(true, true)
+            : loadMessages(true, 0),
+        ]);
       } finally {
         setTimeout(() => {
           setSyncingAccountId((prev) => (prev === id ? null : prev));
@@ -3052,8 +3093,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const handleComposeSent = useCallback(
     (_sent?: MessageSummary) => {
       clearClassicThreadCache();
+      contactsLoadedScopeRef.current = '';
+      messagesLoadedScopeRef.current = '';
       loadOverview();
-      loadMessages(true, 0, true).catch(() => null);
+      if (filterRef.current.listViewMode === 'contacts') {
+        loadContactsRef.current(true, true).catch(() => null);
+      } else {
+        loadMessages(true, 0, true).catch(() => null);
+      }
       setThreadRefreshToken((t) => t + 1);
       showSentToast(tr('邮件已发送', 'Email sent'));
     },
@@ -3442,24 +3489,37 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const detailContactTargetPrevRef = useRef<ClassicContactDrillTarget | null>(null);
   const detailContactTarget = useMemo(() => {
     const activeMail = detail || pendingDetailSummary;
-    const rawKey = activeMail
+    const fallbackContact =
+      !activeMail && !activeContact && listViewMode === 'contacts'
+        ? contacts[0] || null
+        : null;
+    const fallbackMail =
+      !activeMail && !activeContact && listViewMode !== 'contacts'
+        ? messages[0] || null
+        : null;
+    const refMail = activeMail || (detailViewMode === 'thread' ? fallbackMail : null);
+    const rawKey = refMail
       ? (
-          activeMail.sender_key ||
+          refMail.sender_key ||
           computeConversationKey(
-            activeMail.direction,
-            activeMail.from_address,
-            activeMail.from_name,
-            activeMail.to_address
+            refMail.direction,
+            refMail.from_address,
+            refMail.from_name,
+            refMail.to_address
           )
         )
           .trim()
           .toLowerCase()
-      : activeContact?.senderKey || '';
+      : activeContact?.senderKey ||
+        (detailViewMode === 'thread' ? fallbackContact?.sender_key?.trim().toLowerCase() || '' : '');
     const knownSender = rawKey ? senderThreadByKey.get(rawKey) || null : null;
     const next = resolveClassicDetailContactTarget({
       activeMail,
       activeContact,
       knownSender,
+      detailViewMode,
+      fallbackMail,
+      fallbackContact,
     });
     const prev = detailContactTargetPrevRef.current;
     if (
@@ -3475,7 +3535,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     }
     detailContactTargetPrevRef.current = next;
     return next;
-  }, [detail, pendingDetailSummary, activeContact, senderThreadByKey]);
+  }, [
+    detail,
+    pendingDetailSummary,
+    activeContact,
+    senderThreadByKey,
+    detailViewMode,
+    listViewMode,
+    messages,
+    contacts,
+  ]);
 
   const detailContactSenderThread = useMemo(() => {
     if (!detailContactTarget) return null;
