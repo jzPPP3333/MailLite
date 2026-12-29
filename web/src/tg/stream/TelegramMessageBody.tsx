@@ -34,6 +34,36 @@ import {
   estimateBubbleVisualLength, normalizeBubbleText, renderLinkedText,
 } from '../tgUtils';
 
+const MAX_SMART_ACTION_CACHE_ENTRIES = 500;
+const smartActionLinkCache = new Map<string, SmartMailActionLink | null>();
+
+function resolveCachedSmartMailActionLink(msg: ChatBubbleMessage): SmartMailActionLink | null {
+  const htmlLen = msg.html_body ? msg.html_body.length : 0;
+  const textLen = msg.text_body ? msg.text_body.length : 0;
+  const cacheKey =
+    msg.id > 0
+      ? `${msg.id}|${msg.verify_url || ''}|${htmlLen}|${textLen}|${msg.direction || ''}`
+      : '';
+  if (cacheKey && smartActionLinkCache.has(cacheKey)) {
+    return smartActionLinkCache.get(cacheKey) ?? null;
+  }
+  const computed = resolveSmartMailActionLink({
+    verifyUrl: msg.verify_url,
+    subject: msg.subject,
+    htmlBody: msg.html_body,
+    textBody: msg.text_body,
+    direction: msg.direction,
+  });
+  if (cacheKey) {
+    if (smartActionLinkCache.size >= MAX_SMART_ACTION_CACHE_ENTRIES) {
+      const oldest = smartActionLinkCache.keys().next().value;
+      if (oldest !== undefined) smartActionLinkCache.delete(oldest);
+    }
+    smartActionLinkCache.set(cacheKey, computed);
+  }
+  return computed;
+}
+
 export interface ResolvedMessageBodyState {
   effectiveBodyMode: DefaultMailBodyMode;
   isOriginalMode: boolean;
@@ -117,13 +147,7 @@ export function resolveMessageBodyState(params: {
           .trimEnd()
       : rawBody;
 
-  const smartActionLink = resolveSmartMailActionLink({
-    verifyUrl: msg.verify_url,
-    subject: msg.subject,
-    htmlBody: msg.html_body,
-    textBody: msg.text_body,
-    direction: msg.direction,
-  });
+  const smartActionLink = resolveCachedSmartMailActionLink(msg);
 
   const hasRichExtras = Boolean(
     msg.otp_code || smartActionLink || msg.attachments.length > 0

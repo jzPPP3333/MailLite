@@ -13,10 +13,12 @@ export interface CachedImageDimensions {
 
 const MAX_IMAGE_DIM_CACHE_ENTRIES = 600;
 const MAX_COLLAPSE_STATE_CACHE_ENTRIES = 300;
+const MAX_RENDERED_HEIGHT_CACHE_ENTRIES = 400;
 export const RICH_EAGER_IMAGE_COUNT = 6;
 
 const imageDimensionsCache = new Map<string, CachedImageDimensions>();
 const collapseStateCache = new Map<string, boolean>();
+const renderedHeightCache = new Map<string, number>();
 
 function normalizeCacheKey(raw: string): string {
   return raw.trim();
@@ -110,9 +112,35 @@ export function getCachedRichCollapseState(key: string): boolean | undefined {
   return hit;
 }
 
+export function rememberRichRenderedHeight(key: string, heightPx: number): void {
+  const clean = normalizeCacheKey(key);
+  if (!clean || !Number.isFinite(heightPx) || heightPx <= 16) return;
+  const rounded = Math.round(heightPx);
+  if (renderedHeightCache.has(clean)) {
+    renderedHeightCache.delete(clean);
+  } else if (renderedHeightCache.size >= MAX_RENDERED_HEIGHT_CACHE_ENTRIES) {
+    const oldest = renderedHeightCache.keys().next().value;
+    if (oldest !== undefined) {
+      renderedHeightCache.delete(oldest);
+    }
+  }
+  renderedHeightCache.set(clean, rounded);
+}
+
+export function getCachedRichRenderedHeight(key: string): number | undefined {
+  const clean = normalizeCacheKey(key);
+  if (!clean) return undefined;
+  const hit = renderedHeightCache.get(clean);
+  if (hit === undefined) return undefined;
+  renderedHeightCache.delete(clean);
+  renderedHeightCache.set(clean, hit);
+  return hit;
+}
+
 export function clearRichMailStabilityCachesForTest(): void {
   imageDimensionsCache.clear();
   collapseStateCache.clear();
+  renderedHeightCache.clear();
 }
 
 function parsePositivePixelAttr(raw: string | null | undefined): number | null {

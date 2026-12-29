@@ -5,6 +5,7 @@ import {
   buildTGStreamKey,
   buildTGStreamScopeKey,
   computeBodyToggleScrollTop,
+  computeBudgetedRichHydrationSet,
   computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
   computeReadingAnchorScrollTop,
@@ -1133,31 +1134,54 @@ function assert(cond: unknown, msg: string): void {
   assert(cachedHit.inspectorMessagesDesc === cachedMsgs, '命中缓存时详情栏同步使用目标消息');
 }
 
-// 20. 首屏富文本优先水合窗口（shouldPrioritizeTGMessageHydration）：覆盖底部 6 条，消除短气泡上方大卡片晚两帧撑高跳动
+// 20. 按 HTML 预算首屏优先水合（computeBudgetedRichHydrationSet）：兼顾短气泡上方可见大卡片零延迟与重型多封 HTML 零卡顿
 {
-  assert(TG_PRIORITIZE_TAIL_COUNT === 6, '首屏优先水合窗口应覆盖最后 6 条消息');
-  // 3 条消息（如大卡片 + 验证码气泡 + 留言回复气泡）：第 0 条也必须立即同步水合
+  assert(TG_PRIORITIZE_TAIL_COUNT === 5, '首屏扫描窗口应覆盖最后 5 条消息');
+
+  // 场景 A：3 条消息（[30KB 富文本大卡片, 纯文本验证码气泡, 纯文本留言回复气泡]）-> 第 0 条大卡片必须首帧同步水合
+  const shortMixed = [
+    { has_html: true, html_body: 'x'.repeat(30_000) },
+    { has_html: false, html_body: '' },
+    { has_html: false, html_body: '' },
+  ];
+  const shortSet = computeBudgetedRichHydrationSet(shortMixed);
   assert(
-    shouldPrioritizeTGMessageHydration({ idx: 0, totalCount: 3 }) === true,
-    '3 条消息会话中第 0 条可见大卡片必须立即水合'
+    shortSet.has(0) && shortSet.has(1) && shortSet.has(2),
+    '底部短纯文本不消耗富文本预算，上方首张 30KB 富文本大卡片必须首帧同步水合'
   );
-  // 40 条长会话：最后 6 条（34..39）同步水合，更早离屏消息（0..33）维持懒水合
+
+  // 场景 B：16 封每封 35KB 的重型富文本会话（总计 560KB，如真实 X / 营销通知会话）-> 首帧仅同步水合最底部 1 封，其余交由分帧队列逐帧水合
+  const heavyRich = Array.from({ length: 16 }, () => ({
+    has_html: true,
+    html_body: 'h'.repeat(35_000),
+  }));
+  const heavySet = computeBudgetedRichHydrationSet(heavyRich);
   assert(
-    shouldPrioritizeTGMessageHydration({ idx: 34, totalCount: 40 }) === true,
-    '40 条会话中倒数第 6 条应同步水合'
+    heavySet.has(15) && heavySet.size === 1,
+    '每封 35KB 的重型多封富文本会话首帧仅同步水合最新 1 封，杜绝主线程百毫秒卡死'
+  );
+
+  // 场景 C：中等富文本（每封 18KB）-> 累计 <= 48KB 且 <= 2 封，同步水合最后 2 封
+  const mediumRich = Array.from({ length: 8 }, () => ({
+    has_html: true,
+    html_body: 'm'.repeat(18_000),
+  }));
+  const mediumSet = computeBudgetedRichHydrationSet(mediumRich);
+  assert(
+    mediumSet.has(7) && mediumSet.has(6) && mediumSet.size === 2,
+    '中等体积富文本在 48KB 预算内同步水合最新 2 封'
+  );
+
+  // 场景 D：兜底下标函数
+  assert(
+    shouldPrioritizeTGMessageHydration({ idx: 36, totalCount: 40 }) === true &&
+      shouldPrioritizeTGMessageHydration({ idx: 34, totalCount: 40 }) === false,
+    '轻量下标兜底窗口校验正确'
   );
   assert(
-    shouldPrioritizeTGMessageHydration({ idx: 33, totalCount: 40 }) === false,
-    '40 条会话中更早离屏消息保持懒水合以控内存'
-  );
-  // 聚焦历史消息时同时覆盖其前后 2 条邻近消息
-  assert(
-    shouldPrioritizeTGMessageHydration({ idx: 10, totalCount: 40, focusedIndex: 12 }) === true,
-    '聚焦历史消息前 2 条应优先水合'
-  );
-  assert(
-    shouldPrioritizeTGMessageHydration({ idx: 9, totalCount: 40, focusedIndex: 12 }) === false,
-    '聚焦范围之外的离屏消息继续懒水合'
+    shouldPrioritizeTGMessageHydration({ idx: 11, totalCount: 40, focusedIndex: 12 }) === true &&
+      shouldPrioritizeTGMessageHydration({ idx: 10, totalCount: 40, focusedIndex: 12 }) === false,
+    '聚焦半径 ±1 校验正确'
   );
 }
 

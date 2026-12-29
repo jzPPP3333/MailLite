@@ -63,12 +63,12 @@ import {
 import {
   TG_STREAM_LOADING_DELAY_MS,
   computeBodyToggleScrollTop,
+  computeBudgetedRichHydrationSet,
   computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
   computeReadingAnchorScrollTop,
   evaluateStickyBottomOnScroll,
   resolveInitialStreamScrollAction,
-  shouldPrioritizeTGMessageHydration,
   type BodyToggleScrollAnchor,
   type BodyToggleScrollMode,
   type PaneResizeScrollAnchor,
@@ -151,6 +151,26 @@ import {
 } from './tgUtils';
 
 export type { UnreadBannerSnapshot };
+
+const MAX_REMOTE_TRACKER_COUNT_CACHE = 500;
+const remoteTrackerCountCache = new Map<string, number>();
+
+function getCachedRemoteTrackerCount(messageId: number, html: string | undefined): number {
+  if (!html) return 0;
+  const key = messageId > 0 ? `${messageId}|${html.length}` : '';
+  if (key && remoteTrackerCountCache.has(key)) {
+    return remoteTrackerCountCache.get(key) ?? 0;
+  }
+  const count = countRemoteImagesInHTML(html);
+  if (key) {
+    if (remoteTrackerCountCache.size >= MAX_REMOTE_TRACKER_COUNT_CACHE) {
+      const oldest = remoteTrackerCountCache.keys().next().value;
+      if (oldest !== undefined) remoteTrackerCountCache.delete(oldest);
+    }
+    remoteTrackerCountCache.set(key, count);
+  }
+  return count;
+}
 
 export interface FocusedMessageTarget {
   id: number;
@@ -1250,7 +1270,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       if (!hadPreviousRoom) return;
       roomSwitchAnimRef.current?.cancel();
       roomSwitchAnimRef.current = runChatRoomSwitchAnimation(
-        contentRef.current,
+        scrollRef.current,
         'tg-chat-room-switch'
       );
     };
@@ -3196,6 +3216,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       {/* 对话正序滚动主视口（纯净无壁纸画布，禁用原生 overflow-anchor 由 DOM 锚点精确接管零跳动历史拼接） */}
       <div
         ref={scrollRef}
+        data-tg-chat-switching={isCrossChatSwitching ? '1' : undefined}
         onScroll={handleScroll}
         onPointerDown={(e) => {
           const el = scrollRef.current;
@@ -3288,7 +3309,6 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       >
         <div
           ref={contentRef}
-          data-tg-chat-switching={isCrossChatSwitching ? '1' : undefined}
           className="tg-stream-content-col space-y-3.5"
         >
           {canLoadOlder && (
@@ -3368,12 +3388,12 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                     (item) => item.id === focusedMessageTarget.id
                   )
                 : -1;
+              const prioritizedIndices = computeBudgetedRichHydrationSet(
+                orderedMessages,
+                focusedIndex
+              );
               return orderedMessages.map((msg, idx) => {
-                const prioritizeImages = shouldPrioritizeTGMessageHydration({
-                  idx,
-                  totalCount: orderedMessages.length,
-                  focusedIndex,
-                });
+                const prioritizeImages = prioritizedIndices.has(idx);
               const prevMsg = idx > 0 ? orderedMessages[idx - 1] : null;
               const showDateDivider =
                 !prevMsg || getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
@@ -3442,7 +3462,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
               const remoteTrackerCount =
                 !isOutbound && !allowRemoteImages
-                  ? countRemoteImagesInHTML(fullHTMLById[msg.id] || msg.html_body)
+                  ? getCachedRemoteTrackerCount(
+                      msg.id,
+                      fullHTMLById[msg.id] || msg.html_body
+                    )
                   : 0;
 
               const showAccountChip = accounts.length > 1 && activeChat.kind !== 'channel';
