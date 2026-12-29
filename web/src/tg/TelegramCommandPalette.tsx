@@ -118,7 +118,7 @@ interface TelegramCommandPaletteProps {
   chatDisplayMode: 'bubble' | 'card';
   pinnedStripCollapsed?: boolean;
   onClose: () => void;
-  onSelectChat: (target: ActiveChatTarget) => void;
+  onSelectChat: (target: ActiveChatTarget | { kind: 'action_bot' }) => void;
   onFocusMessage?: (messageId: number) => void;
   onSelectCustomFolder?: (folderId: number) => void;
   onOpenCreateFolder?: () => void;
@@ -420,6 +420,25 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
         ),
         run: () => {
           onSelectChat({ kind: 'otp_bot' });
+          onClose();
+        },
+      });
+
+      list.push({
+        id: 'action-bot-open',
+        section: 'otp',
+        title: tr('打开「行动助手 Bot」', 'Open Actions Assistant Bot'),
+        subtitle: tr(
+          '查看全局待办、日程与稍后处理，支持完成、RSVP 与定位原对话',
+          'Browse tasks, events & snoozed mail with one-click actions'
+        ),
+        icon: (
+          <div className="w-8 h-8 rounded-full bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+            <Clock className="w-4 h-4" />
+          </div>
+        ),
+        run: () => {
+          onSelectChat({ kind: 'action_bot' });
           onClose();
         },
       });

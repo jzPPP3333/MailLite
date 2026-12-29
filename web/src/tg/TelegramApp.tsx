@@ -86,6 +86,8 @@ import type { OTPBotSubFilter } from './stream/TelegramBotComposer';
 import {
   TelegramChatList, type ActiveChatTarget, type TGFolderFilter, type TGViewMode,
 } from './TelegramChatList';
+import { TelegramActionBotView } from './TelegramActionBotView';
+import { subscribeActionsChanged } from '../utils/actionsHelpers';
 import { TelegramCommandPalette } from './TelegramCommandPalette';
 import { TelegramContactInspector } from './TelegramContactInspector';
 import { TelegramFolderModal } from './TelegramFolderModal';
@@ -418,6 +420,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [syncingAll, setSyncingAll] = useState(false);
 
   const [activeChat, setActiveChat] = useState<ActiveChatTarget | null>(initialRoute.activeChat);
+  const [actionBotOpen, setActionBotOpen] = useState(false);
+  const [actionRefreshTick, setActionRefreshTick] = useState(0);
   const [chatSwitchDirection, setChatSwitchDirection] = useState<ChatSwitchDirection>(0);
   const activeChatRef = useRef<ActiveChatTarget | null>(activeChat);
   activeChatRef.current = activeChat;
@@ -1457,6 +1461,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     loadThreads(useSilent);
   }, [loadThreads]);
 
+  useEffect(() => {
+    return subscribeActionsChanged(() => {
+      setActionRefreshTick((v) => v + 1);
+      void loadOverview();
+    });
+  }, [loadOverview]);
+
   const activeChatIdentity = useMemo(() => getChatIdentity(activeChat), [activeChat]);
 
   useEffect(() => {
@@ -1559,7 +1570,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const handleSelectChat = useCallback(
-    (target: ActiveChatTarget) => {
+    (target: ActiveChatTarget | { kind: 'action_bot' }) => {
+      if (target.kind === 'action_bot') {
+        setActionBotOpen(true);
+        setFocusedMessageTarget(null);
+        pendingFocusBubbleRef.current = null;
+        setMobileInRoom(true);
+        return;
+      }
+      setActionBotOpen(false);
       const prevIdentity = getChatIdentity(activeChatRef.current);
       const nextIdentity = getChatIdentity(target);
       const wasHiddenMobileRoom =
@@ -3579,7 +3598,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       />
       <div
         className={`tg-left-pane-slot ${
-          mobileInRoom && activeChat ? 'hidden' : 'flex'
+          mobileInRoom && (activeChat || actionBotOpen) ? 'hidden' : 'flex'
         } md:flex w-full md:w-auto h-full shrink-0 relative z-25`}
       >
         <div
@@ -3594,7 +3613,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           senders={senders} totalSenders={totalSenders} hasMoreThreads={hasMoreThreads}
           loadingMoreThreads={loadingMoreThreads} loadMoreThreadsFailed={loadMoreThreadsFailed}
           pinnedSenders={pinnedSenders} channels={channels}
-          otpBot={otpBot} triageBadgeCount={triageBadgeCount} activeChat={activeChat}
+          otpBot={otpBot} triageBadgeCount={triageBadgeCount} activeChat={actionBotOpen ? { kind: 'action_bot' as const } : activeChat}
           searchQuery={searchInput} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
           themeMode={themeMode} resolvedTheme={resolvedTheme}
@@ -3617,7 +3636,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onChangeAccountScope={handleChangeSidebarAccountScope} onSearchChange={setSearchInput}
           onSearchEnterFirst={handleSearchEnterFirst} onOpenPalette={handleOpenPalette}
           onOpenTriage={handleOpenTriage} onRefreshTriage={refreshTriageBadge} onSelectChat={handleSelectChat}
-          onPrefetchChat={handlePrefetchChat}
+          onPrefetchChat={(t) => { if (t.kind !== 'action_bot') handlePrefetchChat(t); }}
+          actionBotCounts={counts}
           onLoadMoreThreads={handleLoadMoreThreads}
           onPrefAction={handlePrefAction} onMarkSenderRead={handleMarkSenderReadInList}
           onMarkAllChatsRead={handleMarkAllChatsRead}
@@ -3672,12 +3692,24 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             ? ({ '--mh-tg-inspector-w': `${effectiveInspectorWidth}px` } as React.CSSProperties)
             : undefined
         }
-        className={`${mobileInRoom && activeChat ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full relative z-10 overflow-hidden`}
+        className={`${mobileInRoom && (activeChat || actionBotOpen) ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full relative z-10 overflow-hidden`}
       >
         <div
           aria-hidden="true"
           className="hidden md:block absolute inset-x-0 top-0 h-3 -z-10 desktop-drag-region"
         />
+        {actionBotOpen ? (
+          <TelegramActionBotView
+            onLocateMessage={(id) => {
+              setActionBotOpen(false);
+              void focusMessageById(id);
+            }}
+            refreshTick={actionRefreshTick}
+            onChanged={() => void loadOverview()}
+            onToast={showQuickToast}
+          />
+        ) : (
+        <>
         <TelegramBubbleStream
           activeChat={activeChat}
           otpBotSummary={otpBot}
@@ -3720,6 +3752,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onBatchSenderPrefs={handleBatchSenderPrefs}
           onBatchAddSendersToFolder={handleBatchAddSendersToFolder}
           onQuickToast={showQuickToast}
+          onActionsChanged={() => { setActionRefreshTick((v) => v + 1); void loadOverview(); }}
           dismissSelectionNonce={dismissBubbleSelectionNonce}
           onSelectionModeChange={handleBubbleSelectionModeChange}
         />
@@ -3765,6 +3798,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             }}
             className="tg-right-resize-handle absolute top-14 bottom-12 w-2.5 z-38"
           />
+        )}
+        </>
         )}
       </div>
 
