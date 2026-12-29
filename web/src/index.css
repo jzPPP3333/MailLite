@@ -6475,29 +6475,32 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-se
   }
 }
 
-/* 侧栏邮箱账号列表折叠：列表 flex-grow 平滑收拢/铺满，内容轻微下滑淡入，摘要独立绝对定位淡入不挤压列表 */
+/* 侧栏邮箱账号列表折叠：改用 0fr → 1fr 网格平滑收拢/展开，避免在统一滚动流内因 flex-basis: 0 导致高度坍缩为 0 */
 .classic-accounts-list-fold {
-  flex: 0 1 0;
+  display: grid;
+  grid-template-rows: 0fr;
   min-height: 0;
-  overflow: hidden;
-  flex-grow: 0;
   opacity: 0;
+  pointer-events: none;
   transition:
-    flex-grow 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
     opacity 0.22s ease;
 }
 .classic-accounts-list-fold[data-open='true'] {
-  flex-grow: 1;
+  grid-template-rows: 1fr;
   opacity: 1;
+  pointer-events: auto;
   transition:
-    flex-grow 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
     opacity 0.3s ease 0.05s;
 }
-.classic-accounts-list-fold > [data-accounts-list] {
+.classic-accounts-list-fold > .classic-accounts-list-clip {
+  min-height: 0;
+  overflow: hidden;
   transform: translate3d(0, -8px, 0);
   transition: transform 0.44s cubic-bezier(0.32, 0.72, 0, 1);
 }
-.classic-accounts-list-fold[data-open='true'] > [data-accounts-list] {
+.classic-accounts-list-fold[data-open='true'] > .classic-accounts-list-clip {
   transform: translate3d(0, 0, 0);
 }
 .classic-accounts-fold-summary {
@@ -6522,7 +6525,7 @@ html.dark .classic-editorial-workbench[data-mh-palette="warm-paper"] .classic-se
 }
 @media (prefers-reduced-motion: reduce) {
   .classic-accounts-list-fold,
-  .classic-accounts-list-fold > [data-accounts-list],
+  .classic-accounts-list-fold > .classic-accounts-list-clip,
   .classic-accounts-fold-summary {
     transition: none !important;
   }

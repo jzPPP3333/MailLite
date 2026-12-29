@@ -1383,16 +1383,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })()}
       </div>
 
-      {/* 上半区独立滚动容器：智能信箱 / 行动分组 / 已保存搜索 / 分类文件夹（限高独立滚动，确保下方邮箱账号始终首屏可见） */}
+      {/* 中段统一滚动容器：智能信箱 / 行动分组 / 已保存搜索 / 分类文件夹 / 邮箱账号整体一体平滑滚动 */}
       <div
         data-sidebar-scroll="1"
         onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
-        className={`pane-quiet-scrollbar overflow-y-auto overflow-x-hidden ${
-          isRail
-            ? 'shrink-0 flex flex-col'
-            : accountsFolded
-            ? 'flex-1 min-h-0'
-            : 'shrink-0 max-h-[42%]'
+        className={`pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-hidden ${
+          isRail ? 'flex flex-col' : ''
         }`}
       >
         <div className={isRail ? 'px-2 pt-1 pb-2 space-y-1' : 'px-3 pt-1 pb-2 space-y-1'}>
@@ -1838,10 +1834,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
       )}
-      </div>
 
       {/* 邮箱账号分组标题（支持全部复位、列表 / 2×2 网格切换；窄轨态柔和收拢） */}
-      <div className="classic-accounts-header shrink-0 px-3 pt-2.5 pb-1.5 border-t border-black/[0.055] dark:border-white/[0.06] flex items-center justify-between gap-1 overflow-hidden">
+      <div className="classic-accounts-header px-3 pt-2.5 pb-1.5 border-t border-black/[0.055] dark:border-white/[0.06] flex items-center justify-between gap-1 overflow-hidden">
         <div
           aria-hidden={isRail || undefined}
           inert={isRail || undefined}
@@ -1924,27 +1919,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* 邮箱账号滚动区：独占剩余高度独立滚动；收起时定宽无换行柔和叠化为单列服务商徽标轨 */}
+      {/* 邮箱账号区域：展开态随中段容器一体自然伸展滚动；窄轨态叠化为单列服务商徽标轨 */}
       <div
         className={
           isRail
             ? 'flex-1 min-h-0 relative flex flex-col overflow-hidden'
-            : accountsFolded
-            ? 'relative shrink-0 flex flex-col'
-            : 'flex-1 min-h-0 relative flex flex-col overflow-hidden'
+            : `relative flex flex-col ${accountsFolded ? 'min-h-[38px]' : ''}`
         }
       >
         <div
           aria-hidden={isRail || undefined}
           inert={isRail || undefined}
-          className="classic-accounts-expanded-stage relative flex-1 min-h-0 flex flex-col"
+          className="classic-accounts-expanded-stage relative flex flex-col"
         >
       <div
-        className="classic-accounts-list-fold flex-1 min-h-0 flex flex-col"
+        className="classic-accounts-list-fold"
         data-open={!accountsFolded}
         aria-hidden={accountsFolded || undefined}
         inert={accountsFolded || undefined}
       >
+        <div className="classic-accounts-list-clip flex flex-col">
         {showAccountFilter && (
           <div className="px-3 pt-1 pb-1.5 shrink-0">
             <div className="relative flex items-center">
@@ -1976,8 +1970,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
         <div
           data-accounts-list
-          onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
-          className="pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-0.5 space-y-0"
+          className="px-3 pb-3 pt-0.5 space-y-0"
         >
           {accounts.length === 0 ? (
             <div className="mt-3 p-4 rounded-xl bg-white dark:bg-tg-input border border-slate-200/90 dark:border-white/[0.08] text-center">
@@ -2609,6 +2602,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
         </div>
+        </div>
       </div>
       <div
         className="classic-accounts-fold-summary"
@@ -2714,6 +2708,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         )}
+      </div>
       </div>
 
       {/* 底部吸底固定：免密只读临时分享 */}
