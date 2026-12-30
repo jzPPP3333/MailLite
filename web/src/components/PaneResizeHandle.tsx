@@ -595,7 +595,7 @@ function primeMorphSlotHeights(ctx: TargetDomContext): void {
     );
     paneEl.style.setProperty(
       '--mh-rail-dock-h',
-      `${measureNaturalChildHeight(dockInner, 94, 140)}px`
+      `${measureNaturalChildHeight(dockInner, 94, 240)}px`
     );
   }
 }

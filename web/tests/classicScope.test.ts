@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import {
   formatOtpDisplayCode,
+  mergeSenderAccountIds,
   resolveAccountToggleClick,
+  resolveContactMessageListFilter,
+  resolveContactRetentionOnScopeChange,
   resolveSidebarDisplayCounts,
   resolveSmartMailboxClick,
+  shouldClearSelectedMessageOnScopeChange,
 } from '../src/utils/classicScope.ts';
 import type { Account, OverviewCounts } from '../src/api/client.ts';
 
@@ -134,5 +138,156 @@ assert.equal(pendingFallback.otp, 0);
 assert.equal(formatOtpDisplayCode('849206'), '849 206');
 assert.equal(formatOtpDisplayCode('1234'), '1234');
 assert.equal(formatOtpDisplayCode('AB1234'), 'AB1234');
+
+// 6. 合并联系人所属邮箱 ID 集合：局部查询不覆盖已有全局 account_ids
+assert.deepEqual(
+  mergeSenderAccountIds({
+    prevIds: [1, 2],
+    incomingIds: [2],
+    fallbackAccountId: 2,
+    replaceAuthoritative: false,
+  }),
+  [1, 2]
+);
+assert.deepEqual(
+  mergeSenderAccountIds({
+    prevIds: [1, 2],
+    incomingIds: [2, 3],
+    replaceAuthoritative: true,
+  }),
+  [2, 3]
+);
+assert.deepEqual(
+  mergeSenderAccountIds({
+    prevIds: [1],
+    incomingIds: undefined,
+    fallbackAccountId: 4,
+    replaceAuthoritative: false,
+  }),
+  [1, 4]
+);
+
+// 7. 切邮箱时按「是否共同拥有该联系人」决定保留或跳变
+// 7.1 两个邮箱共同拥有（account_ids 含目标账号 2）→ 保留不跳变
+assert.deepEqual(
+  resolveContactRetentionOnScopeChange({
+    source: 'account',
+    nextFilter: 'all',
+    nextAccountId: 2,
+    hasActiveContact: true,
+    contactAccountIds: [1, 2],
+    contactAccountIdsAuthoritative: true,
+  }),
+  { keepContact: true, needsVerify: false }
+);
+// 7.2 目标邮箱不包含该联系人且数据权威 → 立即跳变
+assert.deepEqual(
+  resolveContactRetentionOnScopeChange({
+    source: 'account',
+    nextFilter: 'all',
+    nextAccountId: 3,
+    hasActiveContact: true,
+    contactAccountIds: [1, 2],
+    contactAccountIdsAuthoritative: true,
+  }),
+  { keepContact: false, needsVerify: false }
+);
+// 7.3 冷门联系人尚未掌握权威 account_ids → 乐观保留并触发异步核验
+assert.deepEqual(
+  resolveContactRetentionOnScopeChange({
+    source: 'account',
+    nextFilter: 'all',
+    nextAccountId: 3,
+    hasActiveContact: true,
+    contactAccountIds: [1],
+    contactAccountIdsAuthoritative: false,
+  }),
+  { keepContact: true, needsVerify: true }
+);
+// 7.4 切回全部邮箱（accountId = 0）→ 始终保留
+assert.deepEqual(
+  resolveContactRetentionOnScopeChange({
+    source: 'clear_account',
+    nextFilter: 'all',
+    nextAccountId: 0,
+    hasActiveContact: true,
+    contactAccountIds: [1],
+    contactAccountIdsAuthoritative: true,
+  }),
+  { keepContact: true, needsVerify: false }
+);
+// 7.5 智能信箱：点「全部收件」退出联系人；点专项智能信箱保留并二次过滤；点行动项/反馈退出
+assert.deepEqual(
+  resolveContactRetentionOnScopeChange({
+    source: 'smart_mailbox',
+    nextFilter: 'all',
+    nextAccountId: 0,
+    hasActiveContact: true,
+    contactAccountIds: [1, 2],
+    contactAccountIdsAuthoritative: true,
+  }),
+  { keepContact: false, needsVerify: false }
+);
+assert.deepEqual(
+  resolveContactRetentionOnScopeChange({
+    source: 'smart_mailbox',
+    nextFilter: 'unread',
+    nextAccountId: 2,
+    hasActiveContact: true,
+    contactAccountIds: [1, 2],
+    contactAccountIdsAuthoritative: true,
+  }),
+  { keepContact: true, needsVerify: false }
+);
+assert.deepEqual(
+  resolveContactRetentionOnScopeChange({
+    source: 'smart_mailbox',
+    nextFilter: 'tasks',
+    nextAccountId: 2,
+    hasActiveContact: true,
+    contactAccountIds: [1, 2],
+    contactAccountIdsAuthoritative: true,
+  }),
+  { keepContact: false, needsVerify: false }
+);
+
+// 8. 跨邮箱切换时清理旧邮件残影
+assert.equal(
+  shouldClearSelectedMessageOnScopeChange({
+    prevAccountId: 1,
+    nextAccountId: 2,
+    currentMessageAccountId: 1,
+    prevHasContact: true,
+    nextHasContact: true,
+  }),
+  true
+);
+assert.equal(
+  shouldClearSelectedMessageOnScopeChange({
+    prevAccountId: 1,
+    nextAccountId: 0,
+    currentMessageAccountId: 1,
+    prevHasContact: true,
+    nextHasContact: true,
+  }),
+  false
+);
+assert.equal(
+  shouldClearSelectedMessageOnScopeChange({
+    prevAccountId: 1,
+    nextAccountId: 3,
+    currentMessageAccountId: 1,
+    prevHasContact: true,
+    nextHasContact: false,
+  }),
+  true
+);
+
+// 9. 单联系人邮件目录允许专项智能信箱联合过滤
+assert.equal(resolveContactMessageListFilter(true, 'unread'), 'unread');
+assert.equal(resolveContactMessageListFilter(true, 'sent'), 'sent');
+assert.equal(resolveContactMessageListFilter(true, 'spam'), 'spam');
+assert.equal(resolveContactMessageListFilter(true, 'tasks'), 'all');
+assert.equal(resolveContactMessageListFilter(false, 'tasks'), 'tasks');
 
 console.log('classicScope tests passed');

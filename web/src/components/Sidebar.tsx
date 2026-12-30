@@ -67,6 +67,7 @@ import {
 import { maskProxyEndpoint } from '../utils/accountDetail';
 import { parseAccountConnectionError } from '../utils/accountError';
 import { formatAccountCompactLabel } from '../utils/accountCompactLabel';
+import { resolveAccountRailIdentity } from '../utils/accountRailIdentity';
 import { CompactAccountLabelText } from './CompactAccountLabelText';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
 import {
@@ -77,11 +78,14 @@ import {
 import {
   resolveAccountToggleClick,
   resolveSmartMailboxClick,
+  type ClassicFilterChangeSource,
 } from '../utils/classicScope';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
+  PANE_COLLAPSE_FLIP_EVENT,
   finishPaneCollapseTransition,
   markQuietPaneScrolling,
+  type PaneCollapseFlipDetail,
 } from '../utils/paneMotionCoordinator';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import {
@@ -152,7 +156,12 @@ interface SidebarProps {
   onCloseMobile: () => void;
   onCollapseDesktop: () => void;
   onExpandDesktop?: () => void;
-  onSelectFilter: (filter: MailFilter, accountId?: number) => void;
+  onSelectFilter: (
+    filter: MailFilter,
+    accountId?: number,
+    source?: ClassicFilterChangeSource
+  ) => void;
+  activeContactAccountIds?: ReadonlySet<number> | null;
   savedSearches?: SavedSearch[];
   onSelectSavedSearch?: (search: SavedSearch) => void;
   onDeleteSavedSearch?: (search: SavedSearch) => void;
@@ -209,6 +218,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCollapseDesktop,
   onExpandDesktop,
   onSelectFilter,
+  activeContactAccountIds = null,
   savedSearches = [],
   onSelectSavedSearch,
   onDeleteSavedSearch,
@@ -355,7 +365,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [motionReady]);
 
-  const classicAccountsRailScrollRef = useRef<HTMLDivElement | null>(null);
+  const classicSidebarScrollRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const onCollapseFlip = (ev: Event) => {
+      const detail = (ev as CustomEvent<PaneCollapseFlipDetail>).detail;
+      if (detail && detail.side !== 'left') return;
+      const scrollEl = classicSidebarScrollRef.current;
+      if (scrollEl && scrollEl.scrollTop > 0) {
+        scrollEl.scrollTop = 0;
+      }
+    };
+    window.addEventListener(PANE_COLLAPSE_FLIP_EVENT, onCollapseFlip);
+    return () => {
+      window.removeEventListener(PANE_COLLAPSE_FLIP_EVENT, onCollapseFlip);
+    };
+  }, []);
+
   const {
     railShellRef: classicRailShellRef,
     handleDockMouseMove: handleClassicDockMouseMove,
@@ -365,7 +390,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   } = useMiniRailDockDrum({
     collapsed: desktopCollapsed,
     depsKey: `${accounts.length}:${selectedFilter}:${selectedAccountId}`,
-    externalScrollRef: classicAccountsRailScrollRef,
+    externalScrollRef: classicSidebarScrollRef,
   });
 
   const [accountsViewMode, setAccountsViewMode] = useState<'list' | 'grid'>(() => {
@@ -1226,8 +1251,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
       </div>
 
-      {/* 顶部 K1 均衡三胶囊：写信（仅 Full 版） + 官方反馈 + TeleMail 视图切换 + 智能聚合视图（单 DOM 原位连续收束） */}
-      <div className="classic-nav-section p-3 pb-2 space-y-1 shrink-0">
+      {/* 顶栏下方统一滚动容器：展开态写信条 sticky 吸顶、下方各分组一体滚动；收起态写信/导航/邮箱/底栏工具全员整轨一体滚动 */}
+      <div
+        ref={allowDesktopMorph ? classicSidebarScrollRef : undefined}
+        data-sidebar-scroll="1"
+        onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
+        className={`classic-sidebar-scroll-body pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col`}
+      >
+      {/* 顶部 K1 均衡三胶囊：写信（仅 Full 版） + 官方反馈 + TeleMail 视图切换（展开态吸顶，窄轨态随整轨统一滚动） */}
+      <div
+        className={`classic-nav-section classic-nav-sticky-surface sticky top-0 z-20 p-3 pb-2 space-y-1 shrink-0 ${
+          isTriIslands
+            ? 'bg-[#fafbfd] dark:bg-tg-canvas'
+            : 'bg-[#EFEEEA] dark:bg-[#141416]'
+        }`}
+      >
         {(() => {
           const feedbackBtnNode = showFeedbackPill ? (
             <button
@@ -1298,16 +1336,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                   title={isRail ? undefined : tr('撰写新邮件 (C)', 'Compose new email (C)')}
                   aria-label={tr('撰写新邮件', 'Compose new email')}
-                  className={`classic-primary-compose-btn mh-pressable flex-1 min-w-0 flex items-center justify-between overflow-hidden ${
+                  className={`classic-primary-compose-btn mh-pressable flex-1 min-w-0 flex items-center justify-start overflow-hidden ${
                     isEn ? 'px-2.5' : 'px-3'
                   } py-2 leading-4 rounded-[10px] bg-white hover:bg-[#FCFBF9] dark:bg-[#232327] dark:hover:bg-[#2A2A2F] border border-black/[0.09] dark:border-white/[0.10] shadow-[0_1px_2px_rgba(24,24,27,0.06),inset_0_1px_0_rgba(255,255,255,0.92)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)] text-xs font-semibold text-[#1C1B19] dark:text-[#F2F1ED] cursor-pointer`}
                 >
-                  <span className={`inline-flex items-center ${isEn ? 'gap-1.5' : 'gap-2'} min-w-0`}>
+                  <span className={`classic-item-lead inline-flex items-center ${isEn ? 'gap-1.5' : 'gap-2'} min-w-0`}>
                     <SquarePen className="classic-primary-compose-icon w-3.5 h-3.5 text-[#3B3935] dark:text-[#DEDCD5] shrink-0 stroke-[1.85]" />
                     <span className="classic-item-detail whitespace-nowrap">{isEn ? 'Write' : '写信'}</span>
                   </span>
                   {!isEn && (
-                    <kbd className="classic-item-detail text-[10px] font-mono text-[#8A8780] dark:text-[#7E7D78] ml-1 shrink-0">
+                    <kbd className="classic-item-detail ml-auto text-[10px] font-mono text-[#8A8780] dark:text-[#7E7D78] pl-1 shrink-0">
                       C
                     </kbd>
                   )}
@@ -1360,13 +1398,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }
                 }}
                 title={isRail ? undefined : tr('进入 TeleMail 对话看信视图 (/tg)', 'Switch to TeleMail Chat View (/tg)')}
-                className="classic-primary-tg-btn flex-1 min-w-0 flex items-center justify-between overflow-hidden px-2.5 py-2 rounded-[10px] border text-xs font-semibold bg-white hover:bg-[#FCFBF9] border-black/[0.09] text-[#1C1B19] dark:bg-[#232327] dark:hover:bg-[#2A2A2F] dark:border-white/[0.10] dark:text-[#F2F1ED]"
+                className="classic-primary-tg-btn flex-1 min-w-0 flex items-center justify-start overflow-hidden px-2.5 py-2 rounded-[10px] border text-xs font-semibold bg-white hover:bg-[#FCFBF9] border-black/[0.09] text-[#1C1B19] dark:bg-[#232327] dark:hover:bg-[#2A2A2F] dark:border-white/[0.10] dark:text-[#F2F1ED]"
               >
-                <span className="flex items-center gap-1.5 min-w-0">
+                <span className="classic-item-lead flex items-center gap-1.5 min-w-0">
                   <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                   <span className="classic-item-detail whitespace-nowrap truncate">{tr('TeleMail 对话', 'TeleMail Chat')}</span>
                 </span>
-                <span className="classic-item-detail text-[10px] font-mono opacity-65 shrink-0 ml-1">/tg</span>
+                <span className="classic-item-detail ml-auto text-[10px] font-mono opacity-65 shrink-0 pl-1">/tg</span>
               </a>
 
               {feedbackBtnNode && (
@@ -1383,15 +1421,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })()}
       </div>
 
-      {/* 中段统一滚动容器：智能信箱 / 行动分组 / 已保存搜索 / 分类文件夹 / 邮箱账号整体一体平滑滚动 */}
-      <div
-        data-sidebar-scroll="1"
-        onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
-        className={`pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-hidden ${
-          isRail ? 'flex flex-col' : ''
-        }`}
-      >
-        <div className={isRail ? 'px-2 pt-1 pb-2 space-y-1' : 'px-3 pt-1 pb-2 space-y-1'}>
+        <div className="classic-smart-nav-wrap px-3 pt-1 pb-2 space-y-1 shrink-0">
         <div className="classic-section-caption px-2 pb-1 flex items-center justify-between gap-1.5 text-[11px] font-medium tracking-wide text-[#8A8780] dark:text-[#7D7C76] whitespace-nowrap overflow-hidden">
           <span className="classic-item-detail">{tr('智能信箱', 'Mailboxes')}</span>
           <span className="classic-item-detail inline-flex shrink-0">
@@ -1401,7 +1431,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               aria-hidden={!activeScopedAccount || undefined}
               onClick={() => {
                 if (!activeScopedAccount) return;
-                onSelectFilter(selectedFilter === 'feedback' ? 'all' : selectedFilter, 0);
+                onSelectFilter(
+                  selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                  0,
+                  'clear_account'
+                );
                 onCloseMobile();
               }}
               title={
@@ -1469,17 +1503,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   selectedFilter,
                   activeFolderId
                 );
-                onSelectFilter(next.filter, next.accountId);
+                onSelectFilter(next.filter, next.accountId, 'smart_mailbox');
                 onCloseMobile();
               }}
               aria-label={item.label}
-              className={`classic-nav-item-btn relative w-full flex items-center justify-between px-2.5 py-[7px] rounded-[9px] text-[13.5px] overflow-hidden cursor-pointer transition-colors ${
+              className={`classic-nav-item-btn relative w-full flex items-center justify-start px-2.5 py-[7px] rounded-[9px] text-[13.5px] overflow-hidden cursor-pointer transition-colors ${
                 active
                   ? 'text-[#18181B] font-semibold dark:text-[#F5F4F0]'
                   : 'text-[#4B4944] hover:bg-black/[0.035] hover:text-[#18181B] dark:text-[#A6A49E] dark:hover:bg-white/[0.045] dark:hover:text-[#F2F1ED]'
               }`}
             >
-              <span className="flex items-center gap-2.5 shrink-0">
+              <span className="classic-item-lead flex items-center gap-2.5 shrink-0">
                 <span
                   className={`relative inline-flex items-center justify-center shrink-0 ${
                     active
@@ -1488,24 +1522,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }`}
                 >
                   {item.icon}
-                  {showRailBadge && (
-                    <span
-                      aria-hidden={!isRail}
-                      className={`classic-item-rail-badge pointer-events-none absolute -top-1.5 -right-2 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[#EFEEEA] dark:border-[#141416] ${
-                        item.key === 'spam'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-[#1C1B19] text-white dark:bg-[#E8E6DF] dark:text-[#141416]'
-                      }`}
-                    >
-                      {item.badge > 99 ? '99+' : item.badge}
-                    </span>
-                  )}
                 </span>
                 <span className="classic-item-detail whitespace-nowrap">{item.label}</span>
               </span>
+              {showRailBadge && (
+                <span
+                  aria-hidden={!isRail}
+                  className={`classic-item-rail-badge pointer-events-none absolute top-0 right-0 min-w-[16px] h-[14px] px-1 rounded-full text-[8.5px] leading-none font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[#EFEEEA] dark:border-[#141416] ${
+                    item.key === 'spam'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-[#1C1B19] text-white dark:bg-[#E8E6DF] dark:text-[#141416]'
+                  }`}
+                >
+                  {item.badge > 99 ? '99+' : item.badge}
+                </span>
+              )}
               {item.badge > 0 && (
                 <span
-                  className={`classic-item-detail text-[12px] tabular-nums shrink-0 ${
+                  className={`classic-item-detail ml-auto text-[12px] tabular-nums shrink-0 ${
                     active
                       ? 'text-[#18181B] font-semibold dark:text-[#F5F4F0]'
                       : item.key === 'spam' && hasUnreadSpam
@@ -1523,8 +1557,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         </div>
 
-      {/* 行动分组：待办 / 日程 / 会议 / 稍后处理（位于中段统一滚动容器，独立于邮箱账号折叠态） */}
-      {!isRail && (
+      {/* 行动分组：待办 / 日程 / 会议 / 稍后处理（通过 CSS Grid 0fr 随左栏丝滑同步折叠，零末尾二次跳变） */}
+      <div
+        className="classic-rail-fold-grid shrink-0"
+        aria-hidden={isRail || undefined}
+        inert={isRail || undefined}
+      >
+        <div className="classic-rail-fold-inner">
         <div
           data-sidebar-actions-group="1"
           className="classic-sidebar-actions-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06]"
@@ -1569,7 +1608,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onCloseMobile();
                     }}
                     title={tr(item.labelZh, item.labelEn)}
-                    className={`classic-nav-item-btn relative w-full flex items-center justify-between px-2.5 py-[7px] rounded-[9px] text-[13.5px] overflow-hidden cursor-pointer transition-colors ${
+                    className={`classic-action-nav-btn relative w-full flex items-center justify-between px-2.5 py-[7px] rounded-[9px] text-[13.5px] overflow-hidden cursor-pointer transition-colors ${
                       active
                         ? selectedAccountId > 0
                           ? 'bg-black/[0.045] ring-1 ring-black/[0.07] dark:bg-white/[0.05] dark:ring-white/[0.09] text-[#18181B] font-semibold dark:text-[#F5F4F0]'
@@ -1595,13 +1634,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <Clock className="w-4 h-4" />
                         )}
                       </span>
-                      <span className="classic-item-detail whitespace-nowrap">
+                      <span className="whitespace-nowrap">
                         {tr(item.labelZh, item.labelEn)}
                       </span>
                     </span>
                     {badgeText && (
                       <span
-                        className={`classic-item-detail text-[12px] tabular-nums shrink-0 ${
+                        className={`text-[12px] tabular-nums shrink-0 ${
                           active
                             ? 'text-[#18181B] font-semibold dark:text-[#F5F4F0]'
                             : 'text-[#84817A] dark:text-[#7E7C76]'
@@ -1615,10 +1654,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               })}
             </div>
           </div>
-      )}
+        </div>
+      </div>
 
       {/* 已保存搜索：置顶优先，点击立即回填关键词/账号/视图过滤，悬停可删除 */}
-      {!isRail && savedSearches.length > 0 && (
+      {savedSearches.length > 0 && (
+        <div
+          className="classic-rail-fold-grid shrink-0"
+          aria-hidden={isRail || undefined}
+          inert={isRail || undefined}
+        >
+        <div className="classic-rail-fold-inner">
         <div className="classic-saved-searches-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06]">
           <div className="flex items-center justify-between gap-1 px-1 mb-1">
             <span className="text-[11px] font-medium tracking-wide text-[#7E7B74] dark:text-[#86847E]">
@@ -1666,14 +1712,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ))}
           </div>
         </div>
+        </div>
+        </div>
       )}
 
       {/* 联系人分类文件夹（与 TeleMail /tg 自定义文件夹双向同步，支持新建、右键编辑与拖拽排序） */}
       {onSelectFolder && (
+        <div
+          className="classic-rail-fold-grid shrink-0"
+          aria-hidden={isRail || undefined}
+          inert={isRail || undefined}
+        >
+        <div className="classic-rail-fold-inner">
         <div className="classic-folders-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06]">
           <div
-            aria-hidden={isRail || undefined}
-            inert={isRail || undefined}
             className="classic-accounts-header-inner flex items-center justify-between gap-1 w-full min-w-0 mb-1"
           >
             <button
@@ -1716,9 +1768,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <div
             className="classic-fold-grid"
-            data-open={!foldersFolded && !isRail}
-            aria-hidden={foldersFolded || isRail || undefined}
-            inert={foldersFolded || isRail || undefined}
+            data-open={!foldersFolded}
+            aria-hidden={foldersFolded || undefined}
+            inert={foldersFolded || undefined}
           >
             <div className="classic-fold-clip">
             <div className="space-y-0.5">
@@ -1833,6 +1885,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         </div>
+        </div>
+        </div>
       )}
 
       {/* 邮箱账号分组标题（支持全部复位、列表 / 2×2 网格切换；窄轨态柔和收拢） */}
@@ -1919,13 +1973,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* 邮箱账号区域：展开态随中段容器一体自然伸展滚动；窄轨态叠化为单列服务商徽标轨 */}
+      {/* 邮箱账号区域：展开态随中段容器一体自然伸展滚动；窄轨态无裁切一体伸展为高辨识彩字方章+短标轨 */}
       <div
-        className={
-          isRail
-            ? 'flex-1 min-h-0 relative flex flex-col overflow-hidden'
-            : `relative flex flex-col ${accountsFolded ? 'min-h-[38px]' : ''}`
-        }
+        className={`classic-accounts-stage-host relative flex flex-col ${
+          accountsFolded ? 'min-h-[38px]' : ''
+        }`}
       >
         <div
           aria-hidden={isRail || undefined}
@@ -2049,11 +2101,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         selectedAccountId,
                         selectedFilter
                       );
-                      onSelectFilter(next.filter, next.accountId);
+                      onSelectFilter(next.filter, next.accountId, 'account');
                       onCloseMobile();
                     }}
                     onContextMenu={(e) => openAccountMenu(e, acc)}
-                    title={buildAccountHoverTitle(acc, tr)}
+                    title={
+                      activeContactAccountIds?.has(acc.id)
+                        ? `${buildAccountHoverTitle(acc, tr)} · ${tr(
+                            '包含当前联系人的往来邮件',
+                            'Has emails with current contact'
+                          )}`
+                        : buildAccountHoverTitle(acc, tr)
+                    }
+                    data-has-active-contact={
+                      activeContactAccountIds?.has(acc.id) ? '1' : '0'
+                    }
                     data-acc-active={active ? '1' : '0'}
                     data-acc-err={hasError ? '1' : '0'}
                     className={`classic-account-grid-card group relative z-[1] rounded-[10px] border p-2 flex flex-col gap-1.5 transition-colors cursor-pointer overflow-hidden ${cardCls}`}
@@ -2068,7 +2130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }
                       >
                         <ProviderBadge provider={acc.provider} />
-                        <span className="absolute -bottom-0.5 -right-0.5 p-[1px] rounded-full bg-[#F5F4F0] dark:bg-[#1A1A1E]">
+                        <span className="classic-account-status-ring flex items-center justify-center absolute -bottom-0.5 -right-0.5 p-[1px] rounded-full bg-[#F5F4F0] dark:bg-[#1A1A1E]">
                           {accentColor ? (
                             <span
                               className="block w-[7px] h-[7px] rounded-full"
@@ -2116,7 +2178,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onSelectFilter(unreadActive ? 'all' : 'unread', acc.id);
+                              onSelectFilter(
+                                unreadActive ? 'all' : 'unread',
+                                acc.id,
+                                'account'
+                              );
                               onCloseMobile();
                             }}
                             title={
@@ -2303,11 +2369,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       selectedAccountId,
                       selectedFilter
                     );
-                    onSelectFilter(next.filter, next.accountId);
+                    onSelectFilter(next.filter, next.accountId, 'account');
                     onCloseMobile();
                   }}
                   onContextMenu={(e) => openAccountMenu(e, acc)}
-                  title={buildAccountHoverTitle(acc, tr)}
+                  title={
+                    activeContactAccountIds?.has(acc.id)
+                      ? `${buildAccountHoverTitle(acc, tr)} · ${tr(
+                          '包含当前联系人的往来邮件',
+                          'Has emails with current contact'
+                        )}`
+                      : buildAccountHoverTitle(acc, tr)
+                  }
+                  data-has-active-contact={
+                    activeContactAccountIds?.has(acc.id) ? '1' : '0'
+                  }
                   className={`group relative z-[1] flex flex-col gap-1.5 px-2.5 py-2 rounded-[9px] text-sm transition-colors ${
                     anyDragging ? 'cursor-grabbing' : 'cursor-pointer'
                   } ${
@@ -2348,7 +2424,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }
                       >
                         <ProviderBadge provider={acc.provider} />
-                        <span className="absolute -bottom-0.5 -right-0.5 p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
+                        <span className="classic-account-status-ring flex items-center justify-center absolute -bottom-0.5 -right-0.5 p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
                           {accentColor ? (
                             <span
                               className="block w-[7px] h-[7px] rounded-full"
@@ -2407,7 +2483,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onSelectFilter(unreadActive ? 'all' : 'unread', acc.id);
+                          onSelectFilter(
+                            unreadActive ? 'all' : 'unread',
+                            acc.id,
+                            'account'
+                          );
                           onCloseMobile();
                         }}
                         title={
@@ -2622,15 +2702,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {allowDesktopMorph && (
           <div
-            ref={classicAccountsRailScrollRef}
-            onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
             aria-hidden={!isRail || undefined}
             inert={!isRail || undefined}
-            className="classic-accounts-rail-stage mh-rail-dock-scroll pane-quiet-scrollbar overflow-y-auto py-1.5 flex flex-col items-center gap-1.5"
+            className="classic-accounts-rail-stage mh-rail-dock-scroll py-2 px-1 flex flex-col items-center gap-1.5"
           >
             {renderedAccounts.map((acc) => {
               const active = selectedAccountId === acc.id;
-              const label = acc.display_name || acc.email;
+              const hasError = acc.status === 'error' && Boolean(acc.last_error);
+              const identity = resolveAccountRailIdentity(acc, accounts);
+              const groupHint = (acc.group_name || '').trim();
               const accBadge =
                 acc.unread_count > 0
                   ? tr(`${acc.unread_count} 未读`, `${acc.unread_count} unread`)
@@ -2640,50 +2720,112 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ? tr('连接异常', 'Error')
                   : undefined;
               const accSub =
-                acc.status === 'error' && acc.last_error
+                hasError
                   ? parseAccountConnectionError(acc.last_error).summary
-                  : acc.display_name
-                  ? `${acc.email} · ${tr('右键查看配置', 'Right-click for settings')}`
-                  : tr('点击筛选收件 · 右键查看邮箱配置', 'Click to filter · Right-click for settings');
+                  : [
+                      acc.display_name ? acc.email : '',
+                      groupHint ? tr(`分组：${groupHint}`, `Group: ${groupHint}`) : '',
+                      tr('右键查看配置', 'Right-click for settings'),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+              const customHex = identity.tone.customHex;
               return (
                 <div
                   key={acc.id}
                   data-dock-slot="1"
-                  data-dock-title={label}
+                  data-dock-title={identity.fullLabel}
                   data-dock-badge={accBadge}
                   data-dock-sub={accSub}
-                  className="mh-rail-dock-slot"
+                  className="mh-rail-dock-slot w-full flex justify-center"
                 >
                   <button
                     type="button"
                     data-dock-item="1"
+                    data-rail-account-btn="1"
+                    data-acc-active={active ? '1' : '0'}
+                    data-acc-err={hasError ? '1' : '0'}
                     onClick={() => {
                       const next = resolveAccountToggleClick(
                         acc.id,
                         selectedAccountId,
                         selectedFilter
                       );
-                      onSelectFilter(next.filter, next.accountId);
+                      onSelectFilter(next.filter, next.accountId, 'account');
                     }}
                     onContextMenu={(e) => openAccountMenu(e, acc)}
-                    aria-label={label}
-                    className={`relative w-10 h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                    aria-label={`${identity.fullLabel}${acc.email && identity.fullLabel !== acc.email ? ` (${acc.email})` : ''}`}
+                    data-has-active-contact={
+                      activeContactAccountIds?.has(acc.id) ? '1' : '0'
+                    }
+                    className={`classic-rail-account-btn group relative w-[calc(100%-4px)] max-w-[64px] py-1.5 px-0.5 rounded-[11px] flex flex-col items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                       active
-                        ? 'bg-white border-black/[0.18] ring-2 ring-black/[0.08] dark:bg-[#2A2A2F] dark:border-white/[0.24] dark:ring-white/[0.08]'
-                        : 'bg-white/80 hover:bg-white border-black/[0.07] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] dark:border-white/[0.08]'
+                        ? 'bg-[#E4E1D9]/95 dark:bg-white/[0.11] text-[#18181B] dark:text-[#F5F4F0]'
+                        : 'hover:bg-black/[0.045] dark:hover:bg-white/[0.06] text-[#4B4944] dark:text-[#C5C3BC]'
                     }`}
                   >
-                    <ProviderBadge provider={acc.provider} size="md" />
-                    <span className="absolute -bottom-0.5 -right-0.5 p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
-                      <AccountStatusDot status={acc.status} error={acc.last_error} />
-                    </span>
-                    {acc.unread_count > 0 && (
+                    {active && (
                       <span
-                        className="pointer-events-none absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] font-bold flex items-center justify-center tabular-nums text-white bg-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] border-[1.5px] border-[#EFEEEA] dark:border-[#141416]"
-                      >
-                        {acc.unread_count > 99 ? '99+' : acc.unread_count}
-                      </span>
+                        aria-hidden="true"
+                        style={customHex ? { backgroundColor: customHex } : undefined}
+                        className="pointer-events-none absolute left-0.5 top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-[#1C1B19] dark:bg-[#ECEAE3]"
+                      />
                     )}
+                    <span
+                      style={
+                        customHex
+                          ? ({ '--rail-acc-hex': customHex } as React.CSSProperties)
+                          : undefined
+                      }
+                      className={`classic-rail-account-avatar relative w-9 h-9 rounded-[10px] border-[1.5px] flex items-center justify-center shrink-0 transition-transform ${
+                        customHex
+                          ? 'classic-rail-avatar-custom'
+                          : `${identity.tone.surfaceClass} ${identity.tone.borderClass}`
+                      } ${
+                        hasError
+                          ? '!border-rose-500/80 dark:!border-rose-400/80'
+                          : active
+                          ? 'shadow-[0_2px_8px_rgba(24,24,27,0.12)] dark:shadow-[0_2px_10px_rgba(0,0,0,0.45)]'
+                          : ''
+                      }`}
+                    >
+                      <span
+                        data-privacy="identity"
+                        className="text-[13px] font-extrabold leading-none tracking-[-0.02em] select-none"
+                      >
+                        {identity.monogram}
+                      </span>
+
+                      <span
+                        aria-hidden="true"
+                        className="classic-account-status-ring flex items-center justify-center absolute -bottom-1 -right-1 p-[1.5px] rounded-[5px] bg-[#EFEEEA] dark:bg-[#141416] shadow-2xs"
+                      >
+                        <ProviderBadge provider={acc.provider} size="xs" />
+                      </span>
+
+                      <span className="classic-account-status-ring flex items-center justify-center absolute -bottom-0.5 -left-0.5 p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
+                        <AccountStatusDot status={acc.status} error={acc.last_error} />
+                      </span>
+
+                      {acc.unread_count > 0 && (
+                        <span
+                          className="pointer-events-none absolute -top-1.5 -right-1.5 min-w-[16px] h-[14px] px-1 rounded-full text-[8.5px] leading-none font-bold flex items-center justify-center tabular-nums text-white bg-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] border-[1.5px] border-[#EFEEEA] dark:border-[#141416]"
+                        >
+                          {acc.unread_count > 99 ? '99+' : acc.unread_count}
+                        </span>
+                      )}
+                    </span>
+
+                    <span
+                      data-privacy="identity"
+                      className={`classic-rail-account-label block w-full text-center text-[9.5px] leading-[1.18] truncate px-0.5 ${
+                        active
+                          ? 'font-bold text-[#18181B] dark:text-white'
+                          : 'font-medium text-[#57554F] dark:text-[#B5B3AC]'
+                      }`}
+                    >
+                      {identity.shortLabel}
+                    </span>
                   </button>
                 </div>
               );
@@ -2694,14 +2836,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               data-dock-title={tr('添加新邮箱', 'Add Mailbox')}
               data-dock-badge="+"
               data-dock-sub={tr('连接 Gmail / Outlook / QQ / 163 / 企业邮箱', 'Connect IMAP / OAuth2 mailbox')}
-              className="mh-rail-dock-slot"
+              className="mh-rail-dock-slot w-full flex justify-center pt-0.5"
             >
               <button
                 type="button"
                 data-dock-item="1"
                 onClick={onOpenAddAccount}
                 aria-label={tr('添加新邮箱', 'Add mailbox')}
-                className="w-9.5 h-9.5 rounded-xl border border-dashed border-slate-300 hover:border-tg-accent text-slate-400 hover:text-tg-accent dark:border-white/[0.15] dark:hover:border-tg-accent-soft dark:text-tg-muted dark:hover:text-tg-accent-soft flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-[10px] border border-dashed border-slate-300 hover:border-tg-accent text-slate-400 hover:text-tg-accent dark:border-white/[0.16] dark:hover:border-tg-accent-soft dark:text-tg-muted dark:hover:text-tg-accent-soft flex items-center justify-center transition-colors cursor-pointer shrink-0"
               >
                 <Plus className="w-4 h-4" />
               </button>
@@ -2709,36 +2851,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
       </div>
-      </div>
 
-      {/* 底部吸底固定：免密只读临时分享 */}
-      {!isRail && onOpenShareLinks && accounts.length > 0 && (
-        <div className="px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0">
-          <button
-            type="button"
-            data-classic-sidebar-share-links="1"
-            onClick={() => {
-              onCloseMobile();
-              onOpenShareLinks(activeScopedAccount ?? undefined);
-            }}
-            title={tr(
-              '为白名单收件人创建免登录只读临时分享链接',
-              'Create read-only temporary guest links for allowed recipients'
-            )}
-            className="w-full px-2.5 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-[12px] font-medium text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.04] dark:text-[#A6A49E] dark:hover:text-[#F2F1ED] dark:hover:bg-white/[0.055] transition-colors cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2 min-w-0">
-              <Link2 className="w-3.5 h-3.5 shrink-0 text-[#73716A] dark:text-[#8E8C86]" />
-              <span className="truncate">
-                {tr('免密只读临时分享', 'Read-only Share Links')}
-              </span>
-            </span>
-            <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
-          </button>
-        </div>
-      )}
-
-      {/* 窄轨态底部工具座：/tg 视图切换 + 官方反馈 + 主题切换 + 系统设置（展开态 0fr 隐藏零重复） */}
+      {/* 窄轨态底部工具座：位于统一滚动流末尾且带 mt-auto（矮屏/多邮箱可顺畅滚到底，高屏自动贴底；展开态 0fr 隐藏零重复） */}
       {allowDesktopMorph && (
         <div
           aria-hidden={!isRail || undefined}
@@ -2746,7 +2860,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="classic-rail-bottom-dock-grid shrink-0"
         >
           <div className="classic-rail-bottom-dock-inner">
-            <div className="w-full py-2 border-t border-[#eef1f6] dark:border-white/[0.08] flex flex-col items-center gap-1">
+            <div className="w-full py-2 border-t border-black/[0.06] dark:border-white/[0.08] flex flex-col items-center gap-1">
               {!IS_LITE_EDITION && (
                 <a
                   href="/tg"
@@ -2836,6 +2950,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      </div>
+
+      {/* 底部吸底固定：免密只读临时分享（CSS Grid 0fr 与窄轨工具座平滑接力，零末尾闪现/跳动） */}
+      {onOpenShareLinks && accounts.length > 0 && (
+        <div
+          className="classic-rail-fold-grid classic-share-links-footer shrink-0"
+          aria-hidden={isRail || undefined}
+          inert={isRail || undefined}
+        >
+        <div className="classic-rail-fold-inner">
+        <div className="px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06]">
+          <button
+            type="button"
+            data-classic-sidebar-share-links="1"
+            onClick={() => {
+              onCloseMobile();
+              onOpenShareLinks(activeScopedAccount ?? undefined);
+            }}
+            title={tr(
+              '为白名单收件人创建免登录只读临时分享链接',
+              'Create read-only temporary guest links for allowed recipients'
+            )}
+            className="w-full px-2.5 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-[12px] font-medium text-[#57554F] hover:text-[#18181B] hover:bg-black/[0.04] dark:text-[#A6A49E] dark:hover:text-[#F2F1ED] dark:hover:bg-white/[0.055] transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Link2 className="w-3.5 h-3.5 shrink-0 text-[#73716A] dark:text-[#8E8C86]" />
+              <span className="truncate">
+                {tr('免密只读临时分享', 'Read-only Share Links')}
+              </span>
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
+          </button>
+        </div>
+        </div>
         </div>
       )}
     </>
