@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -113,6 +114,124 @@ type CheckOptions struct {
 type ApplyOptions struct {
 	CheckOptions
 	TargetExecutable string // 为空时默认替换当前 os.Executable()
+	OnProgress       func(UpdateProgress)
+}
+
+// UpdateProgress 描述自动更新与一键升级全链路的实时阶段进度
+type UpdateProgress struct {
+	Active           bool    `json:"active"`
+	Mode             string  `json:"mode,omitempty"` // "apply" | "stage" | "auto"
+	Phase            string  `json:"phase"`          // "idle" | "checking" | "checksum" | "downloading" | "verifying" | "extracting" | "applying" | "restarting" | "done" | "error"
+	Version          string  `json:"version,omitempty"`
+	AssetName        string  `json:"asset_name,omitempty"`
+	DownloadedBytes  int64   `json:"downloaded_bytes"`
+	TotalBytes       int64   `json:"total_bytes"`
+	Percent          float64 `json:"percent"` // 0~100；总大小未知时为 -1
+	SpeedBytesPerSec int64   `json:"speed_bytes_per_sec"`
+	ETASeconds       int64   `json:"eta_seconds"` // <=0 表示未知或已完成
+	Message          string  `json:"message,omitempty"`
+	Error            string  `json:"error,omitempty"`
+	UpdatedAt        string  `json:"updated_at,omitempty"`
+}
+
+func emitProgress(opts ApplyOptions, p UpdateProgress) {
+	if opts.OnProgress == nil {
+		return
+	}
+	p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	opts.OnProgress(p)
+}
+
+const (
+	progressMinReportInterval = 120 * time.Millisecond
+	progressMinReportBytes    = 128 * 1024
+)
+
+type progressTrackingReader struct {
+	src             io.Reader
+	opts            ApplyOptions
+	base            UpdateProgress
+	totalBytes      int64
+	downloaded      int64
+	startedAt       time.Time
+	lastReportAt    time.Time
+	lastReportBytes int64
+}
+
+func newProgressTrackingReader(src io.Reader, totalBytes int64, opts ApplyOptions, base UpdateProgress) *progressTrackingReader {
+	now := time.Now()
+	base.Phase = "downloading"
+	base.DownloadedBytes = 0
+	base.TotalBytes = totalBytes
+	if totalBytes > 0 {
+		base.Percent = 0
+	} else {
+		base.Percent = -1
+	}
+	base.SpeedBytesPerSec = 0
+	base.ETASeconds = 0
+	r := &progressTrackingReader{
+		src:          src,
+		opts:         opts,
+		base:         base,
+		totalBytes:   totalBytes,
+		startedAt:    now,
+		lastReportAt: now,
+	}
+	r.emit(now)
+	return r
+}
+
+func (r *progressTrackingReader) snapshot(now time.Time) UpdateProgress {
+	p := r.base
+	p.DownloadedBytes = r.downloaded
+	p.TotalBytes = r.totalBytes
+	if r.totalBytes > 0 {
+		pct := float64(r.downloaded) / float64(r.totalBytes) * 100
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 100 {
+			pct = 100
+		}
+		p.Percent = pct
+	} else {
+		p.Percent = -1
+	}
+	elapsed := now.Sub(r.startedAt).Seconds()
+	var speed int64
+	if elapsed > 0 && r.downloaded > 0 {
+		speed = int64(float64(r.downloaded) / elapsed)
+	}
+	p.SpeedBytesPerSec = speed
+	if r.totalBytes > r.downloaded && speed > 0 {
+		p.ETASeconds = int64(math.Ceil(float64(r.totalBytes-r.downloaded) / float64(speed)))
+	} else {
+		p.ETASeconds = 0
+	}
+	return p
+}
+
+func (r *progressTrackingReader) emit(now time.Time) {
+	p := r.snapshot(now)
+	r.lastReportAt = now
+	r.lastReportBytes = r.downloaded
+	emitProgress(r.opts, p)
+}
+
+func (r *progressTrackingReader) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	if n > 0 {
+		r.downloaded += int64(n)
+	}
+	now := time.Now()
+	switch {
+	case errors.Is(err, io.EOF):
+		r.emit(now)
+	case now.Sub(r.lastReportAt) >= progressMinReportInterval || r.downloaded-r.lastReportBytes >= progressMinReportBytes:
+		r.emit(now)
+	}
+	return n, err
 }
 
 func effectiveSource(src UpdateSource) UpdateSource {
@@ -631,6 +750,7 @@ func StageUpdate(ctx context.Context, opts ApplyOptions) (*StagedUpdateInfo, *Re
 	if strings.TrimSpace(opts.DataDir) == "" {
 		return nil, nil, errors.New("缺少更新暂存目录 DataDir")
 	}
+	emitProgress(opts, UpdateProgress{Phase: "checking", Percent: -1})
 	checkRes, err := CheckLatestRelease(ctx, opts.CheckOptions)
 	if err != nil {
 		return nil, nil, err
@@ -681,7 +801,14 @@ func stageUpdateWithCheck(
 		return nil, checkRes, err
 	}
 
+	expectedTotalBytes := target.AssetSize
+	if isDesktop {
+		expectedTotalBytes = target.DesktopAssetSize
+	}
+	progressBase := UpdateProgress{Version: target.Version, AssetName: assetName}
+
 	// 1. 拉取并解析 SHA256SUMS（镜像源优先向官方源交叉拉取校验基准）
+	emitProgress(opts, UpdateProgress{Phase: "checksum", Version: target.Version, AssetName: assetName, Percent: -1})
 	sumBytes, checksumSource, err := fetchChecksumsWithOfficialCrossCheck(ctx, checksumsURL, target.Version, isDesktop, src, opts.CheckOptions)
 	if err != nil {
 		return nil, checkRes, err
@@ -700,6 +827,18 @@ func stageUpdateWithCheck(
 		strings.EqualFold(existing.SHA256, expectedHex) &&
 		(existing.SourceID == src.ID || checksumSource == "official") {
 		if VerifyStagedFileSHA256(existing) == nil {
+			verifiedTotal := expectedTotalBytes
+			if fi, statErr := os.Stat(existing.AssetPath); statErr == nil && fi.Size() > 0 {
+				verifiedTotal = fi.Size()
+			}
+			emitProgress(opts, UpdateProgress{
+				Phase:           "verifying",
+				Version:         target.Version,
+				AssetName:       assetName,
+				DownloadedBytes: verifiedTotal,
+				TotalBytes:      verifiedTotal,
+				Percent:         100,
+			})
 			checkRes.StagedUpdate = existing
 			return existing, checkRes, nil
 		}
@@ -723,9 +862,21 @@ func stageUpdateWithCheck(
 	if !isPathWithinDir(baseDir, destPath) {
 		return nil, checkRes, errors.New("安全策略拒绝越界的更新暂存路径")
 	}
-	if err := downloadVerifiedToFile(ctx, assetURL, opts.ProxyURL, destPath, expectedHex, maxBytes, 5*time.Minute, src, opts.AllowCustomOrigin); err != nil {
+	if err := downloadVerifiedToFile(ctx, assetURL, opts.ProxyURL, destPath, expectedHex, maxBytes, 5*time.Minute, src, opts.AllowCustomOrigin, expectedTotalBytes, opts, progressBase); err != nil {
 		return nil, checkRes, err
 	}
+	verifiedTotal := expectedTotalBytes
+	if fi, statErr := os.Stat(destPath); statErr == nil && fi.Size() > 0 {
+		verifiedTotal = fi.Size()
+	}
+	emitProgress(opts, UpdateProgress{
+		Phase:           "verifying",
+		Version:         target.Version,
+		AssetName:       assetName,
+		DownloadedBytes: verifiedTotal,
+		TotalBytes:      verifiedTotal,
+		Percent:         100,
+	})
 
 	staged := StagedUpdateInfo{
 		Version:        target.Version,
@@ -762,6 +913,18 @@ func tryApplyVerifiedStagedOffline(opts ApplyOptions) (*ReleaseCheckResult, bool
 	if CompareSemVer(rt.CurrentVersion, staged.Version) >= 0 {
 		return nil, false, nil
 	}
+	verifiedTotal := int64(0)
+	if fi, statErr := os.Stat(staged.AssetPath); statErr == nil && fi.Size() > 0 {
+		verifiedTotal = fi.Size()
+	}
+	emitProgress(opts, UpdateProgress{
+		Phase:           "verifying",
+		Version:         staged.Version,
+		AssetName:       staged.AssetName,
+		DownloadedBytes: verifiedTotal,
+		TotalBytes:      verifiedTotal,
+		Percent:         100,
+	})
 	if err := VerifyStagedFileSHA256(staged); err != nil {
 		ClearStagedUpdate(opts.DataDir)
 		return nil, true, err
@@ -777,6 +940,14 @@ func tryApplyVerifiedStagedOffline(opts ApplyOptions) (*ReleaseCheckResult, bool
 	}
 
 	if rt.InstallMethod == InstallDesktop && strings.TrimSpace(opts.TargetExecutable) == "" {
+		emitProgress(opts, UpdateProgress{
+			Phase:           "applying",
+			Version:         staged.Version,
+			AssetName:       staged.AssetName,
+			DownloadedBytes: verifiedTotal,
+			TotalBytes:      verifiedTotal,
+			Percent:         100,
+		})
 		if _, aErr := applyDesktopPackage(staged.AssetPath, rt, opts.DataDir); aErr != nil {
 			return nil, true, aErr
 		}
@@ -803,10 +974,26 @@ func tryApplyVerifiedStagedOffline(opts ApplyOptions) (*ReleaseCheckResult, bool
 		return nil, true, rErr
 	}
 	expectedBins := CandidateBinaryNamesInArchive(rt.Edition, rt.OS, rt.Arch)
+	emitProgress(opts, UpdateProgress{
+		Phase:           "extracting",
+		Version:         staged.Version,
+		AssetName:       staged.AssetName,
+		DownloadedBytes: int64(len(rawArchive)),
+		TotalBytes:      int64(len(rawArchive)),
+		Percent:         100,
+	})
 	binBytes, exErr := extractVerifiedBinary(rawArchive, staged.AssetName, expectedBins...)
 	if exErr != nil {
 		return nil, true, exErr
 	}
+	emitProgress(opts, UpdateProgress{
+		Phase:           "applying",
+		Version:         staged.Version,
+		AssetName:       staged.AssetName,
+		DownloadedBytes: int64(len(rawArchive)),
+		TotalBytes:      int64(len(rawArchive)),
+		Percent:         100,
+	})
 	if err := atomicReplaceExecutable(exePath, binBytes); err != nil {
 		return nil, true, err
 	}
@@ -816,6 +1003,7 @@ func tryApplyVerifiedStagedOffline(opts ApplyOptions) (*ReleaseCheckResult, bool
 
 // ApplySelfUpdate 执行「查询版本 -> 下载校验清单 -> 流式下载并强校验 SHA-256 -> 原子替换/安装」闭环（仅向前升级至最新正式版）
 func ApplySelfUpdate(ctx context.Context, opts ApplyOptions) (*ReleaseCheckResult, error) {
+	emitProgress(opts, UpdateProgress{Phase: "checking", Percent: -1})
 	checkRes, err := CheckLatestRelease(ctx, opts.CheckOptions)
 	if err != nil {
 		// 离线/断网兜底：若本地已有通过 SHA-256 校验的匹配暂存包，允许直接完成重启安装
@@ -849,10 +1037,30 @@ func ApplySelfUpdate(ctx context.Context, opts ApplyOptions) (*ReleaseCheckResul
 		if staged == nil {
 			return updatedCheck, nil
 		}
+		pkgSize := target.DesktopAssetSize
+		if fi, statErr := os.Stat(staged.AssetPath); statErr == nil && fi.Size() > 0 {
+			pkgSize = fi.Size()
+		}
+		emitProgress(opts, UpdateProgress{
+			Phase:           "verifying",
+			Version:         target.Version,
+			AssetName:       staged.AssetName,
+			DownloadedBytes: pkgSize,
+			TotalBytes:      pkgSize,
+			Percent:         100,
+		})
 		if err := VerifyStagedFileSHA256(staged); err != nil {
 			ClearStagedUpdate(opts.DataDir)
 			return nil, err
 		}
+		emitProgress(opts, UpdateProgress{
+			Phase:           "applying",
+			Version:         target.Version,
+			AssetName:       staged.AssetName,
+			DownloadedBytes: pkgSize,
+			TotalBytes:      pkgSize,
+			Percent:         100,
+		})
 		if _, aErr := applyDesktopPackage(staged.AssetPath, updatedCheck.RuntimeInfo, opts.DataDir); aErr != nil {
 			return nil, aErr
 		}
@@ -891,6 +1099,7 @@ func ApplySelfUpdate(ctx context.Context, opts ApplyOptions) (*ReleaseCheckResul
 	}
 
 	// 1. 拉取并解析 SHA256SUMS.txt（非官方源优先向官方源交叉验签）
+	emitProgress(opts, UpdateProgress{Phase: "checksum", Version: target.Version, AssetName: target.AssetName, Percent: -1})
 	sumBytes, checksumSource, err := fetchChecksumsWithOfficialCrossCheck(ctx, target.ChecksumsURL, target.Version, false, src, opts.CheckOptions)
 	if err != nil {
 		return nil, err
@@ -917,25 +1126,59 @@ func ApplySelfUpdate(ctx context.Context, opts ApplyOptions) (*ReleaseCheckResul
 		}
 	}
 
+	progressBase := UpdateProgress{Version: target.Version, AssetName: target.AssetName}
 	if len(archiveBytes) == 0 {
-		// 2. 下载目标平台压缩包并强校验 SHA-256
-		archiveBytes, err = doGETWithProxyFallback(ctx, target.AssetURL, opts.ProxyURL, maxArchiveBytes, 3*time.Minute, src, opts.AllowCustomOrigin, "application/octet-stream")
+		// 2. 下载目标平台压缩包并强校验 SHA-256（带实时进度回调）
+		archiveBytes, err = downloadBytesWithProgress(ctx, target.AssetURL, opts.ProxyURL, maxArchiveBytes, 3*time.Minute, src, opts.AllowCustomOrigin, "application/octet-stream", target.AssetSize, opts, progressBase)
 		if err != nil {
 			return nil, fmt.Errorf("下载更新包 %s 失败: %w", target.AssetName, err)
 		}
+		emitProgress(opts, UpdateProgress{
+			Phase:           "verifying",
+			Version:         target.Version,
+			AssetName:       target.AssetName,
+			DownloadedBytes: int64(len(archiveBytes)),
+			TotalBytes:      int64(len(archiveBytes)),
+			Percent:         100,
+		})
 		actualSum := sha256.Sum256(archiveBytes)
 		actualHex := hex.EncodeToString(actualSum[:])
 		if subtle.ConstantTimeCompare([]byte(strings.ToLower(actualHex)), []byte(strings.ToLower(expectedHex))) != 1 {
 			return nil, fmt.Errorf("SHA-256 完整性校验失败（期望 %s，实际 %s），已中止更新", expectedHex, actualHex)
 		}
+	} else {
+		emitProgress(opts, UpdateProgress{
+			Phase:           "verifying",
+			Version:         target.Version,
+			AssetName:       target.AssetName,
+			DownloadedBytes: int64(len(archiveBytes)),
+			TotalBytes:      int64(len(archiveBytes)),
+			Percent:         100,
+		})
 	}
 
 	// 3. 从验签通过的压缩包提取可执行文件并原子替换
 	expectedBins := CandidateBinaryNamesInArchive(checkRes.Edition, checkRes.OS, checkRes.Arch)
+	emitProgress(opts, UpdateProgress{
+		Phase:           "extracting",
+		Version:         target.Version,
+		AssetName:       target.AssetName,
+		DownloadedBytes: int64(len(archiveBytes)),
+		TotalBytes:      int64(len(archiveBytes)),
+		Percent:         100,
+	})
 	binBytes, err := extractVerifiedBinary(archiveBytes, target.AssetName, expectedBins...)
 	if err != nil {
 		return nil, err
 	}
+	emitProgress(opts, UpdateProgress{
+		Phase:           "applying",
+		Version:         target.Version,
+		AssetName:       target.AssetName,
+		DownloadedBytes: int64(len(archiveBytes)),
+		TotalBytes:      int64(len(archiveBytes)),
+		Percent:         100,
+	})
 	if err := atomicReplaceExecutable(exePath, binBytes); err != nil {
 		return nil, err
 	}
@@ -1363,6 +1606,96 @@ func doSingleGET(
 	return data, nil
 }
 
+func downloadBytesWithProgress(
+	ctx context.Context,
+	targetURL, proxyURL string,
+	maxBytes int64,
+	timeout time.Duration,
+	src UpdateSource,
+	allowCustomOrigin bool,
+	acceptHeader string,
+	expectedTotalBytes int64,
+	opts ApplyOptions,
+	progressBase UpdateProgress,
+) ([]byte, error) {
+	trimmedProxy := strings.TrimSpace(proxyURL)
+	if trimmedProxy != "" {
+		if err := preflightCheckHostIPs(ctx, targetURL, src, allowCustomOrigin); err != nil {
+			return nil, err
+		}
+		data, err := doSingleGETWithProgress(ctx, targetURL, trimmedProxy, maxBytes, timeout, src, allowCustomOrigin, acceptHeader, expectedTotalBytes, opts, progressBase)
+		if err == nil {
+			return data, nil
+		}
+		if !shouldFallbackToDirect(ctx, err) {
+			return nil, err
+		}
+	}
+	return doSingleGETWithProgress(ctx, targetURL, "", maxBytes, timeout, src, allowCustomOrigin, acceptHeader, expectedTotalBytes, opts, progressBase)
+}
+
+func doSingleGETWithProgress(
+	ctx context.Context,
+	targetURL, proxyURL string,
+	maxBytes int64,
+	timeout time.Duration,
+	src UpdateSource,
+	allowCustomOrigin bool,
+	acceptHeader string,
+	expectedTotalBytes int64,
+	opts ApplyOptions,
+	progressBase UpdateProgress,
+) ([]byte, error) {
+	client, err := buildHTTPClient(proxyURL, timeout, src, allowCustomOrigin)
+	if err != nil {
+		return nil, err
+	}
+	defer client.CloseIdleConnections()
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if acceptHeader != "" {
+		req.Header.Set("Accept", acceptHeader)
+	}
+	req.Header.Set("User-Agent", "MailLite-Updater/"+NormalizeTag(DetectRuntimeEnv().CurrentVersion))
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		httpErr := fmt.Errorf("上游响应 HTTP %d", resp.StatusCode)
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusProxyAuthRequired {
+			return nil, &nonRetryableUpdateError{err: httpErr}
+		}
+		return nil, httpErr
+	}
+
+	totalBytes := expectedTotalBytes
+	if resp.ContentLength > 0 {
+		totalBytes = resp.ContentLength
+	}
+	limited := io.LimitReader(resp.Body, maxBytes+1)
+	var reader io.Reader = limited
+	if opts.OnProgress != nil {
+		reader = newProgressTrackingReader(limited, totalBytes, opts, progressBase)
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, &nonRetryableUpdateError{err: fmt.Errorf("响应体积超出安全上限 (%d bytes)", maxBytes)}
+	}
+	return data, nil
+}
+
 func downloadVerifiedToFile(
 	ctx context.Context,
 	targetURL, proxyURL, destPath, expectedHex string,
@@ -1370,6 +1703,9 @@ func downloadVerifiedToFile(
 	timeout time.Duration,
 	src UpdateSource,
 	allowCustomOrigin bool,
+	expectedTotalBytes int64,
+	opts ApplyOptions,
+	progressBase UpdateProgress,
 ) error {
 	attempt := func(useProxy string) error {
 		if useProxy != "" {
@@ -1413,7 +1749,16 @@ func downloadVerifiedToFile(
 		cleanup := func() { _ = os.Remove(tmpPath) }
 
 		hasher := sha256.New()
-		written, copyErr := io.Copy(io.MultiWriter(tmpFile, hasher), io.LimitReader(resp.Body, maxBytes+1))
+		totalBytes := expectedTotalBytes
+		if resp.ContentLength > 0 {
+			totalBytes = resp.ContentLength
+		}
+		limited := io.LimitReader(resp.Body, maxBytes+1)
+		var bodyReader io.Reader = limited
+		if opts.OnProgress != nil {
+			bodyReader = newProgressTrackingReader(limited, totalBytes, opts, progressBase)
+		}
+		written, copyErr := io.Copy(io.MultiWriter(tmpFile, hasher), bodyReader)
 		closeErr := tmpFile.Close()
 		if copyErr != nil {
 			cleanup()

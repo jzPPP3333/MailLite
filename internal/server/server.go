@@ -29,6 +29,7 @@ import (
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
+	"mailbox-hub/internal/updater"
 )
 
 type failRecord struct {
@@ -55,6 +56,8 @@ type Server struct {
 
 	updating          atomic.Bool
 	restartFn         func()
+	updateProgressMu  sync.RWMutex
+	updateProgress    updater.UpdateProgress
 	autoUpdateMu      sync.Mutex
 	autoUpdateCancel  context.CancelFunc
 	autoUpdateStopped bool
@@ -1109,6 +1112,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/system/update/config", s.handleGetUpdateConfig)
 	s.mux.HandleFunc("PUT /api/system/update/config", s.handleSaveUpdateConfig)
 	s.mux.HandleFunc("POST /api/system/update/check", s.handleCheckUpdate)
+	s.mux.HandleFunc("GET /api/system/update/progress", s.handleGetUpdateProgress)
 	s.mux.HandleFunc("POST /api/system/update/stage", s.handleStageUpdate)
 	s.mux.HandleFunc("POST /api/system/update/apply", s.handleApplyUpdate)
 

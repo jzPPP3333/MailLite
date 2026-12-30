@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
@@ -39,6 +40,32 @@ func toStoreCustomSources(cleaned []updater.UpdateSource) []store.CustomUpdateSo
 	return out
 }
 
+func (s *Server) currentUpdateProgress() updater.UpdateProgress {
+	s.updateProgressMu.RLock()
+	p := s.updateProgress
+	s.updateProgressMu.RUnlock()
+	if p.Phase == "" {
+		p.Phase = "idle"
+	}
+	return p
+}
+
+func (s *Server) publishUpdateProgress(p updater.UpdateProgress) {
+	if p.UpdatedAt == "" {
+		p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	s.updateProgressMu.Lock()
+	s.updateProgress = p
+	s.updateProgressMu.Unlock()
+	if s.hub != nil {
+		s.hub.Broadcast("update_progress", p)
+	}
+}
+
+func (s *Server) handleGetUpdateProgress(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.currentUpdateProgress())
+}
+
 func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSettings) map[string]any {
 	rt := updater.DetectRuntimeEnv()
 	custom := toUpdaterCustomSources(cfg.CustomUpdateSources)
@@ -72,6 +99,7 @@ func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSetti
 		"auto_update":     autoUpdate,
 		"can_auto_update": rt.CanSelfUpdate,
 		"staged_update":   staged,
+		"progress":        s.currentUpdateProgress(),
 	}
 }
 
@@ -95,9 +123,9 @@ func (s *Server) handleSaveUpdateConfig(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		SourceID      *string                `json:"source_id,omitempty"`
+		SourceID      *string                 `json:"source_id,omitempty"`
 		CustomSources *[]updater.UpdateSource `json:"custom_sources,omitempty"`
-		AutoUpdate    *bool                  `json:"auto_update,omitempty"`
+		AutoUpdate    *bool                   `json:"auto_update,omitempty"`
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, false, "无效的更新配置 JSON") {
 		return

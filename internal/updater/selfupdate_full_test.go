@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"mailbox-hub/internal/config"
 )
@@ -507,5 +508,192 @@ func TestCheckLatestReleaseIgnoresOnlyInTrackTags(t *testing.T) {
 	}
 	if len(checkRes.Releases) != 1 || checkRes.Releases[0].Version != fullTag {
 		t.Fatalf("unexpected filtered releases: %+v", checkRes.Releases)
+	}
+}
+
+func compressProgressPhases(events []UpdateProgress) []string {
+	out := make([]string, 0, len(events))
+	for _, ev := range events {
+		if len(out) == 0 || out[len(out)-1] != ev.Phase {
+			out = append(out, ev.Phase)
+		}
+	}
+	return out
+}
+
+func assertDownloadingProgressFrames(t *testing.T, events []UpdateProgress, expectedTotal int64) {
+	t.Helper()
+	dlFrames := make([]UpdateProgress, 0)
+	for _, ev := range events {
+		if ev.Phase == "downloading" {
+			dlFrames = append(dlFrames, ev)
+		}
+	}
+	if len(dlFrames) < 2 {
+		t.Fatalf("expected at least initial and final downloading frames, got %d: %+v", len(dlFrames), dlFrames)
+	}
+	if dlFrames[0].DownloadedBytes != 0 || dlFrames[0].Percent != 0 {
+		t.Fatalf("expected initial downloading frame at 0%%, got %+v", dlFrames[0])
+	}
+	prevDownloaded := int64(-1)
+	prevPercent := float64(-1)
+	for _, f := range dlFrames {
+		if f.TotalBytes != expectedTotal {
+			t.Fatalf("expected TotalBytes=%d, got %d (%+v)", expectedTotal, f.TotalBytes, f)
+		}
+		if f.DownloadedBytes < prevDownloaded {
+			t.Fatalf("downloaded bytes regressed: %d < %d", f.DownloadedBytes, prevDownloaded)
+		}
+		if f.Percent < prevPercent || f.Percent < 0 || f.Percent > 100 {
+			t.Fatalf("percent out of order/range: %v (prev %v)", f.Percent, prevPercent)
+		}
+		if f.UpdatedAt == "" {
+			t.Fatalf("expected UpdatedAt populated on progress frame: %+v", f)
+		}
+		prevDownloaded = f.DownloadedBytes
+		prevPercent = f.Percent
+	}
+	last := dlFrames[len(dlFrames)-1]
+	if last.DownloadedBytes != expectedTotal || last.Percent != 100 {
+		t.Fatalf("expected final downloading frame at 100%% with %d bytes, got %+v", expectedTotal, last)
+	}
+}
+
+func TestUpdateProgressStreamingPhases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tar.gz test targets unix archive format")
+	}
+	origVer := config.Version
+	config.Version = "v1.3.0"
+	defer func() { config.Version = origVer }()
+
+	latestTag := "v1.3.30"
+	assetName := ExpectedAssetName(config.Edition, latestTag, runtime.GOOS, runtime.GOARCH)
+	binEntry := ExpectedBinaryNameInArchive(config.Edition, runtime.GOOS, runtime.GOARCH)
+	newBinPayload := []byte("#!/bin/sh\necho maillite-progress-v1.3.30\n")
+	archiveBytes := buildTestTarGz(t, binEntry, newBinPayload)
+	sum := sha256.Sum256(archiveBytes)
+	archiveHex := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jzPPP3333/MailLite/releases":
+			list := []map[string]any{
+				{
+					"tag_name":     latestTag,
+					"name":         "MailLite " + latestTag,
+					"body":         "Progress streaming test release",
+					"html_url":     "https://github.com/jzPPP3333/MailLite/releases/tag/" + latestTag,
+					"published_at": "2026-12-30T00:00:00Z",
+					"assets": []map[string]any{
+						{"name": assetName, "size": len(archiveBytes), "browser_download_url": srv.URL + "/download/" + assetName},
+						{"name": "SHA256SUMS.txt", "size": 128, "browser_download_url": srv.URL + "/download/SHA256SUMS.txt"},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(list)
+		case "/download/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", archiveHex, assetName)
+		case "/download/" + assetName:
+			// 分块慢速下发且强制 flush（Content-Length 未知），验证进度节流与期望总大小回退
+			flusher, _ := w.(http.Flusher)
+			chunks := [][]byte{}
+			step := (len(archiveBytes) + 2) / 3
+			for i := 0; i < len(archiveBytes); i += step {
+				end := i + step
+				if end > len(archiveBytes) {
+					end = len(archiveBytes)
+				}
+				chunks = append(chunks, archiveBytes[i:end])
+			}
+			for i, chunk := range chunks {
+				_, _ = w.Write(chunk)
+				if flusher != nil {
+					flusher.Flush()
+				}
+				if i < len(chunks)-1 {
+					time.Sleep(140 * time.Millisecond)
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. StageUpdate 上报 checking -> checksum -> downloading -> verifying
+	stageDataDir := t.TempDir()
+	var stageEvents []UpdateProgress
+	staged, _, err := StageUpdate(context.Background(), ApplyOptions{
+		CheckOptions: CheckOptions{
+			APIBaseURL:        srv.URL,
+			AllowCustomOrigin: true,
+			DataDir:           stageDataDir,
+		},
+		OnProgress: func(p UpdateProgress) { stageEvents = append(stageEvents, p) },
+	})
+	if err != nil || staged == nil {
+		t.Fatalf("StageUpdate with progress failed: staged=%+v err=%v", staged, err)
+	}
+	stageSeq := compressProgressPhases(stageEvents)
+	wantStage := []string{"checking", "checksum", "downloading", "verifying"}
+	if len(stageSeq) != len(wantStage) {
+		t.Fatalf("unexpected StageUpdate phase sequence: got %v want %v", stageSeq, wantStage)
+	}
+	for i := range wantStage {
+		if stageSeq[i] != wantStage[i] {
+			t.Fatalf("unexpected StageUpdate phase sequence: got %v want %v", stageSeq, wantStage)
+		}
+	}
+	assertDownloadingProgressFrames(t, stageEvents, int64(len(archiveBytes)))
+	for _, ev := range stageEvents {
+		if ev.Phase == "checking" {
+			continue
+		}
+		if ev.Version != latestTag || ev.AssetName != assetName {
+			t.Fatalf("unexpected progress metadata on stage frame: %+v", ev)
+		}
+	}
+	lastStage := stageEvents[len(stageEvents)-1]
+	if lastStage.Phase != "verifying" || lastStage.Percent != 100 || lastStage.DownloadedBytes != int64(len(archiveBytes)) || lastStage.TotalBytes != int64(len(archiveBytes)) {
+		t.Fatalf("unexpected final verifying frame: %+v", lastStage)
+	}
+
+	// 2. ApplySelfUpdate 独立二进制模式上报 checking -> checksum -> downloading -> verifying -> extracting -> applying
+	targetBin := filepath.Join(t.TempDir(), "maillite")
+	if err := os.WriteFile(targetBin, []byte("old-v1.3.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var applyEvents []UpdateProgress
+	res, err := ApplySelfUpdate(context.Background(), ApplyOptions{
+		CheckOptions: CheckOptions{
+			APIBaseURL:        srv.URL,
+			AllowCustomOrigin: true,
+			DataDir:           t.TempDir(),
+		},
+		TargetExecutable: targetBin,
+		OnProgress:       func(p UpdateProgress) { applyEvents = append(applyEvents, p) },
+	})
+	if err != nil {
+		t.Fatalf("ApplySelfUpdate with progress failed: %v", err)
+	}
+	if res == nil || !res.HasUpdate || res.LatestVersion != latestTag {
+		t.Fatalf("unexpected apply result: %+v", res)
+	}
+	applySeq := compressProgressPhases(applyEvents)
+	wantApply := []string{"checking", "checksum", "downloading", "verifying", "extracting", "applying"}
+	if len(applySeq) != len(wantApply) {
+		t.Fatalf("unexpected ApplySelfUpdate phase sequence: got %v want %v", applySeq, wantApply)
+	}
+	for i := range wantApply {
+		if applySeq[i] != wantApply[i] {
+			t.Fatalf("unexpected ApplySelfUpdate phase sequence: got %v want %v", applySeq, wantApply)
+		}
+	}
+	assertDownloadingProgressFrames(t, applyEvents, int64(len(archiveBytes)))
+	gotBin, _ := os.ReadFile(targetBin)
+	if !bytes.Equal(gotBin, newBinPayload) {
+		t.Fatalf("upgraded binary mismatch: got %q want %q", gotBin, newBinPayload)
 	}
 }

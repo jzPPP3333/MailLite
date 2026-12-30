@@ -25,15 +25,25 @@ import {
   type ReleaseCheckInfo,
   type StagedUpdateInfo,
   type SystemVersionInfo,
+  type UpdateProgressInfo,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useModalPresence } from '../hooks/useAnimeMotion';
 import {
   publishUpdateCheckResult,
   publishUpdateConfig,
+  publishUpdateProgress,
+  useUpdateProgress,
 } from '../hooks/useUpdateAvailability';
 import { useI18n } from '../i18n';
 import { openExternalUrl } from '../platform/bridge';
+import {
+  clampUpdateProgressPercent,
+  formatEtaDuration,
+  formatTransferSpeed,
+  resolveUpdateProgressPhaseLabel,
+  UPDATE_STAGED_EVENT,
+} from '../utils/updateAvailability';
 import {
   OFFICIAL_GITHUB_SOURCE,
   resolveUpdateChecksumNotice,
@@ -58,6 +68,16 @@ function safeHttpsUrl(
   fallback = GITHUB_RELEASES_URL
 ): string {
   return sanitizeHttpsExternalUrl(raw, fallback);
+}
+
+function formatProgressBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function selectLocalizedNotes(raw: string, isEn: boolean): string {
@@ -220,6 +240,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 }) => {
   const { isEn, tr } = useI18n();
   const { mounted, backdropRef, panelRef } = useModalPresence(open);
+  const updateProgress = useUpdateProgress();
   const [autoUpdate, setAutoUpdate] = useState<boolean>(false);
   const [canAutoUpdate, setCanAutoUpdate] = useState<boolean>(false);
   const [stagedUpdate, setStagedUpdate] = useState<StagedUpdateInfo | null>(null);
@@ -244,6 +265,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const copyTimerRef = useRef<number | null>(null);
   const mountedRef = useRef<boolean>(true);
   const checkSeqRef = useRef<number>(0);
+  const lastProgressSignalAtRef = useRef<number>(0);
+  const progressDoneRefreshKeyRef = useRef<string>('');
 
   const clearAllTimers = useCallback(() => {
     pollCancelledRef.current = true;
@@ -315,6 +338,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       return;
     }
     let cancelled = false;
+    lastProgressSignalAtRef.current = 0;
+    progressDoneRefreshKeyRef.current = '';
     setUpgradedDone(false);
     setRestarting(false);
     setRestartingTargetVer('');
@@ -357,6 +382,78 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       cancelled = true;
     };
   }, [open, clearAllTimers]);
+
+  useEffect(() => {
+    if (updateProgress) {
+      lastProgressSignalAtRef.current = Date.now();
+    }
+  }, [updateProgress]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onStaged = (ev: Event) => {
+      const detail = (ev as CustomEvent<StagedUpdateInfo>).detail;
+      if (detail && typeof detail === 'object') {
+        setStagedUpdate(detail);
+      }
+    };
+    window.addEventListener(UPDATE_STAGED_EVENT, onStaged as EventListener);
+    return () => {
+      window.removeEventListener(UPDATE_STAGED_EVENT, onStaged as EventListener);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !updateProgress) return;
+    if (updateProgress.mode !== 'auto' && updateProgress.mode !== 'stage') return;
+    if (updateProgress.phase !== 'done') return;
+    const key = `${updateProgress.mode}:${updateProgress.updated_at || ''}:${updateProgress.version || ''}`;
+    if (progressDoneRefreshKeyRef.current === key) return;
+    progressDoneRefreshKeyRef.current = key;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const cfg = await api.getUpdateConfig();
+        if (cancelled || !mountedRef.current) return;
+        publishUpdateConfig(cfg);
+        setStagedUpdate(cfg.staged_update || null);
+      } catch {
+        // 忽略刷新失败，下一次检查或事件会继续同步暂存包
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, updateProgress]);
+
+  const progressPollActive = Boolean(
+    open && (applying || updateProgress?.active)
+  );
+
+  useEffect(() => {
+    if (!progressPollActive) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (cancelled || !mountedRef.current) return;
+      if (Date.now() - lastProgressSignalAtRef.current <= 1200) return;
+      try {
+        const p = await api.getUpdateProgress();
+        if (cancelled || !mountedRef.current) return;
+        if (p && typeof p === 'object') {
+          publishUpdateProgress(p);
+        }
+      } catch {
+        // SSE 未断且网络波动时静默跳过，由下一轮轮询兜底
+      }
+    };
+    const timer = window.setInterval(() => {
+      void tick();
+    }, 900);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [progressPollActive]);
 
   useEffect(() => {
     if (!open) return;
@@ -545,6 +642,109 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     hasError: Boolean(errorMsg),
     fallbackReleasesUrl: GITHUB_RELEASES_URL,
   });
+
+  const progressVisible = Boolean(
+    applying ||
+      (updateProgress?.active && updateProgress.phase !== 'restarting')
+  );
+  const backgroundDownloadActive = Boolean(
+    updateProgress?.active &&
+      (updateProgress.mode === 'auto' || updateProgress.mode === 'stage') &&
+      updateProgress.phase !== 'restarting' &&
+      updateProgress.phase !== 'done'
+  );
+  const progressSnapshot: UpdateProgressInfo | null = progressVisible
+    ? updateProgress?.active
+      ? updateProgress
+      : {
+          active: true,
+          phase: 'checking',
+          downloaded_bytes: 0,
+          total_bytes: 0,
+          percent: -1,
+          speed_bytes_per_sec: 0,
+          eta_seconds: 0,
+          version: latestVersion !== '--' ? latestVersion : undefined,
+        }
+    : null;
+  const progressPhase = progressSnapshot?.phase || 'checking';
+  const progressVersion =
+    progressSnapshot?.version || (latestVersion !== '--' ? latestVersion : '');
+  const progressPct = clampUpdateProgressPercent(progressSnapshot?.percent);
+  const progressIndeterminate =
+    progressPct === null ||
+    progressPhase === 'checking' ||
+    progressPhase === 'checksum';
+  const progressPostDownloadWorking =
+    !progressIndeterminate &&
+    (progressPhase === 'verifying' ||
+      progressPhase === 'extracting' ||
+      progressPhase === 'applying');
+  const progressBarValue = progressIndeterminate
+    ? undefined
+    : progressPct ?? undefined;
+  const progressPhaseTitle = resolveUpdateProgressPhaseLabel(
+    progressPhase,
+    progressSnapshot?.mode,
+    tr
+  );
+  const progressPercentLabel =
+    progressPct !== null
+      ? `${progressPct}%`
+      : progressPhase === 'downloading'
+      ? tr('下载中...', 'Downloading...')
+      : tr('处理中...', 'Working...');
+  const progressDownloaded = progressSnapshot?.downloaded_bytes || 0;
+  const progressTotal = progressSnapshot?.total_bytes || 0;
+  let progressLeftText = '';
+  if (progressPhase === 'downloading') {
+    if (progressTotal > 0) {
+      progressLeftText = `${formatProgressBytes(progressDownloaded)} / ${formatProgressBytes(progressTotal)}`;
+    } else if (progressDownloaded > 0) {
+      progressLeftText = tr(
+        `已下载 ${formatProgressBytes(progressDownloaded)}`,
+        `Downloaded ${formatProgressBytes(progressDownloaded)}`
+      );
+    } else {
+      progressLeftText = tr('准备下载...', 'Starting download...');
+    }
+  } else if (progressPhase === 'verifying') {
+    progressLeftText =
+      progressSnapshot?.asset_name ||
+      tr('校验 SHA-256 完整性', 'Verifying SHA-256 integrity');
+  } else if (progressPhase === 'checksum') {
+    progressLeftText = tr('获取官方校验清单', 'Fetching official checksums');
+  } else if (progressPhase === 'checking') {
+    progressLeftText = tr('查询最新正式版', 'Checking latest release');
+  } else {
+    progressLeftText =
+      progressSnapshot?.asset_name ||
+      tr('准备安装新版本', 'Preparing installation');
+  }
+  const progressRightText = [
+    formatTransferSpeed(progressSnapshot?.speed_bytes_per_sec),
+    formatEtaDuration(progressSnapshot?.eta_seconds, tr),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const progressStepIndex =
+    progressPhase === 'checking' ||
+    progressPhase === 'checksum' ||
+    progressPhase === 'downloading'
+      ? 0
+      : progressPhase === 'verifying'
+      ? 1
+      : progressPhase === 'extracting' ||
+        progressPhase === 'applying' ||
+        progressPhase === 'restarting' ||
+        progressPhase === 'done'
+      ? 2
+      : 0;
+  const progressSteps = [
+    { key: 'download', label: tr('下载安装包', 'Download') },
+    { key: 'verify', label: tr('SHA-256 验签', 'SHA-256 Verify') },
+    { key: 'install', label: tr('安装准备', 'Install') },
+  ];
 
   const methodLabel = (m?: InstallMethod) => {
     switch (m) {
@@ -833,18 +1033,26 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     checking ||
                     applying ||
                     restarting ||
+                    backgroundDownloadActive ||
                     (!hasUpdate && !hasStagedNewer)
                   }
                   onClick={() => void handleApplyUpdate()}
                   className={primaryBtnCls}
                 >
-                  {applying ? (
+                  {backgroundDownloadActive || applying ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
                     <Download className="w-3.5 h-3.5 shrink-0" />
                   )}
                   <span className="truncate">
-                    {hasStagedNewer
+                    {backgroundDownloadActive
+                      ? progressPct !== null
+                        ? tr(
+                            `后台下载中 ${progressPct}%`,
+                            `Downloading ${progressPct}%`
+                          )
+                        : tr('后台下载中...', 'Downloading...')
+                      : hasStagedNewer
                       ? tr('重启安装', 'Restart')
                       : tr('立即升级', 'Update Now')}
                   </span>
@@ -952,23 +1160,83 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           </div>
 
-          {/* 2. 执行态 / 验签提示 / 重启状态 */}
-          {applying && (
-            <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/60 flex items-center gap-3 text-blue-800 dark:text-blue-200">
-              <Loader2 className="w-4.5 h-4.5 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
-              <div className="space-y-0.5 min-w-0">
-                <div className="font-semibold text-xs">
-                  {tr(
-                    `正在从 GitHub 官方源下载 ${latestVersion} 并校验 SHA-256 签名...`,
-                    `Downloading ${latestVersion} from GitHub Official and verifying SHA-256...`
+          {/* 2. 实时下载与安装进度面板 / 重启状态 */}
+          {progressSnapshot && (
+            <div
+              data-update-progress-card="1"
+              className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/60 text-blue-800 dark:text-blue-200 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
+                  <div className="font-semibold text-xs truncate">
+                    {progressPhaseTitle}
+                  </div>
+                  {progressVersion && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-blue-500/12 text-blue-700 dark:bg-blue-400/15 dark:text-blue-200 font-mono text-[10.5px] shrink-0">
+                      {progressVersion}
+                    </span>
                   )}
                 </div>
-                <div className="text-[11px] opacity-85">
-                  {tr(
-                    '安装包会先完成 64 位 SHA-256 完整性校验再执行原子替换，校验失败自动中止不损坏原程序。',
-                    'Full SHA-256 checksum verification runs before atomic replacement.'
-                  )}
-                </div>
+                <span className="font-mono font-bold text-lg tabular-nums tracking-tight shrink-0">
+                  {progressPercentLabel}
+                </span>
+              </div>
+
+              <div
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progressBarValue}
+                className="relative h-2 w-full overflow-hidden rounded-full bg-blue-100/90 dark:bg-blue-950/70"
+              >
+                {progressIndeterminate || progressPct === null ? (
+                  <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-blue-500/35 via-blue-600/85 to-blue-500/35 animate-pulse" />
+                ) : (
+                  <div
+                    className={`h-full rounded-full bg-gradient-to-r from-blue-500 to-sky-400 transition-[width] duration-200 ease-out ${
+                      progressPostDownloadWorking ? 'animate-pulse' : ''
+                    }`}
+                    style={{ width: `${progressPct}%` }}
+                  />
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-3 text-[11px] tabular-nums opacity-90">
+                <span className="truncate font-mono">{progressLeftText}</span>
+                {progressRightText && (
+                  <span className="shrink-0 font-mono">{progressRightText}</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap text-[10.5px]">
+                {progressSteps.map((step, idx) => {
+                  const stepDone =
+                    idx < progressStepIndex || progressPhase === 'done';
+                  const stepCurrent =
+                    idx === progressStepIndex && progressPhase !== 'done';
+                  return (
+                    <React.Fragment key={step.key}>
+                      {idx > 0 && (
+                        <span className="text-blue-400/60 dark:text-blue-300/40">
+                          →
+                        </span>
+                      )}
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-medium ${
+                          stepCurrent
+                            ? 'bg-blue-600 text-white dark:bg-blue-500'
+                            : stepDone
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-blue-500/10 text-blue-700/70 dark:text-blue-200/60'
+                        }`}
+                      >
+                        {stepDone && <Check className="w-3 h-3" />}
+                        {step.label}
+                      </span>
+                    </React.Fragment>
+                  );
+                })}
               </div>
             </div>
           )}
