@@ -560,11 +560,27 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     };
   }, []);
 
+  const trimmedSearchQuery = searchQuery.trim();
+  const [debouncedSubMailSearch, setDebouncedSubMailSearch] = useState(
+    trimmedSearchQuery
+  );
+
+  useEffect(() => {
+    if (!trimmedSearchQuery) {
+      setDebouncedSubMailSearch('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSubMailSearch(trimmedSearchQuery);
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [trimmedSearchQuery]);
+
   const subMailEffectiveFilter = resolveContactMessageListFilter(
     true,
     selectedFilter
   );
-  const subMailScopeKey = `${selectedAccountId}|${subMailEffectiveFilter}|${searchQuery.trim()}`;
+  const subMailScopeKey = `${selectedAccountId}|${subMailEffectiveFilter}|${debouncedSubMailSearch}`;
 
   const loadContactSubMails = (
     rawSenderKey: string,
@@ -587,18 +603,15 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
       ? Math.max(SUB_MAIL_PAGE_SIZE, opts.silent ? prevEntry?.items.length || 0 : 0)
       : SUB_MAIL_MORE_SIZE;
 
-    // SWR 预保留：切邮箱期间保留已有子邮件（能按目标账号本地预过滤则即时过滤），绝不清空成 0 导致高度先塌陷再炸开
+    // SWR 预保留：同账号/全部邮箱切换可保留预过滤子邮件防塌陷；切至具体单账号时严格丢弃非目标账号残影，避免失败后错显旧邮箱邮件
     setContactSubMails((prev) => {
       const existing = prev[key];
       const sameScope = existing?.scopeKey === subMailScopeKey;
       let retainedItems: MessageSummary[] = existing?.items || [];
       if (opts.reset && !sameScope && retainedItems.length > 0 && selectedAccountId > 0) {
-        const localScoped = retainedItems.filter(
+        retainedItems = retainedItems.filter(
           (m) => m.account_id === selectedAccountId
         );
-        if (localScoped.length > 0) {
-          retainedItems = localScoped;
-        }
       }
       const hasRetained = retainedItems.length > 0;
       return {
@@ -636,7 +649,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         account_id: selectedAccountId,
         sender_key: key,
         filter: subMailEffectiveFilter,
-        search: searchQuery.trim(),
+        search: debouncedSubMailSearch,
         limit: Math.min(limit, 80),
         offset,
       })
@@ -678,10 +691,15 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         setContactSubMails((prev) => {
           const existing = prev[key];
           if (!existing) return prev;
+          const staleScopeReset =
+            opts.reset && existing.scopeKey !== subMailScopeKey;
           return {
             ...prev,
             [key]: {
               ...existing,
+              scopeKey: staleScopeReset ? subMailScopeKey : existing.scopeKey,
+              items: staleScopeReset ? [] : existing.items,
+              total: staleScopeReset ? 0 : existing.total,
               loading: false,
               showLoader: false,
               loadingMore: false,

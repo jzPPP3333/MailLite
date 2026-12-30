@@ -234,8 +234,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [settings, savedSnapshot, settingsLoaded]);
 
   const searchResults = useMemo(
-    () => filterSettingsSearch(searchQuery, isHost),
-    [searchQuery, isHost]
+    () =>
+      filterSettingsSearch(searchQuery, {
+        isHost,
+        hasDesktopAutostart: Boolean(
+          serverMeta.isLoopback && serviceStatus?.supported
+        ),
+        hasDesktopNotify: serverMeta.platform === 'darwin',
+      }),
+    [
+      searchQuery,
+      isHost,
+      serverMeta.isLoopback,
+      serverMeta.platform,
+      serviceStatus?.supported,
+    ]
   );
 
   const selectSection = useCallback((next: SettingsSectionId) => {
