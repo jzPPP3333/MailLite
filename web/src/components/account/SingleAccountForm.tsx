@@ -1392,6 +1392,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
               ? 'example@163.com'
               : provider === 'outlook'
               ? 'name@outlook.com'
+              : provider === 'linuxdo'
+              ? 'name@linux.do'
               : 'name@domain.com'
           }
           className={inputCls}
@@ -1566,6 +1568,8 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                 ? tr('16 位应用专用密码', '16-char App Password')
                 : provider === 'outlook'
                 ? tr('企业 Exchange 密码 / 应用密码', 'Enterprise Exchange / App Password')
+                : provider === 'linuxdo'
+                ? tr('认证令牌 / 邮箱密码', 'Auth Token / Mailbox Password')
                 : tr('客户端授权码 / 应用密码', 'App Password / Auth Code')}
               {editingAccount &&
                 (isReauthError ? (
@@ -1660,6 +1664,11 @@ export const SingleAccountForm: React.FC<SingleAccountFormProps> = ({
                   ? tr(
                       'abcd efgh ijkl mnop（支持带空格直接粘贴）',
                       'abcd efgh ijkl mnop (spaces stripped automatically)'
+                    )
+                  : provider === 'linuxdo'
+                  ? tr(
+                      '粘贴认证令牌或邮箱密码（非论坛主站密码）',
+                      'Paste auth token or mailbox password (not forum password)'
                     )
                   : tr('粘贴应用专用密码或授权码', 'Paste your app password or auth code')
               }

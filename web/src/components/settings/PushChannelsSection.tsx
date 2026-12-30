@@ -1,21 +1,28 @@
 import React, { useState } from 'react';
 import {
   Bell,
-  Loader2,
-  Smartphone,
+  ExternalLink,
   Eye,
   EyeOff,
+  Loader2,
   Send,
-  ExternalLink,
+  Smartphone,
 } from 'lucide-react';
 import { api, type SystemSettings } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import { useTimedValue } from './useTimedValue';
+import {
+  SETTINGS_BTN_SECONDARY_CLS,
+  SETTINGS_INPUT_CLS,
+  SettingsBadge,
+  SettingsDisclosureRow,
+  SettingsToggle,
+} from './SettingsUI';
 
 export interface PushChannelsSectionProps {
   settings: SystemSettings;
-  inputClassName: string;
+  inputClassName?: string;
   barkMasked: string;
   tgMasked: string;
   onPatchSettings: (patch: Partial<SystemSettings>) => void;
@@ -31,11 +38,14 @@ export const PushChannelsSection: React.FC<PushChannelsSectionProps> = ({
   onError,
 }) => {
   const { isEn, tr } = useI18n();
+  const fieldCls = inputClassName || SETTINGS_INPUT_CLS;
 
+  const [barkOpen, setBarkOpen] = useState(false);
   const [showBarkKey, setShowBarkKey] = useState(false);
   const [testingBark, setTestingBark] = useState(false);
   const [barkToast, triggerBarkToast] = useTimedValue('');
 
+  const [tgOpen, setTgOpen] = useState(false);
   const [showTgToken, setShowTgToken] = useState(false);
   const [testingTg, setTestingTg] = useState(false);
   const [tgToast, triggerTgToast] = useTimedValue('');
@@ -53,7 +63,7 @@ export const PushChannelsSection: React.FC<PushChannelsSectionProps> = ({
         public_url: settings.public_url,
       });
       triggerBarkToast(
-        tr('✓ 测试通知已推送至 iPhone', '✓ Test notification sent to iPhone'),
+        tr('已推送测试通知至 iPhone', 'Test notification sent to iPhone'),
         3000
       );
     } catch (e: unknown) {
@@ -79,8 +89,8 @@ export const PushChannelsSection: React.FC<PushChannelsSectionProps> = ({
       });
       triggerTgToast(
         tr(
-          '✓ 测试消息已发送至 Telegram 会话',
-          '✓ Test message sent to Telegram chat'
+          '已发送测试消息至 Telegram 会话',
+          'Test message sent to Telegram chat'
         ),
         3000
       );
@@ -95,236 +105,96 @@ export const PushChannelsSection: React.FC<PushChannelsSectionProps> = ({
     }
   };
 
+  const barkConfigured = Boolean(barkMasked || settings.bark_url.trim());
+  const tgConfigured = Boolean(
+    (tgMasked || (settings.tg_bot_token || '').trim()) &&
+      (settings.tg_chat_id || '').trim()
+  );
+
   return (
     <>
-      {/* 1. iOS Bark 推送（Full 完整版） */}
-      <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Bell className="w-4 h-4 text-rose-500" />
-            <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-              {tr('iOS Bark 推送通知', 'iOS Bark Push')}
-            </span>
-          </div>
-          <button
-            type="button"
-            disabled={testingBark}
-            onClick={handleTestBark}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 dark:text-rose-300 font-medium cursor-pointer shrink-0"
-          >
-            {testingBark ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Smartphone className="w-3.5 h-3.5" />
-            )}
-            <span>{tr('测试 Bark', 'Test Bark')}</span>
-          </button>
-        </div>
-
-        {barkToast && (
-          <div className="text-emerald-600 dark:text-emerald-400 font-medium">
-            {barkToast}
-          </div>
+      {/* 1. iOS Bark 推送（折叠行） */}
+      <SettingsDisclosureRow
+        icon={<Bell className="w-4 h-4" />}
+        title={tr('iOS Bark 推送', 'iOS Bark')}
+        description={tr(
+          '原生 iOS 低延迟推送，支持下拉自动复制验证码',
+          'Low-latency iOS notifications with OTP auto-copy'
         )}
-
-        <label className="flex items-center justify-between cursor-pointer">
-          <span className="text-slate-700 dark:text-slate-300 font-medium">
-            {tr(
-              '开启新邮件推送至 iPhone Bark',
-              'Push new emails to iPhone via Bark'
-            )}
-          </span>
-          <input
-            type="checkbox"
+        badge={
+          settings.bark_enabled ? (
+            <SettingsBadge tone="success">{tr('已启用', 'On')}</SettingsBadge>
+          ) : barkConfigured ? (
+            <SettingsBadge>{tr('已配置', 'Configured')}</SettingsBadge>
+          ) : undefined
+        }
+        open={barkOpen}
+        onToggleOpen={() => setBarkOpen((v) => !v)}
+        rightSlot={
+          <SettingsToggle
             checked={settings.bark_enabled}
-            onChange={(e) => onPatchSettings({ bark_enabled: e.target.checked })}
-            className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+            ariaLabel={tr('开启 iOS Bark 推送', 'Enable iOS Bark Push')}
+            onChange={(next) => {
+              onPatchSettings({ bark_enabled: next });
+              if (next && !barkOpen) setBarkOpen(true);
+            }}
           />
-        </label>
-
-        <div>
-          <div className="flex items-center justify-between mb-1">
-            <label className="font-medium text-slate-700 dark:text-slate-300">
-              {tr('Bark 地址或 Key', 'Bark Server URL or Key')}
-              {barkMasked && (
-                <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-mono font-normal">
-                  {tr(`（已加密存储: ${barkMasked}）`, `(Encrypted: ${barkMasked})`)}
-                </span>
-              )}
-            </label>
-            <a
-              href={
-                isEn
-                  ? 'https://apps.apple.com/us/app/bark-customed-notifications/id1403753865'
-                  : 'https://apps.apple.com/cn/app/bark-customed-notifications/id1403753865'
-              }
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400 hover:underline"
-            >
-              <span>{tr('下载 Bark', 'Get Bark App')}</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
-          </div>
-          <div className="relative">
-            <input
-              type={showBarkKey ? 'text' : 'password'}
-              autoComplete="new-password"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              value={settings.bark_url}
-              onChange={(e) => onPatchSettings({ bark_url: e.target.value })}
-              placeholder={
-                barkMasked
-                  ? tr(
-                      '留空保持已存 Key 不变；填入新值替换',
-                      'Leave blank to keep saved Key; enter new value to replace'
-                    )
-                  : tr(
-                      '粘贴 https://api.day.app/你的Key',
-                      'Paste https://api.day.app/YOUR_KEY'
-                    )
-              }
-              className={`${inputClassName} pr-9 font-mono`}
-            />
-            <button
-              type="button"
-              onClick={() => setShowBarkKey((v) => !v)}
-              title={showBarkKey ? tr('隐藏', 'Hide') : tr('显示', 'Show')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-            >
-              {showBarkKey ? (
-                <EyeOff className="w-4 h-4" />
-              ) : (
-                <Eye className="w-4 h-4" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <label className="flex items-center justify-between cursor-pointer">
-            <span className="text-slate-700 dark:text-slate-300">
-              {tr('下拉自动复制验证码', 'Auto-copy OTP on pull-down')}
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.bark_auto_copy}
-              onChange={(e) =>
-                onPatchSettings({ bark_auto_copy: e.target.checked })
-              }
-              className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-            />
-          </label>
-
-          <label className="flex items-center justify-between cursor-pointer">
-            <span className="text-slate-700 dark:text-slate-300">
-              {tr('仅推送验证码邮件', 'Push OTP emails only')}
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.bark_only_otp}
-              onChange={(e) =>
-                onPatchSettings({ bark_only_otp: e.target.checked })
-              }
-              className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-            />
-          </label>
-        </div>
-      </div>
-
-      {/* 2. Telegram Bot 推送与指令查码（Full 完整版） */}
-      <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Send className="w-4 h-4 text-tg-accent" />
-            <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-              {tr(
-                'Telegram Bot 推送与 /otp 查码',
-                'Telegram Bot Push & /otp Command'
-              )}
-            </span>
-          </div>
-          <button
-            type="button"
-            disabled={testingTg}
-            onClick={handleTestTG}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 font-medium cursor-pointer shrink-0"
-          >
-            {testingTg ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Send className="w-3.5 h-3.5" />
-            )}
-            <span>{tr('测试 TG', 'Test TG')}</span>
-          </button>
-        </div>
-
-        {tgToast && (
-          <div className="text-emerald-600 dark:text-emerald-400 font-medium">
-            {tgToast}
-          </div>
-        )}
-
-        <label className="flex items-center justify-between cursor-pointer">
-          <span className="text-slate-700 dark:text-slate-300 font-medium">
-            {tr(
-              '启用 Telegram Bot 实时推送与查码指令',
-              'Enable Telegram Bot push & /otp commands'
-            )}
-          </span>
-          <input
-            type="checkbox"
-            checked={Boolean(settings.tg_bot_enabled)}
-            onChange={(e) =>
-              onPatchSettings({ tg_bot_enabled: e.target.checked })
-            }
-            className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-          />
-        </label>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <div className="sm:col-span-2">
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Bot Token
-              {tgMasked && (
-                <span className="ml-1 text-emerald-600 dark:text-emerald-400 font-mono font-normal">
-                  {tr(`（已存: ${tgMasked}）`, `(Saved: ${tgMasked})`)}
-                </span>
-              )}
-            </label>
+        }
+      >
+        <div className="space-y-3 pl-6">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="text-[11px] font-medium text-slate-600 dark:text-tg-muted">
+                {tr('Bark 地址或 Key', 'Bark Server URL or Key')}
+                {barkMasked && (
+                  <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-mono font-normal">
+                    {tr(`已存: ${barkMasked}`, `Saved: ${barkMasked}`)}
+                  </span>
+                )}
+              </label>
+              <a
+                href={
+                  isEn
+                    ? 'https://apps.apple.com/us/app/bark-customed-notifications/id1403753865'
+                    : 'https://apps.apple.com/cn/app/bark-customed-notifications/id1403753865'
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] text-tg-accent dark:text-tg-accent-soft hover:underline"
+              >
+                <span>{tr('获取 Bark', 'Get Bark')}</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
             <div className="relative">
               <input
-                type={showTgToken ? 'text' : 'password'}
+                type={showBarkKey ? 'text' : 'password'}
                 autoComplete="new-password"
                 autoCorrect="off"
                 autoCapitalize="off"
                 spellCheck={false}
-                value={settings.tg_bot_token || ''}
-                onChange={(e) =>
-                  onPatchSettings({ tg_bot_token: e.target.value })
-                }
+                value={settings.bark_url}
+                onChange={(e) => onPatchSettings({ bark_url: e.target.value })}
                 placeholder={
-                  tgMasked
+                  barkMasked
                     ? tr(
-                        '留空保持不变；填新 Token 替换',
-                        'Leave blank to keep saved Token; enter new value to replace'
+                        '留空保持已存 Key；输入新值替换',
+                        'Leave blank to keep saved Key'
                       )
                     : tr(
-                        '来自 @BotFather 的 123456:ABC...',
-                        '123456:ABC... from @BotFather'
+                        '粘贴 https://api.day.app/你的Key',
+                        'Paste https://api.day.app/YOUR_KEY'
                       )
                 }
-                className={`${inputClassName} pr-9 font-mono`}
+                className={`${fieldCls} pr-9 font-mono`}
               />
               <button
                 type="button"
-                onClick={() => setShowTgToken((v) => !v)}
-                title={showTgToken ? tr('隐藏', 'Hide') : tr('显示', 'Show')}
+                onClick={() => setShowBarkKey((v) => !v)}
+                title={showBarkKey ? tr('隐藏', 'Hide') : tr('显示', 'Show')}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
               >
-                {showTgToken ? (
+                {showBarkKey ? (
                   <EyeOff className="w-3.5 h-3.5" />
                 ) : (
                   <Eye className="w-3.5 h-3.5" />
@@ -333,38 +203,173 @@ export const PushChannelsSection: React.FC<PushChannelsSectionProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-              {tr('接收 Chat ID', 'Target Chat ID')}
-            </label>
-            <input
-              type="text"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              value={settings.tg_chat_id || ''}
-              onChange={(e) => onPatchSettings({ tg_chat_id: e.target.value })}
-              placeholder={tr('例如 612345678', 'e.g. 612345678')}
-              className={`${inputClassName} font-mono`}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white/75 dark:bg-tg-panel/70 border border-slate-200/70 dark:border-tg-border">
+              <span className="text-[11.5px] text-slate-700 dark:text-tg-text">
+                {tr('下拉自动复制验证码', 'Auto-copy OTP')}
+              </span>
+              <SettingsToggle
+                checked={settings.bark_auto_copy}
+                ariaLabel={tr('下拉自动复制验证码', 'Auto-copy OTP')}
+                onChange={(next) => onPatchSettings({ bark_auto_copy: next })}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white/75 dark:bg-tg-panel/70 border border-slate-200/70 dark:border-tg-border">
+              <span className="text-[11.5px] text-slate-700 dark:text-tg-text">
+                {tr('仅推送验证码邮件', 'OTP emails only')}
+              </span>
+              <SettingsToggle
+                checked={settings.bark_only_otp}
+                ariaLabel={tr('仅推送验证码邮件', 'OTP emails only')}
+                onChange={(next) => onPatchSettings({ bark_only_otp: next })}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+              {barkToast}
+            </span>
+            <button
+              type="button"
+              disabled={testingBark}
+              onClick={handleTestBark}
+              className={SETTINGS_BTN_SECONDARY_CLS}
+            >
+              {testingBark ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Smartphone className="w-3.5 h-3.5" />
+              )}
+              <span>{tr('发送测试', 'Test Bark')}</span>
+            </button>
           </div>
         </div>
+      </SettingsDisclosureRow>
 
-        <label className="flex items-center justify-between cursor-pointer">
-          <span className="text-slate-700 dark:text-slate-300">
-            {tr(
-              '仅推送包含验证码或确认链接的邮件',
-              'Only push emails with OTP codes or verification links'
-            )}
-          </span>
-          <input
-            type="checkbox"
-            checked={Boolean(settings.tg_only_otp)}
-            onChange={(e) => onPatchSettings({ tg_only_otp: e.target.checked })}
-            className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+      {/* 2. Telegram Bot 推送与指令查码（折叠行） */}
+      <SettingsDisclosureRow
+        icon={<Send className="w-4 h-4" />}
+        title={tr('Telegram Bot', 'Telegram Bot')}
+        description={tr(
+          '实时推送新邮件并支持 /otp 指令查码',
+          'Real-time push notifications and /otp lookup commands'
+        )}
+        badge={
+          settings.tg_bot_enabled ? (
+            <SettingsBadge tone="success">{tr('已启用', 'On')}</SettingsBadge>
+          ) : tgConfigured ? (
+            <SettingsBadge>{tr('已配置', 'Configured')}</SettingsBadge>
+          ) : undefined
+        }
+        open={tgOpen}
+        onToggleOpen={() => setTgOpen((v) => !v)}
+        rightSlot={
+          <SettingsToggle
+            checked={Boolean(settings.tg_bot_enabled)}
+            ariaLabel={tr('启用 Telegram Bot 推送', 'Enable Telegram Bot Push')}
+            onChange={(next) => {
+              onPatchSettings({ tg_bot_enabled: next });
+              if (next && !tgOpen) setTgOpen(true);
+            }}
           />
-        </label>
-      </div>
+        }
+      >
+        <div className="space-y-3 pl-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-tg-muted mb-1">
+                Bot Token
+                {tgMasked && (
+                  <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-mono font-normal">
+                    {tr(`已存: ${tgMasked}`, `Saved: ${tgMasked}`)}
+                  </span>
+                )}
+              </label>
+              <div className="relative">
+                <input
+                  type={showTgToken ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  value={settings.tg_bot_token || ''}
+                  onChange={(e) =>
+                    onPatchSettings({ tg_bot_token: e.target.value })
+                  }
+                  placeholder={
+                    tgMasked
+                      ? tr('留空保持不变；填新 Token 替换', 'Leave blank to keep')
+                      : tr('来自 @BotFather 的 123456:ABC...', '123456:ABC... from @BotFather')
+                  }
+                  className={`${fieldCls} pr-9 font-mono`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowTgToken((v) => !v)}
+                  title={showTgToken ? tr('隐藏', 'Hide') : tr('显示', 'Show')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showTgToken ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-tg-muted mb-1">
+                {tr('接收 Chat ID', 'Chat ID')}
+              </label>
+              <input
+                type="text"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                value={settings.tg_chat_id || ''}
+                onChange={(e) => onPatchSettings({ tg_chat_id: e.target.value })}
+                placeholder="612345678"
+                className={`${fieldCls} font-mono`}
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white/75 dark:bg-tg-panel/70 border border-slate-200/70 dark:border-tg-border">
+            <span className="text-[11.5px] text-slate-700 dark:text-tg-text">
+              {tr(
+                '仅推送包含验证码或确认链接的邮件',
+                'Only push emails with OTP codes or verification links'
+              )}
+            </span>
+            <SettingsToggle
+              checked={Boolean(settings.tg_only_otp)}
+              ariaLabel={tr('仅推送验证码邮件', 'OTP emails only')}
+              onChange={(next) => onPatchSettings({ tg_only_otp: next })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+              {tgToast}
+            </span>
+            <button
+              type="button"
+              disabled={testingTg}
+              onClick={handleTestTG}
+              className={SETTINGS_BTN_SECONDARY_CLS}
+            >
+              {testingTg ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>{tr('发送测试', 'Test TG')}</span>
+            </button>
+          </div>
+        </div>
+      </SettingsDisclosureRow>
     </>
   );
 };

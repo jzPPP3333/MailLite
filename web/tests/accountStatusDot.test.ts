@@ -1,56 +1,105 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 
-const providerBadgeSrc = readFileSync(
-  fileURLToPath(new URL('../src/components/ProviderBadge.tsx', import.meta.url)),
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(here, '..');
+
+const providerBadgeSrc = await readFile(
+  path.join(webRoot, 'src/components/ProviderBadge.tsx'),
   'utf8'
 );
-const sidebarSrc = readFileSync(
-  fileURLToPath(new URL('../src/components/Sidebar.tsx', import.meta.url)),
+const sidebarSrc = await readFile(
+  path.join(webRoot, 'src/components/Sidebar.tsx'),
   'utf8'
 );
-const indexCssSrc = readFileSync(
-  fileURLToPath(new URL('../src/index.css', import.meta.url)),
-  'utf8'
+const cssSrc = await readFile(path.join(webRoot, 'src/index.css'), 'utf8');
+
+// 1. AccountStatusDot 的全部 4 个返回分支：空 <span> 必须显式成块/弹性，避免宽高坍缩为 0x0
+const dotStart = providerBadgeSrc.indexOf('export const AccountStatusDot');
+assert.ok(dotStart >= 0, 'ProviderBadge.tsx 应导出 AccountStatusDot');
+const dotSrc = providerBadgeSrc.slice(dotStart);
+
+const sizedDotSpans = [
+  ...dotSrc.matchAll(/<span\b[^>]*className="([^"]*\bw-1\.5\b[^"]*\bh-1\.5\b[^"]*)"[^>]*\/?>/g),
+];
+assert.ok(
+  sizedDotSpans.length >= 4,
+  `AccountStatusDot 应至少包含 4 个 6px 状态圆点 <span>，实际 ${sizedDotSpans.length}`
+);
+for (const [, className] of sizedDotSpans) {
+  const tokens = className.split(/\s+/).filter(Boolean);
+  assert.ok(
+    tokens.includes('block') ||
+      tokens.includes('inline-block') ||
+      tokens.includes('inline-flex') ||
+      tokens.includes('flex'),
+    `AccountStatusDot 的尺寸 <span> 必须包含 block/inline-block/inline-flex/flex，实际 className: ${className}`
+  );
+}
+assert.match(
+  dotSrc,
+  /animate-ping[\s\S]*relative block w-1\.5 h-1\.5 rounded-full/,
+  'syncing 态应采用双层脉冲（外层 animate-ping + 内层实心圆点），避免闪烁消失'
 );
 
-// 1. AccountStatusDot 必须显式具备块级/弹性布局类，防止在非 flex 容器中坍缩成 0x0 只剩描边黑壳
-const dotSectionIdx = providerBadgeSrc.indexOf('export const AccountStatusDot');
-assert.ok(dotSectionIdx > 0, '应存在 AccountStatusDot 组件定义');
-const dotSection = providerBadgeSrc.slice(dotSectionIdx);
+// 2. Sidebar.tsx 中全部 3 处 <AccountStatusDot> 的外层定位容器：
+//    必须带 classic-account-status-ring 及 flex 居中布局
+const dotUsages = [...sidebarSrc.matchAll(/<AccountStatusDot\b/g)];
+assert.equal(dotUsages.length, 3, 'Sidebar.tsx 应恰好有 3 处 AccountStatusDot 渲染');
 
-const dotSpans = [...dotSection.matchAll(/className="([^"]*w-1\.5 h-1\.5[^"]*)"/g)];
-assert.ok(dotSpans.length >= 4, 'AccountStatusDot 应覆盖 listening/syncing/error/default 四种状态');
-for (const match of dotSpans) {
-  const cls = match[1];
-  assert.match(
-    cls,
-    /\b(block|inline-block|inline-flex|flex)\b/,
-    `AccountStatusDot 尺寸节点缺少块级/弹性 display 类，将在非 flex 容器坍缩为 0x0: ${cls}`
+const ringContainers = [
+  ...sidebarSrc.matchAll(
+    /<span\s+className="([^"]*\babsolute\b[^"]*)"[^>]*>(?:(?!<\/span>)[\s\S])*?<AccountStatusDot\b/g
+  ),
+];
+assert.equal(
+  ringContainers.length,
+  3,
+  'Sidebar.tsx 中 3 处 AccountStatusDot 外层绝对定位 <span> 均应被识别'
+);
+
+for (const [, className] of ringContainers) {
+  const tokens = className.split(/\s+/).filter(Boolean);
+  for (const required of [
+    'classic-account-status-ring',
+    'flex',
+    'items-center',
+    'justify-center',
+    '-bottom-0.5',
+    'rounded-full',
+  ]) {
+    assert.ok(
+      tokens.includes(required),
+      `状态圆点外层容器缺少 ${required}，实际 className: ${className}`
+    );
+  }
+  assert.ok(
+    tokens.includes('-right-0.5') || tokens.includes('-left-0.5'),
+    `状态圆点外层容器应包含水平锚点 -right-0.5 或 -left-0.5，实际 className: ${className}`
   );
 }
 
-// 2. Sidebar 中全部 AccountStatusDot 外层描边容器必须具备 flex 居中与壁纸适配类名
-const ringMatches = [...sidebarSrc.matchAll(/className="([^"]*classic-account-status-ring[^"]*)"/g)];
-assert.equal(ringMatches.length, 3, 'Sidebar 网格/列表/窄栏 3 处账号状态描边容器均应挂载 classic-account-status-ring');
-for (const match of ringMatches) {
-  const cls = match[1];
-  assert.match(cls, /\bflex\b/, `描边容器应启用 flex 防止基线漂移: ${cls}`);
-  assert.match(cls, /\bitems-center\b/, `描边容器应垂直居中: ${cls}`);
-  assert.match(cls, /\bjustify-center\b/, `描边容器应水平居中: ${cls}`);
-}
-
-// 3. 壁纸模式下应覆盖纯色描边底，防止半透明侧栏出现硬黑圈
-assert.match(
-  indexCssSrc,
-  /html\[data-mh-wallpaper="both"\]\s+\.classic-account-status-ring/,
-  '亮色壁纸模式应定义 .classic-account-status-ring 适配规则'
+// 3. index.css 中浅色与深色壁纸下的 .classic-account-status-ring 覆盖规则
+const lightRingRule = cssSrc.match(
+  /html\[data-mh-wallpaper="both"\]\s+\.classic-account-status-ring\s*\{([^}]*)\}/
 );
+assert.ok(lightRingRule, 'index.css 应存在浅色壁纸下的 .classic-account-status-ring 规则');
 assert.match(
-  indexCssSrc,
-  /html\.dark\[data-mh-wallpaper="both"\]\s+\.classic-account-status-ring/,
-  '暗色壁纸模式应定义 .classic-account-status-ring 适配规则'
+  lightRingRule[1],
+  /background-color:\s*rgba\(/,
+  '浅色壁纸下 .classic-account-status-ring 应使用半透明底色'
+);
+
+const darkRingRule = cssSrc.match(
+  /html\.dark\[data-mh-wallpaper="both"\]\s+\.classic-account-status-ring\s*\{([^}]*)\}/
+);
+assert.ok(darkRingRule, 'index.css 应存在深色壁纸下的 .classic-account-status-ring 规则');
+assert.match(
+  darkRingRule[1],
+  /background-color:\s*rgba\(/,
+  '深色壁纸下 .classic-account-status-ring 应使用半透明底色'
 );
 
 console.log('accountStatusDot tests passed');

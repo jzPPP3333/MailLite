@@ -8,6 +8,8 @@ import {
   Star,
   Copy,
   Check,
+  ChevronDown,
+  Loader2,
   X,
   Inbox,
   MailCheck,
@@ -51,6 +53,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  api,
   copyText,
   type Account,
   type MailFilter,
@@ -102,7 +105,11 @@ import {
 } from '../platform/bridge';
 import { markQuietPaneScrolling } from '../utils/paneMotionCoordinator';
 import { formatLocalizedRelativeTime } from '../utils/time';
-import { formatOtpDisplayCode } from '../utils/classicScope';
+import {
+  formatOtpDisplayCode,
+  resolveContactMessageListFilter,
+  type ClassicFilterChangeSource,
+} from '../utils/classicScope';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
   formatSnoozeRemainingLabel,
@@ -176,7 +183,11 @@ interface MessageListProps {
   onSearchChange: (q: string) => void;
   isCurrentSearchSaved?: boolean;
   onToggleSaveCurrentSearch?: () => void | Promise<void>;
-  onSelectFilter?: (filter: MailFilter, accountId?: number) => void;
+  onSelectFilter?: (
+    filter: MailFilter,
+    accountId?: number,
+    source?: ClassicFilterChangeSource
+  ) => void;
   onSelectMessage: (msg: MessageSummary) => void;
   onPrefetchMessage?: (msg: MessageSummary) => void;
   onToggleStar: (msg: MessageSummary) => void;
@@ -222,6 +233,12 @@ interface MessageListProps {
   onToggleFolderMembership?: (folderId: number, senderKey: string) => void;
   activeContact?: ClassicContactDrillTarget | null;
   onViewContactMessages?: (contact: ClassicContactDrillTarget) => void;
+  onSelectContactSubMessage?: (
+    msg: MessageSummary,
+    contact: ClassicContactDrillTarget
+  ) => void;
+  onFilterContactInMessages?: (contact: ClassicContactDrillTarget) => void;
+  contactSubMailRefreshToken?: number;
   onOpenContactThread?: (msg: MessageSummary) => void;
   onExitContactDrill?: () => void;
   onOpenInTelegram?: (contact: ClassicContactDrillTarget) => void;
@@ -305,6 +322,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   onToggleFolderMembership,
   activeContact = null,
   onViewContactMessages,
+  onSelectContactSubMessage,
+  onFilterContactInMessages,
+  contactSubMailRefreshToken = 0,
   onOpenContactThread,
   onExitContactDrill,
   onOpenInTelegram,
@@ -346,47 +366,379 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     : activeContact?.senderKey || '';
 
   // 邮件 ⇄ 联系人切换：在 Paint 前同步启动视口首屏错峰动效（逐行上浮 + 芯片弹性入场，零双闪、零百层卡顿）
-  // 左侧邮箱账号 / 智能信箱 / 分类文件夹切换：继续走单合成层纸页轻柔叠化
+  // 左侧邮箱账号 / 智能信箱 / 分类文件夹切换：等待新作用域数据落地后仅播一次单合成层纸页轻柔叠化，避免旧列表先硬砸顶部再瞬闪替换
   const scopeSignature = `${selectedAccountId}:${selectedFilter}:${activeFolder?.id ?? 0}:${drilledContactKey}`;
   const prevScopeSignatureRef = useRef(scopeSignature);
   const prevListViewModeRef = useRef(listViewMode);
   const pendingRevealKindRef = useRef<'none' | 'scope' | 'mode-swap'>('none');
+  const pendingScrollResetRef = useRef(false);
+  const prevSelectedContactTopRef = useRef<{ key: string; top: number } | null>(null);
   const scopeRevealHandleRef = useRef<CancellableMotionHandle | null>(null);
-  const isWaitingInitialList = isContactListMode
-    ? contactsLoading && contacts.length === 0
+  const flipAnimRef = useRef<Animation | null>(null);
+  const isWaitingListScope = isContactListMode
+    ? contactsLoading
     : loading && messages.length === 0;
 
   useLayoutEffect(() => {
     const modeChanged = prevListViewModeRef.current !== listViewMode;
     const scopeChanged = prevScopeSignatureRef.current !== scopeSignature;
     if (modeChanged || scopeChanged) {
+      // 切左栏作用域前捕获当前选中联系人在视口中的纵坐标，用于新列表落地后的 FLIP 平滑滑移
+      if (!modeChanged && isContactListMode && activeContact) {
+        const curEl = listContentRef.current?.querySelector<HTMLElement>(
+          '[data-classic-selected="1"]'
+        );
+        if (curEl) {
+          prevSelectedContactTopRef.current = {
+            key: activeContact.senderKey.trim().toLowerCase(),
+            top: curEl.getBoundingClientRect().top,
+          };
+        } else {
+          prevSelectedContactTopRef.current = null;
+        }
+      } else {
+        prevSelectedContactTopRef.current = null;
+      }
       prevListViewModeRef.current = listViewMode;
       prevScopeSignatureRef.current = scopeSignature;
       pendingRevealKindRef.current = modeChanged ? 'mode-swap' : 'scope';
-      if (scrollRef.current) {
-        scrollRef.current.scrollTop = 0;
-      }
+      pendingScrollResetRef.current = true;
       setSwipedMsgId((prev) => (prev === null ? prev : null));
     }
-    if (pendingRevealKindRef.current !== 'none' && !isWaitingInitialList) {
+    if (pendingRevealKindRef.current !== 'none' && !isWaitingListScope) {
       const kind = pendingRevealKindRef.current;
       pendingRevealKindRef.current = 'none';
+      const prevAnchor = prevSelectedContactTopRef.current;
+      prevSelectedContactTopRef.current = null;
+
+      let keptSelectedRow: HTMLElement | null = null;
+      if (pendingScrollResetRef.current) {
+        pendingScrollResetRef.current = false;
+        const sc = scrollRef.current;
+        if (sc) {
+          const keptSelectedEl =
+            kind === 'scope' && isContactListMode && activeContact
+              ? listContentRef.current?.querySelector<HTMLElement>(
+                  '[data-classic-selected="1"]'
+                ) || null
+              : null;
+          if (keptSelectedEl) {
+            keptSelectedEl.scrollIntoView({ block: 'nearest' });
+            keptSelectedRow = keptSelectedEl.closest<HTMLElement>('[data-swap-row="1"]');
+          } else {
+            sc.scrollTop = 0;
+          }
+        }
+      }
       scopeRevealHandleRef.current?.cancel();
-      scopeRevealHandleRef.current =
-        kind === 'mode-swap'
-          ? runClassicListSwapStagger(listContentRef.current)
-          : runPaperRevealAnimation(
+      if (kind === 'mode-swap') {
+        scopeRevealHandleRef.current = runClassicListSwapStagger(
+          listContentRef.current
+        );
+      } else {
+        // 切左栏作用域采用极克制的微叠化（0.62 -> 1，3px 微上浮），不再出现 0.35 泛暗闪屏
+        const targetEl = listContentRef.current;
+        if (
+          targetEl &&
+          typeof targetEl.animate === 'function' &&
+          !(
+            typeof window !== 'undefined' &&
+            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+          )
+        ) {
+          try {
+            const anim = targetEl.animate(
+              [
+                { opacity: 0.62, transform: 'translate3d(0, 3px, 0)' },
+                { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+              ],
+              {
+                duration: 185,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              }
+            );
+            scopeRevealHandleRef.current = {
+              cancel: () => {
+                try {
+                  anim.cancel();
+                } catch {
+                  // ignore
+                }
+              },
+            };
+          } catch {
+            scopeRevealHandleRef.current = runPaperRevealAnimation(
               listContentRef.current ?? scrollRef.current,
               'classic-account-scope-switch'
             );
+          }
+        }
+      }
+
+      // 仅在短距离位移（<= 96px）内叠加轻柔 FLIP 微滑，避免大幅跨行穿插撞车产生割裂感
+      if (
+        keptSelectedRow &&
+        prevAnchor &&
+        activeContact &&
+        prevAnchor.key === activeContact.senderKey.trim().toLowerCase() &&
+        typeof keptSelectedRow.animate === 'function' &&
+        !(
+          typeof window !== 'undefined' &&
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        )
+      ) {
+        const nextTop = keptSelectedRow.getBoundingClientRect().top;
+        const rawDelta = prevAnchor.top - nextTop;
+        if (Math.abs(rawDelta) >= 4 && Math.abs(rawDelta) <= 96) {
+          try {
+            flipAnimRef.current?.cancel();
+            flipAnimRef.current = keptSelectedRow.animate(
+              [
+                { transform: `translate3d(0, ${rawDelta}px, 0)` },
+                { transform: 'translate3d(0, 0, 0)' },
+              ],
+              {
+                duration: 240,
+                easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              }
+            );
+          } catch {
+            // ignore unsupported WAAPI errors
+          }
+        }
+      }
     }
-  }, [listViewMode, scopeSignature, isWaitingInitialList]);
+  }, [
+    listViewMode,
+    scopeSignature,
+    isWaitingListScope,
+    isContactListMode,
+    activeContact,
+  ]);
 
   useEffect(() => {
     return () => {
       scopeRevealHandleRef.current?.cancel();
+      flipAnimRef.current?.cancel();
     };
   }, []);
+
+  // ===== 联系人模式行内手风琴邮件子目录 =====
+  const SUB_MAIL_PAGE_SIZE = 8;
+  const SUB_MAIL_MORE_SIZE = 12;
+  const [expandedContactKeys, setExpandedContactKeys] = useState<
+    Record<string, boolean>
+  >({});
+  const [contactSubMails, setContactSubMails] = useState<
+    Record<
+      string,
+      {
+        scopeKey: string;
+        items: MessageSummary[];
+        total: number;
+        loading: boolean;
+        showLoader: boolean;
+        loadingMore: boolean;
+      }
+    >
+  >({});
+  const contactSubMailsRef = useRef(contactSubMails);
+  contactSubMailsRef.current = contactSubMails;
+  const expandedContactKeysRef = useRef(expandedContactKeys);
+  expandedContactKeysRef.current = expandedContactKeys;
+  const contactSubMailReqSeqRef = useRef<Record<string, number>>({});
+  const subMailLoaderTimersRef = useRef<
+    Record<string, ReturnType<typeof setTimeout>>
+  >({});
+
+  useEffect(() => {
+    return () => {
+      for (const timer of Object.values(subMailLoaderTimersRef.current)) {
+        clearTimeout(timer);
+      }
+      subMailLoaderTimersRef.current = {};
+    };
+  }, []);
+
+  const subMailEffectiveFilter = resolveContactMessageListFilter(
+    true,
+    selectedFilter
+  );
+  const subMailScopeKey = `${selectedAccountId}|${subMailEffectiveFilter}|${searchQuery.trim()}`;
+
+  const loadContactSubMails = (
+    rawSenderKey: string,
+    opts: { reset: boolean; silent?: boolean }
+  ) => {
+    const key = rawSenderKey.trim().toLowerCase();
+    if (!key) return;
+    const prevEntry = contactSubMailsRef.current[key];
+    if (!opts.reset && prevEntry?.loadingMore) return;
+
+    const seq = (contactSubMailReqSeqRef.current[key] || 0) + 1;
+    contactSubMailReqSeqRef.current[key] = seq;
+    if (subMailLoaderTimersRef.current[key]) {
+      clearTimeout(subMailLoaderTimersRef.current[key]);
+      delete subMailLoaderTimersRef.current[key];
+    }
+
+    const offset = opts.reset ? 0 : prevEntry?.items.length || 0;
+    const limit = opts.reset
+      ? Math.max(SUB_MAIL_PAGE_SIZE, opts.silent ? prevEntry?.items.length || 0 : 0)
+      : SUB_MAIL_MORE_SIZE;
+
+    // SWR 预保留：切邮箱期间保留已有子邮件（能按目标账号本地预过滤则即时过滤），绝不清空成 0 导致高度先塌陷再炸开
+    setContactSubMails((prev) => {
+      const existing = prev[key];
+      const sameScope = existing?.scopeKey === subMailScopeKey;
+      let retainedItems: MessageSummary[] = existing?.items || [];
+      if (opts.reset && !sameScope && retainedItems.length > 0 && selectedAccountId > 0) {
+        const localScoped = retainedItems.filter(
+          (m) => m.account_id === selectedAccountId
+        );
+        if (localScoped.length > 0) {
+          retainedItems = localScoped;
+        }
+      }
+      const hasRetained = retainedItems.length > 0;
+      return {
+        ...prev,
+        [key]: {
+          scopeKey: sameScope ? subMailScopeKey : existing?.scopeKey || subMailScopeKey,
+          items: opts.reset ? (hasRetained ? retainedItems : []) : existing?.items || [],
+          total: opts.reset
+            ? hasRetained
+              ? Math.max(retainedItems.length, sameScope ? existing?.total || 0 : retainedItems.length)
+              : 0
+            : existing?.total || 0,
+          loading: opts.reset && !(opts.silent && sameScope && hasRetained),
+          showLoader: false,
+          loadingMore: !opts.reset,
+        },
+      };
+    });
+
+    // 160ms 延迟骨架提示：本地请求通常 10ms 内返回，直接一次性从 0fr 丝滑展开到最终高度，彻底消除「加载条→内容」两段弹跳
+    if (opts.reset && !(opts.silent && prevEntry?.items.length)) {
+      subMailLoaderTimersRef.current[key] = setTimeout(() => {
+        delete subMailLoaderTimersRef.current[key];
+        if (contactSubMailReqSeqRef.current[key] !== seq) return;
+        setContactSubMails((prev) => {
+          const cur = prev[key];
+          if (!cur || !cur.loading || cur.items.length > 0) return prev;
+          return { ...prev, [key]: { ...cur, showLoader: true } };
+        });
+      }, 160);
+    }
+
+    void api
+      .listMessages({
+        account_id: selectedAccountId,
+        sender_key: key,
+        filter: subMailEffectiveFilter,
+        search: searchQuery.trim(),
+        limit: Math.min(limit, 80),
+        offset,
+      })
+      .then((res) => {
+        if (contactSubMailReqSeqRef.current[key] !== seq) return;
+        if (subMailLoaderTimersRef.current[key]) {
+          clearTimeout(subMailLoaderTimersRef.current[key]);
+          delete subMailLoaderTimersRef.current[key];
+        }
+        setContactSubMails((prev) => {
+          const existing = prev[key];
+          let nextItems = res.items || [];
+          if (!opts.reset && existing && existing.scopeKey === subMailScopeKey) {
+            const seen = new Set(existing.items.map((m) => m.id));
+            nextItems = [
+              ...existing.items,
+              ...nextItems.filter((m) => !seen.has(m.id)),
+            ];
+          }
+          return {
+            ...prev,
+            [key]: {
+              scopeKey: subMailScopeKey,
+              items: nextItems,
+              total: res.total ?? nextItems.length,
+              loading: false,
+              showLoader: false,
+              loadingMore: false,
+            },
+          };
+        });
+      })
+      .catch(() => {
+        if (contactSubMailReqSeqRef.current[key] !== seq) return;
+        if (subMailLoaderTimersRef.current[key]) {
+          clearTimeout(subMailLoaderTimersRef.current[key]);
+          delete subMailLoaderTimersRef.current[key];
+        }
+        setContactSubMails((prev) => {
+          const existing = prev[key];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [key]: {
+              ...existing,
+              loading: false,
+              showLoader: false,
+              loadingMore: false,
+            },
+          };
+        });
+      });
+  };
+
+  const toggleContactAccordion = (contact: ClassicContactDrillTarget) => {
+    const key = contact.senderKey.trim().toLowerCase();
+    if (!key) return;
+    const willOpen = !expandedContactKeysRef.current[key];
+    // 单活平滑手风琴：展开新联系人时自动柔和收起上一个已展开的联系人，列表高度稳态不跳乱
+    setExpandedContactKeys(willOpen ? { [key]: true } : {});
+    if (willOpen) {
+      const existing = contactSubMailsRef.current[key];
+      const hasFresh =
+        existing &&
+        existing.scopeKey === subMailScopeKey &&
+        existing.items.length > 0 &&
+        !existing.loading;
+      loadContactSubMails(key, { reset: true, silent: Boolean(hasFresh) });
+    }
+  };
+
+  // 作用域或外部消息刷新时：
+  // 1. 仍在当前列表中的已展开联系人静默 SWR 刷新子目录（零塌陷）；
+  // 2. 新联系人列表落地后，自动收起不在当前邮箱里的过期展开键，保持列表整洁。
+  useEffect(() => {
+    if (!isContactListMode || contactsLoading) return;
+    const openKeys = Object.keys(expandedContactKeysRef.current).filter(
+      (k) => expandedContactKeysRef.current[k]
+    );
+    if (openKeys.length === 0) return;
+    const visibleKeySet = new Set(
+      contacts.map((c) => c.sender_key.trim().toLowerCase())
+    );
+    const staleKeys = openKeys.filter((k) => !visibleKeySet.has(k));
+    if (staleKeys.length > 0) {
+      setExpandedContactKeys((prev) => {
+        const next = { ...prev };
+        for (const k of staleKeys) delete next[k];
+        return next;
+      });
+    }
+    for (const k of openKeys) {
+      if (!visibleKeySet.has(k)) continue;
+      const existing = contactSubMailsRef.current[k];
+      const sameScope = existing?.scopeKey === subMailScopeKey;
+      loadContactSubMails(k, {
+        reset: true,
+        silent: Boolean(sameScope && existing && existing.items.length > 0),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isContactListMode, subMailScopeKey, contactSubMailRefreshToken, contactsLoading]);
 
   // ===== 多选模式（经典视图批量操作） =====
   const [selectionMode, setSelectionMode] = useState(false);
@@ -992,7 +1344,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               onClick={() =>
                 onSelectFilter(
                   selectedFilter === 'feedback' ? 'all' : selectedFilter,
-                  0
+                  0,
+                  'clear_account'
                 )
               }
               title={tr(
@@ -1071,7 +1424,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 onClick={() =>
                   onSelectFilter(
                     selectedFilter === 'feedback' ? 'all' : selectedFilter,
-                    0
+                    0,
+                    'clear_account'
                   )
                 }
                 title={tr(
@@ -2565,11 +2919,35 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     : undefined;
                 const isPeopleUnread =
                   thread.unread_count > 0 && cat === 'people' && !thread.is_muted;
+                const normalizedSenderKey = thread.sender_key.trim().toLowerCase();
                 const isSelectedContact = Boolean(
                   activeContact &&
                     activeContact.senderKey.trim().toLowerCase() ===
-                      thread.sender_key.trim().toLowerCase()
+                      normalizedSenderKey
                 );
+                const isExpanded = Boolean(expandedContactKeys[normalizedSenderKey]);
+                const subEntry = contactSubMails[normalizedSenderKey];
+                const subItems = subEntry ? subEntry.items : [];
+                const subTotal =
+                  subEntry && subEntry.scopeKey === subMailScopeKey
+                    ? subEntry.total
+                    : Math.max(subItems.length, thread.total_count);
+                const subLoading = Boolean(subEntry?.loading);
+                const subShowLoader = Boolean(subEntry?.showLoader);
+                const subRevalidating =
+                  subLoading && subItems.length > 0 && subEntry?.scopeKey !== subMailScopeKey;
+                const subLoadingMore = Boolean(subEntry?.loadingMore);
+                const hasRenderableSubContent =
+                  subItems.length > 0 ||
+                  subShowLoader ||
+                  (Boolean(subEntry) && !subLoading);
+                // 首次点击展开时等 ~10ms 数据到位后再置 open=true（或超 160ms 显示加载提示），一次性从 0fr 丝滑展至最终高度；收起时保留 DOM 完整播完 1fr -> 0fr 动画
+                const accordionVisuallyOpen = isExpanded && hasRenderableSubContent;
+                const contactTarget: ClassicContactDrillTarget = {
+                  senderKey: thread.sender_key,
+                  senderName: displayName,
+                  senderAddress: thread.sender_address || thread.sender_key,
+                };
 
                 return (
                   <div key={thread.sender_key} data-swap-row="1">
@@ -2578,14 +2956,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                       onContextMenu={(e) =>
                         handleOpenContactContextMenu(e, thread)
                       }
-                      onClick={() =>
-                        onViewContactMessages?.({
-                          senderKey: thread.sender_key,
-                          senderName: displayName,
-                          senderAddress:
-                            thread.sender_address || thread.sender_key,
-                        })
-                      }
+                      onClick={() => onViewContactMessages?.(contactTarget)}
+                      onDoubleClick={() => toggleContactAccordion(contactTarget)}
                       className={`classic-mail-row group px-2.5 py-2 rounded-[11px] border transition-[background-color,border-color,box-shadow] duration-150 cursor-pointer relative flex items-center gap-2.5 ${
                         isSelectedContact
                           ? 'bg-white border-black/[0.10] shadow-[0_1px_3px_rgba(24,24,27,0.06)] dark:bg-[#242428] dark:border-white/[0.12]'
@@ -2779,12 +3151,36 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            <span
+                            <button
+                              type="button"
                               data-swap-chip="2"
-                              className="text-[10px] px-1.5 py-[0.5px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[#73716A] dark:text-tg-muted tabular-nums"
+                              data-contact-accordion-toggle={normalizedSenderKey}
+                              aria-expanded={isExpanded}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onViewContactMessages?.(contactTarget);
+                                toggleContactAccordion(contactTarget);
+                              }}
+                              title={
+                                isExpanded
+                                  ? tr('收起此联系人的邮件目录', 'Collapse message directory')
+                                  : tr('就地展开此联系人的邮件目录', 'Expand message directory inline')
+                              }
+                              className={`inline-flex items-center gap-0.5 text-[10px] px-1.5 py-[1px] rounded-full tabular-nums transition-colors cursor-pointer ${
+                                isExpanded
+                                  ? 'bg-[#1C1B19] text-white dark:bg-[#ECEAE3] dark:text-[#141416] font-medium'
+                                  : 'bg-black/[0.055] hover:bg-black/[0.11] dark:bg-white/[0.085] dark:hover:bg-white/[0.15] text-[#6A6862] hover:text-[#18181B] dark:text-tg-muted dark:hover:text-white'
+                              }`}
                             >
-                              {tr(`${thread.total_count} 封`, `${thread.total_count}`)}
-                            </span>
+                              <span>
+                                {tr(`${thread.total_count} 封`, `${thread.total_count}`)}
+                              </span>
+                              <ChevronDown
+                                className={`w-2.5 h-2.5 transition-transform duration-150 ${
+                                  isExpanded ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
                             {thread.unread_count > 0 && (
                               <span
                                 data-swap-chip="3"
@@ -2801,6 +3197,195 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             )}
                           </div>
                         </div>
+                      </div>
+                    </div>
+
+                    {/* 方案二：行内手风琴邮件子目录，收起时保留 DOM 完整播放 1fr -> 0fr 动画，展开时数据到位一次从 0fr 丝滑展至最终高度 */}
+                    <div
+                      className="classic-contact-accordion"
+                      data-open={accordionVisuallyOpen ? 'true' : 'false'}
+                      data-contact-accordion-panel={normalizedSenderKey}
+                      aria-hidden={!accordionVisuallyOpen || undefined}
+                      inert={!accordionVisuallyOpen || undefined}
+                    >
+                      <div className="classic-contact-accordion-clip">
+                        {hasRenderableSubContent && (
+                          <div
+                            className={`mt-1 mb-1.5 ml-5 pl-2.5 border-l border-black/[0.09] dark:border-white/[0.11] space-y-0.5 transition-opacity duration-150 ${
+                              subRevalidating ? 'opacity-65' : 'opacity-100'
+                            }`}
+                          >
+                            {subShowLoader && subItems.length === 0 ? (
+                              <div className="py-2 px-2 flex items-center gap-1.5 text-[11px] text-[#8E8B84] dark:text-tg-subtle">
+                                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                                <span>{tr('正在展开往来邮件...', 'Loading messages...')}</span>
+                              </div>
+                            ) : !subLoading && subItems.length === 0 ? (
+                              <div className="py-2 px-2 text-[11px] text-[#8E8B84] dark:text-tg-subtle">
+                                {tr('当前筛选下暂无往来邮件', 'No messages match current filter')}
+                              </div>
+                            ) : (
+                              <>
+                                {subItems.map((subMsg) => {
+                                  const subSelected = selectedMessageId === subMsg.id;
+                                  const isOut = subMsg.direction === 'outbound';
+                                  const shortAcc =
+                                    selectedAccountId === 0
+                                      ? resolveAccountCompactLabel(
+                                          {
+                                            accountId: subMsg.account_id,
+                                            accountEmail: subMsg.account_email,
+                                            accountName: subMsg.account_name,
+                                          },
+                                          accounts
+                                        )
+                                      : '';
+                                  return (
+                                    <div
+                                      key={subMsg.id}
+                                      data-contact-sub-msg={subMsg.id}
+                                      data-sub-selected={subSelected ? '1' : '0'}
+                                      onMouseEnter={() => onPrefetchMessage?.(subMsg)}
+                                      onContextMenu={(e) =>
+                                        handleOpenMsgContextMenu(e, subMsg)
+                                      }
+                                      onClick={() => {
+                                        if (!subMsg.is_read && !isOut) {
+                                          setContactSubMails((prev) => {
+                                            const cur = prev[normalizedSenderKey];
+                                            if (!cur) return prev;
+                                            return {
+                                              ...prev,
+                                              [normalizedSenderKey]: {
+                                                ...cur,
+                                                items: cur.items.map((it) =>
+                                                  it.id === subMsg.id
+                                                    ? { ...it, is_read: true }
+                                                    : it
+                                                ),
+                                              },
+                                            };
+                                          });
+                                        }
+                                        if (onSelectContactSubMessage) {
+                                          onSelectContactSubMessage(subMsg, contactTarget);
+                                        } else {
+                                          onSelectMessage(subMsg);
+                                        }
+                                      }}
+                                      className={`px-2 py-1.5 rounded-[8px] border transition-colors cursor-pointer ${
+                                        subSelected
+                                          ? 'bg-white border-black/[0.11] shadow-[0_1px_2px_rgba(24,24,27,0.05)] dark:bg-[#28282E] dark:border-white/[0.13]'
+                                          : 'border-transparent hover:bg-black/[0.035] dark:hover:bg-white/[0.055]'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-2 min-w-0">
+                                        <div className="flex items-center gap-1.5 min-w-0">
+                                          {!subMsg.is_read && !isOut && (
+                                            <span className="w-1.5 h-1.5 rounded-full bg-tg-accent shrink-0" />
+                                          )}
+                                          {isOut && (
+                                            <ArrowUp className="w-2.5 h-2.5 text-[#8E8B84] dark:text-tg-subtle shrink-0" />
+                                          )}
+                                          <span
+                                            data-privacy="content"
+                                            className={`text-[12px] truncate leading-snug ${
+                                              !subMsg.is_read && !isOut
+                                                ? 'font-semibold text-[#18181B] dark:text-[#F4F3EF]'
+                                                : 'font-normal text-[#484641] dark:text-[#C8C6C0]'
+                                            }`}
+                                          >
+                                            {cleanPreviewText(subMsg.subject) ||
+                                              cleanPreviewText(subMsg.snippet) ||
+                                              tr('（无主题）', '(No subject)')}
+                                          </span>
+                                        </div>
+                                        <span className="text-[10px] text-[#8E8B84] dark:text-tg-subtle shrink-0 tabular-nums">
+                                          {formatTGChatListTime(subMsg.received_at)}
+                                        </span>
+                                      </div>
+
+                                      {(shortAcc ||
+                                        subMsg.otp_code ||
+                                        subMsg.has_attachments ||
+                                        subMsg.is_starred) && (
+                                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[#8A8780] dark:text-tg-subtle min-w-0">
+                                          {shortAcc && (
+                                            <span
+                                              data-privacy="identity"
+                                              className="truncate max-w-[130px]"
+                                            >
+                                              <CompactAccountLabelText label={shortAcc} />
+                                            </span>
+                                          )}
+                                          {subMsg.otp_code && (
+                                            <span
+                                              data-privacy="otp"
+                                              className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0"
+                                            >
+                                              {formatOtpDisplayCode(subMsg.otp_code)}
+                                            </span>
+                                          )}
+                                          {subMsg.has_attachments && (
+                                            <Paperclip className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                                          )}
+                                          {subMsg.is_starred && (
+                                            <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400 shrink-0" />
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+
+                                {(subTotal > subItems.length ||
+                                  (onFilterContactInMessages && subItems.length >= 6)) && (
+                                  <div className="pt-1 pb-0.5 px-1 flex items-center justify-between gap-2 text-[10.5px]">
+                                    {subTotal > subItems.length ? (
+                                      <button
+                                        type="button"
+                                        disabled={subLoadingMore}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          loadContactSubMails(normalizedSenderKey, {
+                                            reset: false,
+                                          });
+                                        }}
+                                        className="inline-flex items-center gap-1 text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer disabled:opacity-60"
+                                      >
+                                        {subLoadingMore && (
+                                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                        )}
+                                        <span>
+                                          {subLoadingMore
+                                            ? tr('正在加载...', 'Loading...')
+                                            : tr(
+                                                `展开更多（剩余 ${subTotal - subItems.length} 封）`,
+                                                `Load more (${subTotal - subItems.length} left)`
+                                              )}
+                                        </span>
+                                      </button>
+                                    ) : (
+                                      <span />
+                                    )}
+                                    {onFilterContactInMessages && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onFilterContactInMessages(contactTarget);
+                                        }}
+                                        className="text-[#7A7770] hover:text-[#18181B] dark:text-[#989690] dark:hover:text-white transition-colors cursor-pointer"
+                                      >
+                                        {tr('独立筛选全部', 'Open full list')}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2851,7 +3436,13 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 {activeAccount && activeAccount.total_count > 0 && onSelectFilter && (
                   <button
                     type="button"
-                    onClick={() => onSelectFilter('all', activeAccount.id)}
+                    onClick={() =>
+                      onSelectFilter(
+                        'all',
+                        activeAccount.id,
+                        activeContact ? 'account' : 'other'
+                      )
+                    }
                     className={`mt-3 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                       IS_LITE_EDITION
                         ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25'
@@ -2980,6 +3571,58 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   )
                 )}
               </div>
+            ) : activeContact ? (
+              <>
+                <Inbox className="w-9 h-9 text-slate-300 dark:text-white/[0.18] mb-2 stroke-[1.5]" />
+                <p className="text-xs max-w-[240px] leading-relaxed">
+                  {activeAccount
+                    ? tr(
+                        `在 ${activeAccount.display_name || activeAccount.email} 当前筛选下暂无与 ${activeContact.senderName || activeContact.senderAddress} 的邮件`,
+                        `No matching emails with ${activeContact.senderName || activeContact.senderAddress} in ${activeAccount.display_name || activeAccount.email}`
+                      )
+                    : tr(
+                        `当前筛选下暂无与 ${activeContact.senderName || activeContact.senderAddress} 的邮件`,
+                        `No matching emails with ${activeContact.senderName || activeContact.senderAddress}`
+                      )}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  {selectedFilter !== 'all' && onSelectFilter && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectFilter('all', selectedAccountId, 'account')
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-tg-accent/12 text-tg-accent-ink hover:bg-tg-accent/20 dark:bg-tg-elevated dark:text-tg-accent-soft dark:hover:bg-tg-hover transition-colors cursor-pointer"
+                    >
+                      {tr('查看全部往来', 'Show all messages')}
+                    </button>
+                  )}
+                  {activeAccount && onSelectFilter && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectFilter(
+                          selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                          0,
+                          'clear_account'
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                    >
+                      {tr('查看全部邮箱', 'All mailboxes')}
+                    </button>
+                  )}
+                  {onExitContactDrill && (
+                    <button
+                      type="button"
+                      onClick={onExitContactDrill}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                    >
+                      {tr('清除联系人筛选', 'Clear contact')}
+                    </button>
+                  )}
+                </div>
+              </>
             ) : (
               <>
                 <Inbox className="w-9 h-9 text-slate-300 dark:text-white/[0.18] mb-2 stroke-[1.5]" />

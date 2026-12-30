@@ -81,6 +81,7 @@ import {
 } from './GitHubIcon';
 import { getProviderDotColor } from './ProviderBadge';
 import { DiagnosticLogModal } from './DiagnosticLogModal';
+import type { ClassicFilterChangeSource } from '../utils/classicScope';
 
 type SmartFilter = MailFilter;
 
@@ -95,7 +96,11 @@ interface CommandPaletteProps {
   resolvedTheme: ResolvedTheme;
   onClose: () => void;
   onSelectMessage: (msg: MessageSummary) => void;
-  onSelectFilter: (filter: SmartFilter, accountId?: number) => void;
+  onSelectFilter: (
+    filter: SmartFilter,
+    accountId?: number,
+    source?: ClassicFilterChangeSource
+  ) => void;
   onSyncAll: () => void;
   onMarkAllRead: () => void;
   onToggleSidebar: () => void;
@@ -663,7 +668,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           </div>
         ),
         run: () => {
-          onSelectFilter('all', activeAccount.id);
+          onSelectFilter('all', activeAccount.id, 'account');
           onClose();
         },
       });
@@ -684,7 +689,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           </div>
         ),
         run: () => {
-          onSelectFilter('unread', activeAccount.id);
+          onSelectFilter('unread', activeAccount.id, 'account');
           onClose();
         },
       });
@@ -740,7 +745,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           </div>
         ),
         run: () => {
-          onSelectFilter(targetFilter, acc.id);
+          onSelectFilter(targetFilter, acc.id, 'account');
           onClose();
         },
       });

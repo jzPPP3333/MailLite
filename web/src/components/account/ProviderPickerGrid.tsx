@@ -188,6 +188,8 @@ export const ProviderPickerGrid: React.FC<ProviderPickerGridProps> = ({
                   <span>
                     {p.provider === 'outlook'
                       ? tr('IMAP 开关设置', 'IMAP Settings')
+                      : p.provider === 'linuxdo'
+                      ? tr('生成认证令牌', 'Get Auth Token')
                       : tr('获取授权码', 'Get App Password')}
                   </span>
                   <ExternalLink className="w-3 h-3" />
