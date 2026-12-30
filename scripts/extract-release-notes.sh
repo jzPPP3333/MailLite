@@ -137,7 +137,7 @@ if [ "$IS_ONLYIN" -eq 1 ]; then
 <summary><strong>安装包选型说明 / Package Guide (MailLite OnlyIn)</strong></summary>
 
 - **纯收件桌面客户端 (`MailLite-OnlyIn-*`)**：提供 macOS (`macos-arm64.dmg` / `macos-x64.dmg`)、Windows (`windows-x64-setup.exe` 安装版 / `windows-x64-portable.zip` 便携版) 与 Linux (`linux-amd64.deb` / `linux-amd64-portable.tar.gz`)，校验清单为 `SHA256SUMS-desktop.txt`。 / *Read-only native desktop apps for macOS, Windows, and Linux; checksums in `SHA256SUMS-desktop.txt`.*
-- **纯收件命令行与服务端单文件 (`maillite-onlyin-*`)**：物理剔除全部 SMTP 发信、在线翻译、外部推送与自更新模块（经 `strings` 零外联符号校验），仅连接用户配置的 IMAP 邮局，支持 `install-onlyin.sh` 一键部署。 / *Zero-CGO read-only server & CLI binaries verified free of non-IMAP outbound modules (`SHA256SUMS.txt`).*
+- **纯收件命令行与服务端单文件 (`maillite-onlyin-*`)**：物理剔除全部 SMTP 发信、在线翻译与外部推送模块（经 `strings` 零外联符号校验），仅保留 GitHub 官方源 SHA-256 验签自更新，支持 `install-onlyin.sh` 一键部署。 / *Zero-CGO read-only server & CLI binaries verified free of SMTP/translate/push symbols (`SHA256SUMS.txt`).*
 - **源码级审计快照 (`maillite-onlyin-*-source.tar.gz`)**：随本 Release 附带已物理剥离全部外联源码文件的纯收件独立代码树归档，可直接解压审计或离线构建。 / *Standalone stripped read-only source archive for direct code audit and offline builds.*
 
 </details>
@@ -149,7 +149,7 @@ else
 
 - **桌面客户端 (`MailLite-Full-*`)**：提供 macOS (`macos-arm64.dmg` / `macos-x64.dmg`)、Windows (`windows-x64-setup.exe` 安装版 / `windows-x64-portable.zip` 便携版) 与 Linux (`linux-amd64.deb` / `linux-amd64-portable.tar.gz`)，校验清单为 `SHA256SUMS-desktop.txt`。 / *Native desktop apps for macOS, Windows, and Linux; checksums in `SHA256SUMS-desktop.txt`.*
 - **命令行与服务端单文件 (`maillite-full-*`)**：无 CGO 纯静态单文件（内置 Web 界面，支持 `serve`、`service` 与 `SHA256SUMS.txt` 校验原地自更新），适合服务器、Homebrew 与 `install.sh` 一键部署。 / *Zero-CGO standalone server & CLI binaries with `SHA256SUMS.txt` verified self-update.*
-- **纯收件独立轨道 (`onlyin-v*`)**：物理剔除全部 SMTP 发信、在线翻译、外部推送与自更新模块的只读收信接码版本在本仓库通过 `onlyin-v*` 标签独立发布，可通过 `install-onlyin.sh` 安装。 / *Pure read-only edition is published independently in this repository under `onlyin-v*` release tags.*
+- **纯收件独立轨道 (`onlyin-v*`)**：物理剔除全部 SMTP 发信、在线翻译与外部推送模块的只读收信接码版本在本仓库通过 `onlyin-v*` 标签独立发布，仅保留 GitHub 官方源验签自更新，可通过 `install-onlyin.sh` 安装。 / *Pure read-only edition is published independently in this repository under `onlyin-v*` release tags.*
 
 </details>
 EOF

@@ -8,13 +8,13 @@
 
 #### 新增与改进
 - **迁回主仓独立轨道发布**：合并回 `jzPPP3333/MailLite` 主仓库并通过 `onlyin-v*` 独立标签发版（`--latest=false`），保留与主版本解耦的独立迭代节奏，同时共享底层 `IMAP IDLE` 收信、SQLite 索引与双视图渲染改进。
-- **零外联编译与源码快照审计**：继续采用 `-tags lite` 与 `VITE_EDITION=lite` 物理剔除全部 SMTP 发信、在线翻译、外部推送与原地自更新模块，每次发版在 CI 执行 `strings` 零外联符号硬校验，并随 Release 附带纯收件裁剪源码包。
+- **零外联编译、官方源验签自更新与源码快照**：采用 `-tags lite` 与 `VITE_EDITION=lite` 物理剔除发信、翻译与外部推送，仅保留 GitHub 官方源 SHA-256 验签自动更新，并随 Release 附带纯收件裁剪源码包。
 
 ### What's New (English)
 
 #### Added & Changed
 - **Unified Repo with Independent Release Track**: Migrated back into `jzPPP3333/MailLite` under `onlyin-v*` release tags (`--latest=false`), keeping an independent release cadence while sharing core `IMAP IDLE`, SQLite, and UI fixes.
-- **Zero-Outbound Build & Source Snapshot Audit**: Builds with `-tags lite` and `VITE_EDITION=lite` to exclude SMTP, translation, external push, and self-update modules, verified via CI `strings` checks and an attached read-only source archive.
+- **Zero-Outbound Build & Official Self-Update**: Built with `-tags lite` and `VITE_EDITION=lite` to exclude SMTP, translation, and external push while keeping official-GitHub SHA-256 self-update, CI `strings` checks, and a stripped source archive.
 
 ---
 

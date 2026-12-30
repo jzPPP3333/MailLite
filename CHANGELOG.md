@@ -6,6 +6,32 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ## [Unreleased]
 
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **行动中心、稍后处理与轻量待办**：邮件支持稍后处理（到期自动唤醒回顶）与一键转待办；经典三栏新增行动中心视图，`/tg` 新增「行动助手 Bot」汇总到期提醒。
+- **RFC 5545 / 6047 会议日程与私有日历订阅**：自动解析邮件中的 `.ics` 会议邀请，支持日程管理、发送 RSVP 会议回复与生成私有 `/cal/{token}` 日历订阅链接。
+- **Cloudflare Email Routing 实时入站与 Tunnel 模板**：新增 HMAC-SHA256 签名入站接口 `/api/v1/inbound/cf-email`、Worker 脚本与 Tunnel 模板，设置页提供密钥配置。
+- **MailLite OnlyIn 迁回主仓双轨发布**：纯收件版以 `onlyin-v*` 独立发布（`--latest=false`），配套 `install-onlyin.sh`、Homebrew、`:onlyin` 镜像与裁剪源码包，保留官方源验签自动更新并按轨道隔离。
+- **重型富文本分帧懒水合与会话缓存保留**：富文本正文改为视口懒水合与分帧挂载并合并样式遍历，切会话时保留 LRU 缓存并延迟同步未读状态，减轻多封富文本切换卡顿。
+
+#### 问题修复
+- **修复 TeleMail 会话切换闪空、暗闪与慢查询**：移除会话列表 SQL 窗口排序与回表查询，在列表接口透传 `triage_cleanable` 消除重复请求与误报日志，修复切会话暗闪及 Shadow DOM 释放竞态。
+- **修复经典三栏联系人聚合显示与侧栏滚动**：修复联系人模式未点开单封邮件时聚合空白及部分同步漏刷新问题，统一左侧导航、行动中心、目录与邮箱列表的整体平滑滚动。
+
+### What's New (English)
+
+#### Added & Changed
+- **Action Center, Snooze & Lightweight Tasks**: Added email snooze with scheduled wake-up and one-click email-to-task conversion, exposed in the classic Action Center and `/tg` Action Bot.
+- **RFC 5545/6047 Meetings & Private Calendar Feeds**: Parsed `.ics` invitations automatically with event management, RSVP replies, and private `/cal/{token}` ICS subscription feeds.
+- **Cloudflare Email Routing HMAC Bridge & Tunnel Templates**: Added the HMAC-SHA256 signed `POST /api/v1/inbound/cf-email` endpoint, Worker script, `docker-compose.tunnel.yml`, and Settings UI.
+- **Unified Repo Dual-Track MailLite OnlyIn (`onlyin-v*`)**: Merged the read-only edition back under `onlyin-v*` tags (`--latest=false`) with `install-onlyin.sh`, Homebrew, `:onlyin` Docker tags, stripped source archives, and official-GitHub SHA-256 self-update.
+- **Lazy Rich-HTML Hydration & LRU Preservation**: Lazy-hydrated offscreen rich mail bodies across frames, merged style walks, deferred read-state sync, and preserved stream LRU caches on chat switch.
+
+#### Fixed
+- **TeleMail Switch Flicker & Thread SQL Latency**: Removed SQL window sorting and table lookups in thread queries, forwarded `triage_cleanable` to drop duplicate triage fetches, and fixed blank/dark flashes and Shadow DOM release races.
+- **Classic Contact Aggregation & Unified Sidebar Scroll**: Rendered contact thread views before opening a single message, refreshed contacts/threads on all sync paths, and unified classic sidebar scrolling without flex collapse.
+
 ---
 
 ## [v1.3.23] - 2026-12-28

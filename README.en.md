@@ -22,6 +22,7 @@
 <p>
   <a href="#features">Features</a> ·
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#read-only-track-maillite-onlyin">OnlyIn Track</a> ·
   <a href="#otp-api">OTP API</a> ·
   <a href="#reference">Reference</a> ·
   <a href="CHANGELOG.md">Changelog</a>
@@ -44,14 +45,16 @@
 
 </div>
 
-MailLite is a self-hosted multi-mailbox client and OTP aggregator that runs on your machine. The server compiles into a 16–17 MB pure-Go binary (embedding the pre-compressed React UI and SQLite FTS5) with `IMAP` and `Microsoft Graph` sync, paired with Wails v3 desktop apps and Docker images. All credentials and mail stay encrypted on local disk.
+MailLite is a self-hosted multi-mailbox client and OTP aggregator that runs on your machine. The server compiles into a single pure-Go executable (embedding the pre-compressed React UI and SQLite FTS5, with no external runtime dependencies) supporting `IMAP`, `Microsoft Graph`, and `Cloudflare Email Routing` inbound, paired with Wails v3 desktop apps and Docker images. All credentials and mail stay encrypted on local disk.
+
+This repository also maintains the read-only **`MailLite OnlyIn`** track (`onlyin-v*` tags; see [Read-Only Track](#read-only-track-maillite-onlyin) and [EDITIONS.md](EDITIONS.md)), stripping all outbound mail, translation, and external push modules at compile time while keeping official-GitHub SHA-256 self-update.
 
 ---
 
 ## Features
 
-- **Dual Views & Outbound Control**: Switch between `/` 3-pane inbox and `/tg` sender-grouped chat with persistent scoped mark-all-read in both topbars, Inbox/Sent/Spam folders, sender aliases, external SMTP relays, 5s Undo Send, scheduled send, and 5s Undo delete.
-- **Protocols & Scale**: Supports `IMAP`, `Microsoft Graph`, and native Google / Microsoft OAuth2 auto-refresh, plus multi-column paste import, staggered bulk checks, zero-disk ephemeral mode, and inline filtering for 100+ accounts.
+- **Dual Views, Actions & Outbound Control**: Switch between `/` 3-pane and `/tg` chat with Snooze, tasks, `.ics` meetings/RSVP, private calendar feeds, and `/tg` Action Bot, plus aliases, external SMTP, 5s Undo Send, and scheduled send.
+- **Protocols, Cloudflare Inbound & Scale**: Supports `IMAP`, `Microsoft Graph`, Google / Microsoft OAuth2, and Cloudflare Email Routing HMAC webhooks, plus multi-column paste import, staggered checks, and ephemeral mode.
 - **Search Operators & Regex**: Indexes messages and attachment filenames via SQLite FTS5 with `from:`, `to:`, `has:`, `is:`, `filename:` operators, RE2 regex matching, saved searches, and the `?` cheatsheet.
 - **Local Privacy & Anti-Tracking**: Extracts 4–8 digit OTPs locally without LLM SDKs; sanitizes HTML, proxies remote images per account while stripping trackers, and supports DKIM-verified RFC 8058 unsubscribe, `/s#token` read-only shares, and `.mlbak` backups.
 - **Desktop & Notifications**: Wails v3 desktop app switches at runtime between `Local`, `Attach`, and `Remote` (NAS/Docker) with tray OTP copy; supports QR PWA, NTFY, HMAC Webhooks, Bark, Telegram Bot, quiet hours, and redacted OTP APIs.
@@ -112,7 +115,7 @@ MAILBOX_ACCESS_PIN="your-passcode" docker compose up -d
 
 1. Bind to loopback and require authentication (`-p 127.0.0.1:18888:18888` in Docker, or `--host 127.0.0.1 --require-auth` with `MAILBOX_ACCESS_PIN`); enable TOTP 2FA when exposed publicly.
 2. Validates Cloudflare edge CIDRs and trusted proxy headers, cooling down only the caller's IP for 10 minutes after 5 failed attempts; supports `MAILLITE_TRUSTED_PROXY_CIDRS` and `MAILLITE_PROXY_SECRET` for ForwardAuth SSO (Authelia / Authentik).
-3. `/api/events` sends a 20s heartbeat; if using Cloudflare Access, set `/manifest.webmanifest`, `/tg-manifest.webmanifest`, `/icon*`, and `/tg-icon*` to `Bypass`.
+3. `/api/events` sends a 20s heartbeat; see [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md) for Cloudflare Tunnel / Access templates and Email Routing HMAC setup (if using Access, set `/manifest.webmanifest`, `/tg-manifest.webmanifest`, `/icon*`, and `/tg-icon*` to `Bypass`).
 
 </details>
 
@@ -121,9 +124,12 @@ MAILBOX_ACCESS_PIN="your-passcode" docker compose up -d
 
 ```bash
 # CLI & Server (Go 1.26+ & Node.js 20+, CGO_ENABLED=0)
-make build              # Build bin/mailbox-hub standalone binary
-make test               # Run Go test suite with -race
-make release            # Cross-compile 5 CLI targets into dist/
+make build              # Build Full standalone binary bin/mailbox-hub
+make build-lite         # Build OnlyIn read-only binary bin/mailbox-hub-lite
+make test               # Run Full Go test suite with -race
+make test-lite          # Run OnlyIn Go test suite with -race
+make release            # Cross-compile 5 Full CLI targets into dist/
+make release-onlyin     # Cross-compile 5 OnlyIn CLI targets into dist/
 
 # Wails v3 Desktop
 make desktop-dmg                                      # macOS .app & .dmg
@@ -132,6 +138,29 @@ make desktop-dmg                                      # macOS .app & .dmg
 ```
 
 </details>
+
+---
+
+## Read-Only Track (MailLite OnlyIn)
+
+The standalone `maillite-onlyin` repository has been merged back into this repository under independent `onlyin-v*` release tags (`--latest=false`, keeping Full `v*` as GitHub Latest). Both editions share core `IMAP IDLE`, SQLite indexing, and UI improvements while keeping independent release schedules.
+
+- **Compile-Time Stripping**: Built with `-tags lite` and `VITE_EDITION=lite` to exclude SMTP/Graph sending, outbox queues, online translation, external push, and TOTP, retaining only official-GitHub SHA-256 self-update (off by default, no third-party mirrors).
+- **Automated Zero-Outbound Audit**: CI runs `strings` checks on every `maillite-onlyin-*` binary and attaches `maillite-onlyin-*-source.tar.gz` with all `!lite` Go files removed for direct offline auditing.
+- **Comparison & Track Changelog**: See [EDITIONS.md](EDITIONS.md) for the feature matrix and layer boundaries, and [CHANGELOG.onlyin.md](CHANGELOG.onlyin.md) for OnlyIn release notes.
+
+| Channel | Command or Package |
+| --- | --- |
+| **Desktop** | Download `MailLite-OnlyIn-*` packages from an `onlyin-v*` release on [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) |
+| **One-Line Installer (macOS / Linux)** | `curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh \| sh` |
+| **Homebrew** | `brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite && brew install maillite-onlyin` |
+| **Docker / GHCR** | `ghcr.io/jzppp3333/maillite:onlyin` (multi-arch, mirrored to `ghcr.io/jzppp3333/maillite-onlyin:latest`) |
+
+```bash
+# Build OnlyIn locally and verify zero non-IMAP outbound symbols
+make build-lite
+strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN"
+```
 
 ---
 
@@ -236,4 +265,4 @@ Supports multi-column paste parsing (`email----password` or with proxy/token col
 
 ## License
 
-Thanks to the [LINUX DO Community](https://linux.do/) for discussions and support; see [EDITIONS.md](EDITIONS.md) for the read-only build comparison. Released under the [MIT License](LICENSE).
+Thanks to the [LINUX DO Community](https://linux.do/) for discussions and support; see [EDITIONS.md](EDITIONS.md) and [CHANGELOG.onlyin.md](CHANGELOG.onlyin.md) for the dual-track `onlyin-v*` read-only edition. Released under the [MIT License](LICENSE).
