@@ -163,6 +163,7 @@ export function inferLocalProviderByEmail(
       '126': 'imap.126.com',
       icloud: 'imap.mail.me.com',
       outlook: 'outlook.office365.com',
+      linuxdo: 'mail.linux.do',
       yahoo: 'imap.mail.yahoo.com',
       yandex: 'imap.yandex.com',
       exmail_qq: 'imap.exmail.qq.com',
@@ -179,6 +180,7 @@ export function inferLocalProviderByEmail(
       '126': 'direct',
       icloud: 'auto_proxy',
       outlook: 'auto_proxy',
+      linuxdo: 'auto_proxy',
       yahoo: 'auto_proxy',
       yandex: 'auto_proxy',
       exmail_qq: 'direct',
@@ -246,6 +248,9 @@ export function inferLocalProviderByEmail(
 
   if (domain === 'icloud.com' || domain === 'me.com' || domain === 'mac.com') {
     return fromPreset('icloud');
+  }
+  if (domain === 'linux.do') {
+    return fromPreset('linuxdo');
   }
 
   // 3. Yahoo（区分日本 Yahoo 与国际多国后缀）& AOL

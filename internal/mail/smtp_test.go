@@ -1461,6 +1461,24 @@ func TestInferSMTPTargetGlobalProvidersMatrix(t *testing.T) {
 			wantPort: 465,
 			wantTLS:  true,
 		},
+		{
+			name:     "LINUX DO Mail maps to mail.linux.do:465 TLS",
+			provider: "linuxdo",
+			email:    "neo@linux.do",
+			imapHost: "mail.linux.do",
+			wantHost: "mail.linux.do",
+			wantPort: 465,
+			wantTLS:  true,
+		},
+		{
+			name:     "LINUX DO Mail domain infers mail.linux.do even under custom provider",
+			provider: "custom",
+			email:    "neo@linux.do",
+			imapHost: "",
+			wantHost: "mail.linux.do",
+			wantPort: 465,
+			wantTLS:  true,
+		},
 	}
 
 	for _, tc := range cases {

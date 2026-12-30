@@ -127,6 +127,23 @@ var builtinPresets = map[string]ProviderPreset{
 		SecondaryURL:        "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade",
 		SecondaryLabel:      "Entra 应用注册（需已有目录）",
 	},
+	"linuxdo": {
+		Provider:            "linuxdo",
+		Label:               "LINUX DO 邮箱",
+		DomainDesc:          "linux.do · 社区专属邮箱",
+		Category:            "personal",
+		Badge:               "认证令牌",
+		IMAPHost:            "mail.linux.do",
+		IMAPPort:            993,
+		DefaultProxyMode:    "auto_proxy",
+		NeedsIMAPID:         false,
+		RecommendedAuthType: "password",
+		AuthHint:            "推荐使用在 LINUX DO Mail 后台生成的专用「认证令牌」作为密码接入（也可使用邮箱密码，切勿填写论坛主站密码）；IMAP 与 SMTP 服务器均为 mail.linux.do（993 / 465 TLS）。",
+		AuthURL:             "https://webmail.linux.do/admin/token/list",
+		AuthButtonLabel:     "直达生成认证令牌",
+		SecondaryURL:        "https://webmail.linux.do/admin/client",
+		SecondaryLabel:      "客户端配置页",
+	},
 	"yahoo": {
 		Provider:            "yahoo",
 		Label:               "Yahoo Mail",
@@ -251,7 +268,7 @@ var builtinPresets = map[string]ProviderPreset{
 func AllPresets() []ProviderPreset {
 	order := []string{
 		"gmail", "qq", "163", "126",
-		"icloud", "outlook", "fastmail", "yahoo", "yandex",
+		"icloud", "outlook", "linuxdo", "fastmail", "yahoo", "yandex",
 		"exmail_qq", "aliyun_qiye", "feishu", "zoho", "custom",
 	}
 	out := make([]ProviderPreset, 0, len(order))
@@ -409,6 +426,9 @@ func InferPreset(email string) ProviderPreset {
 
 	case "icloud.com", "me.com", "mac.com":
 		return builtinPresets["icloud"]
+
+	case "linux.do":
+		return builtinPresets["linuxdo"]
 
 	case "yahoo.co.jp", "ymail.ne.jp":
 		p := builtinPresets["yahoo"]
@@ -767,14 +787,14 @@ func isOverseasMailEndpoint(provider, host string) bool {
 		return false
 	}
 	switch p {
-	case "gmail", "outlook", "icloud", "yahoo", "yandex", "fastmail":
+	case "gmail", "outlook", "icloud", "linuxdo", "yahoo", "yandex", "fastmail":
 		return true
 	case "zoho":
 		return !strings.HasSuffix(h, ".cn")
 	}
 	for _, kw := range []string{
 		"gmail.", "googlemail.", "outlook.", "office365.", "hotmail.", "live.com",
-		"mail.me.com", "icloud.com", "yahoo.", "aol.com", "yandex.", "fastmail.",
+		"mail.me.com", "icloud.com", "mail.linux.do", "linuxdo.org", "yahoo.", "aol.com", "yandex.", "fastmail.",
 		"zoho.com", "zoho.eu", "zoho.in", "zoho.jp", "mail.ru", "rambler.ru",
 		"gmx.", "web.de", "mail.com", "larksuite.com", "naver.com", "daum.net",
 		"kakao.com", "purelymail.com", "migadu.com",
@@ -909,6 +929,8 @@ func HumanizeError(provider, host, proxyUsed string, err error) string {
 			return fmt.Sprintf("Yahoo / AOL 邮箱认证失败：请进入账户安全设置页生成「应用专用密码 (App Password)」而非网页登录密码（%s）", msg)
 		case p == "fastmail" || strings.Contains(h, "fastmail."):
 			return fmt.Sprintf("Fastmail 认证失败：请在 Fastmail「Settings → Privacy & Security → Integrations」创建包含 IMAP 权限的 App Password 填入（%s）", msg)
+		case p == "linuxdo" || strings.Contains(h, "mail.linux.do") || strings.Contains(h, "linuxdo.org"):
+			return fmt.Sprintf("LINUX DO 邮箱认证失败：请确认填写完整 @linux.do 邮箱地址，并使用在 webmail.linux.do/admin/token/list 生成的专用认证令牌或邮箱密码（切勿填写论坛主站密码）（%s）", msg)
 		default:
 			return fmt.Sprintf("邮箱认证失败：请确认已在网页端开启 IMAP 服务，并填写「客户端授权码/应用专用密码」而非网页登录密码（%s）", msg)
 		}

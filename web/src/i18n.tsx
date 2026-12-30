@@ -227,6 +227,15 @@ const EN_PRESETS: Record<string, PresetTrans> = {
     auth_button_label: 'Check Outlook IMAP Setting',
     secondary_label: 'Entra App Registration (Tenant Required)',
   },
+  linuxdo: {
+    label: 'LINUX DO Mail',
+    domain_desc: 'linux.do · Community Mail',
+    badge: 'Auth Token',
+    auth_hint:
+      'Use an Auth Token generated in the LINUX DO Mail console (recommended) or your mailbox password — not your forum login password. Both IMAP (993) and SMTP (465) use mail.linux.do over TLS.',
+    auth_button_label: 'Generate Auth Token',
+    secondary_label: 'Client Config',
+  },
   yahoo: {
     label: 'Yahoo Mail',
     domain_desc: 'yahoo.com · Yahoo Mail',

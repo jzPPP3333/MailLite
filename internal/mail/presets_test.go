@@ -215,6 +215,7 @@ func TestComprehensiveProviderPresetsAndMXAutodiscover(t *testing.T) {
 		{"user@gmx.de", "imap.gmx.net", 993, "auto_proxy", false},
 		{"user@naver.com", "imap.naver.com", 993, "auto_proxy", false},
 		{"sec@proton.me", "127.0.0.1", 1143, "direct", false},
+		{"neo@linux.do", "mail.linux.do", 993, "auto_proxy", false},
 	}
 	for _, tc := range staticCases {
 		p := InferPreset(tc.email)
@@ -248,6 +249,7 @@ func TestComprehensiveProviderPresetsAndMXAutodiscover(t *testing.T) {
 		"ntes-corp.cn":     {{Host: "qiye163mx01.mxmail.netease.com.", Pref: 10}},
 		"icloud-dev.me":    {{Host: "mx01.mail.icloud.com.", Pref: 10}},
 		"zoho-corp.io":     {{Host: "mx.zoho.com.", Pref: 10}},
+		"ld-alias.org":     {{Host: "mail.linux.do.", Pref: 5}},
 		"cf-forward.dev":   {{Host: "route1.mx.cloudflare.net.", Pref: 12}},
 	}
 	mxLookupFunc = func(_ context.Context, domain string) ([]*net.MX, error) {
@@ -278,6 +280,7 @@ func TestComprehensiveProviderPresetsAndMXAutodiscover(t *testing.T) {
 		{"it@ntes-corp.cn", "163", "imap.qiye.163.com", "direct", false},
 		{"me@icloud-dev.me", "icloud", "imap.mail.me.com", "auto_proxy", false},
 		{"sales@zoho-corp.io", "zoho", "imappro.zoho.com", "auto_proxy", false},
+		{"neo@ld-alias.org", "linuxdo", "mail.linux.do", "auto_proxy", false},
 		{"hi@cf-forward.dev", "custom", "imap.cf-forward.dev", "direct", true},
 	}
 	for _, tc := range mxAssertions {
@@ -342,5 +345,36 @@ func TestComprehensiveProviderPresetsAndMXAutodiscover(t *testing.T) {
 	dockerSrcHumanized := HumanizeError("gmail", "imap.gmail.com", "", errors.New("read tcp 172.18.0.2:51234->142.250.141.109:993: i/o timeout"))
 	if !strings.Contains(dockerSrcHumanized, "直连海外邮件服务器") {
 		t.Fatalf("expected Docker container bridge 172.18.0.2 to keep direct overseas guidance, got: %s", dockerSrcHumanized)
+	}
+}
+
+func TestLinuxDoBuiltinPresetEntryAndMetadata(t *testing.T) {
+	found := false
+	for _, item := range AllPresets() {
+		if item.Provider == "linuxdo" {
+			found = true
+			if item.IMAPHost != "mail.linux.do" || item.IMAPPort != 993 || item.DefaultProxyMode != "auto_proxy" {
+				t.Fatalf("unexpected linuxdo builtin preset in AllPresets: %+v", item)
+			}
+			if item.AuthURL != "https://webmail.linux.do/admin/token/list" || item.SecondaryURL != "https://webmail.linux.do/admin/client" {
+				t.Fatalf("unexpected linuxdo auth links: auth=%q secondary=%q", item.AuthURL, item.SecondaryURL)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected AllPresets() to include linuxdo")
+	}
+
+	inferred := InferPreset("neo@linux.do")
+	if inferred.Provider != "linuxdo" || inferred.IMAPHost != "mail.linux.do" || inferred.IMAPPort != 993 {
+		t.Fatalf("unexpected InferPreset(neo@linux.do): %+v", inferred)
+	}
+	if !isPublicMailboxDomain("linux.do") {
+		t.Fatalf("expected linux.do to be registered in publicMailboxDomains")
+	}
+
+	authErr := HumanizeError("linuxdo", "mail.linux.do", "", errors.New("imap: NO [AUTHENTICATIONFAILED] Invalid credentials"))
+	if !strings.Contains(authErr, "LINUX DO") || !strings.Contains(authErr, "webmail.linux.do/admin/token/list") {
+		t.Fatalf("unexpected humanized linuxdo auth error: %s", authErr)
 	}
 }

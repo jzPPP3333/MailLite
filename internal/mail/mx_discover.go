@@ -209,6 +209,13 @@ func inferPresetFromMXHosts(domain string, mxRecords []*net.MX) (ProviderPreset,
 			p.MXHost = mx
 			return p, true
 
+		// 10.5 LINUX DO 社区邮局
+		case mx == "mail.linux.do" || mx == "mail.linuxdo.org":
+			p := builtinPresets["linuxdo"]
+			p.DetectedViaMX = true
+			p.MXHost = mx
+			return p, true
+
 		// 11. Yandex 360 企业域名
 		case strings.HasSuffix(mx, ".yandex.net") || strings.HasSuffix(mx, ".yandex.ru") || strings.HasSuffix(mx, ".yandex.com"):
 			p := builtinPresets["yandex"]

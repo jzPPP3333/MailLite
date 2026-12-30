@@ -52,7 +52,7 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
   const quickAuthPresets = useMemo(
     () =>
       localizedPresets.filter((p) =>
-        ['gmail', 'qq', '163', 'icloud', 'outlook'].includes(p.provider)
+        ['gmail', 'qq', '163', 'icloud', 'outlook', 'linuxdo'].includes(p.provider)
       ),
     [localizedPresets]
   );
@@ -214,6 +214,8 @@ export const BatchImportPanel: React.FC<BatchImportPanelProps> = ({
               <span>
                 {p.provider === 'outlook'
                   ? tr('Outlook IMAP 开关', 'Outlook IMAP Toggle')
+                  : p.provider === 'linuxdo'
+                  ? tr('LINUX DO 认证令牌', 'LINUX DO Auth Token')
                   : tr(`${p.label} 授权码`, `${p.label} App Password`)}
               </span>
               <ExternalLink className="w-3 h-3" />
