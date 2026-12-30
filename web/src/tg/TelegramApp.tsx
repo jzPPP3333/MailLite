@@ -1649,6 +1649,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
       setChatSwitchDirection(nextSwitchDir);
 
+      // 左侧处于搜索态时，点进联系人/频道会话自动延续搜索词过滤并高亮命中邮件，
+      // 必须先以 inheritedSearch 构造缓存键，避免误用无搜索缓存水合出全量未过滤消息与虚假命中计数。
+      const inheritedSearch =
+        target.kind === 'otp_bot' ? '' : debouncedSearchRef.current.trim();
+
       // 命中会话 LRU 缓存时在同一次事件批处理中原子提交 messagesChatIdentity / messagesDesc / loadedStreamKey：
       // 消除“帧 1 用旧 messagesChatIdentity 渲染缓存 -> 帧 2 setRenderScope 误杀新会话主卡片 Shadow DOM 闪空 1 帧”的竞态。
       const nextChannelFilter =
@@ -1667,7 +1672,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             : folder === 'spam'
             ? 'spam'
             : 'all',
-        search: '',
+        search: inheritedSearch,
       });
       const cachedHit =
         nextStreamKey && nextIdentity !== prevIdentity
@@ -1687,9 +1692,6 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
 
       setRoomAccountScopeId(nextRoomScope);
-      // 左侧处于搜索态时，点进联系人/频道会话自动延续搜索词过滤并高亮命中邮件，消除“点进去找不到哪封命中”的割裂感
-      const inheritedSearch =
-        target.kind === 'otp_bot' ? '' : debouncedSearchRef.current.trim();
       setChatSearchInput(inheritedSearch);
       setDebouncedChatSearch(inheritedSearch);
       setUnreadBanner(null);

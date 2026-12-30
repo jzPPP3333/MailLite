@@ -74,11 +74,13 @@ export const SearchAssistPopover: React.FC<SearchAssistPopoverProps> = ({
         <div className="p-1.5 border-b border-black/[0.06] dark:border-white/[0.07]">
           <div className="px-2 py-1 text-[10.5px] font-medium text-[#8A8780] dark:text-[#8E8C86] flex items-center justify-between">
             <span>{tr('智能补全', 'Suggestions')}</span>
-            <span className="font-mono text-[10px] opacity-80">Tab / Enter</span>
+            <span className="font-mono text-[10px] opacity-80">↑↓ / Tab</span>
           </div>
           <div className="space-y-0.5">
             {suggestions.map((item, idx) => {
               const active = idx === activeSuggestionIndex;
+              const isIdentityItem =
+                item.id.startsWith('from:') || item.id.startsWith('account:');
               return (
                 <button
                   key={item.id}
@@ -90,8 +92,16 @@ export const SearchAssistPopover: React.FC<SearchAssistPopoverProps> = ({
                       : 'text-[#1C1B19] dark:text-[#ECEBE6] hover:bg-black/[0.045] dark:hover:bg-white/[0.07]'
                   }`}
                 >
-                  <span className="text-[12px] font-mono truncate">{item.label}</span>
-                  <span className="text-[11px] text-[#7A7770] dark:text-[#96948E] truncate shrink-0 max-w-[46%] flex items-center gap-1">
+                  <span
+                    data-privacy={isIdentityItem ? 'identity' : undefined}
+                    className="text-[12px] font-mono truncate"
+                  >
+                    {item.label}
+                  </span>
+                  <span
+                    data-privacy={isIdentityItem ? 'identity' : undefined}
+                    className="text-[11px] text-[#7A7770] dark:text-[#96948E] truncate shrink-0 max-w-[46%] flex items-center gap-1"
+                  >
                     <span className="truncate">{tr(item.hintZh, item.hintEn)}</span>
                     {active && <CornerDownLeft className="w-3 h-3 shrink-0 opacity-75" />}
                   </span>
@@ -157,7 +167,7 @@ export const SearchAssistPopover: React.FC<SearchAssistPopoverProps> = ({
                   className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 text-left text-[12px] text-[#2B2A27] dark:text-[#E8E7E2] cursor-pointer"
                 >
                   <Clock className="w-3 h-3 text-[#8E8B84] shrink-0" />
-                  <span className="truncate">{item}</span>
+                  <span data-privacy="content" className="truncate">{item}</span>
                 </button>
                 <button
                   type="button"
@@ -189,11 +199,17 @@ export const SearchAssistPopover: React.FC<SearchAssistPopoverProps> = ({
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <Bookmark className="w-3 h-3 text-amber-500 shrink-0" />
-                  <span className="text-[12px] text-[#2B2A27] dark:text-[#E8E7E2] truncate">
+                  <span
+                    data-privacy="identity"
+                    className="text-[12px] text-[#2B2A27] dark:text-[#E8E7E2] truncate"
+                  >
                     {item.name}
                   </span>
                 </span>
-                <span className="text-[10.5px] font-mono text-[#8A8780] dark:text-[#8E8C86] truncate max-w-[44%]">
+                <span
+                  data-privacy="identity"
+                  className="text-[10.5px] font-mono text-[#8A8780] dark:text-[#8E8C86] truncate max-w-[44%]"
+                >
                   {item.query}
                 </span>
               </button>
