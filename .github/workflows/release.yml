@@ -11,9 +11,14 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository with full tag history
         uses: actions/checkout@v4
@@ -81,12 +86,63 @@ jobs:
           fi
           sh ./scripts/check-doc-tone.sh dist/RELEASE_NOTES.md
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          body_path: dist/RELEASE_NOTES.md
-          files: |
-            dist/maillite-full-*.tar.gz
-            dist/maillite-full-*.zip
-            dist/SHA256SUMS.txt
-          generate_release_notes: false
+      - name: Publish GitHub Release (idempotent, race-safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          LATEST_FLAG="--latest"
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            LATEST_FLAG="--prerelease"
+          fi
+
+          ensure_release() {
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release edit "$RELEASE_TAG" \
+                "$LATEST_FLAG" \
+                --title "$RELEASE_TAG" \
+                --notes-file dist/RELEASE_NOTES.md
+              return 0
+            fi
+            if gh release create "$RELEASE_TAG" \
+              --verify-tag \
+              "$LATEST_FLAG" \
+              --title "$RELEASE_TAG" \
+              --notes-file dist/RELEASE_NOTES.md; then
+              return 0
+            fi
+            # 若与 Release Desktop 并发创建撞车，等待短暂最终一致性后回落更新同一 Release
+            for wait_sec in 2 4 6; do
+              if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+                gh release edit "$RELEASE_TAG" \
+                  "$LATEST_FLAG" \
+                  --title "$RELEASE_TAG" \
+                  --notes-file dist/RELEASE_NOTES.md
+                return 0
+              fi
+              sleep "$wait_sec"
+            done
+            echo "ERROR: failed to create or update release ${RELEASE_TAG}" >&2
+            return 1
+          }
+
+          ensure_release
+
+          FILES=(dist/maillite-full-*.tar.gz dist/maillite-full-*.zip dist/SHA256SUMS.txt)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "ERROR: no CLI release artifacts found in dist/" >&2
+            exit 1
+          fi
+
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber; then
+              exit 0
+            fi
+            echo "gh release upload failed (attempt ${attempt}/3), retrying..." >&2
+            sleep $((attempt * 3))
+          done
+          exit 1
