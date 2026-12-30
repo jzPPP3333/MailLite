@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -274,6 +275,19 @@ func (s *Server) handleCFInboundEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sum := sha256.Sum256(rawBody)
+	hashHex := hex.EncodeToString(sum[:16])
+	remoteID := "cf:" + hashHex
+	existingID, exists, findErr := s.store.FindMessageIDByRemoteID(acc.ID, remoteID)
+	if findErr == nil && exists && existingID > 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"message_id": existingID,
+			"duplicate":  true,
+		})
+		return
+	}
+
 	rcptHint := strings.TrimSpace(r.Header.Get(cfInboundHeaderRcptTo))
 	mailFrom := strings.TrimSpace(r.Header.Get(cfInboundHeaderMailFrom))
 	attachmentsDir := ""
@@ -283,24 +297,45 @@ func (s *Server) handleCFInboundEmail(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(attachmentsDir) == "" && s.cfg != nil {
 		attachmentsDir = s.cfg.AttachmentsDir()
 	}
+	msgAttachDir := ""
+	if strings.TrimSpace(attachmentsDir) != "" {
+		cfBaseDir := filepath.Join(attachmentsDir, "cf")
+		if mkErr := os.MkdirAll(cfBaseDir, 0o700); mkErr != nil {
+			writeError(w, http.StatusInternalServerError, "创建入站附件目录失败")
+			return
+		}
+		tmpDir, tmpErr := os.MkdirTemp(cfBaseDir, hashHex[:16]+"_")
+		if tmpErr != nil {
+			writeError(w, http.StatusInternalServerError, "创建入站附件目录失败")
+			return
+		}
+		msgAttachDir = tmpDir
+	}
 	var hints []string
 	if rcptHint != "" {
 		hints = append(hints, rcptHint)
 	}
-	parsed, parseMsgErr := mail.ParseRawMessage(rawBody, attachmentsDir, acc.ID, 0, now, hints...)
+	parsed, parseMsgErr := mail.ParseRawMessage(rawBody, msgAttachDir, acc.ID, 0, now, hints...)
 	if parseMsgErr != nil && parsed == nil {
+		if msgAttachDir != "" {
+			_ = os.RemoveAll(msgAttachDir)
+		}
 		writeError(w, http.StatusBadRequest, "邮件原始内容解析失败")
 		return
 	}
 	if parsed == nil {
+		if msgAttachDir != "" {
+			_ = os.RemoveAll(msgAttachDir)
+		}
 		writeError(w, http.StatusBadRequest, "邮件原始内容为空")
 		return
 	}
+	if len(parsed.Attachments) == 0 && msgAttachDir != "" {
+		_ = os.RemoveAll(msgAttachDir)
+		msgAttachDir = ""
+	}
 
 	// 使用原始邮件 SHA-256 前 16 字节（128 位）作为跨投递唯一 remote_id，由 store 层按 (account_id, remote_id) 精确去重并分配递减负 UID。
-	sum := sha256.Sum256(rawBody)
-	hashHex := hex.EncodeToString(sum[:16])
-	remoteID := "cf:" + hashHex
 	fromAddress := parsed.FromAddress
 	if fromAddress == "" && mailFrom != "" {
 		fromAddress = strings.Trim(mailFrom, "<> ")
@@ -338,15 +373,16 @@ func (s *Server) handleCFInboundEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	msgID, inserted, saveErr := s.store.SaveMessage(ins)
 	if saveErr != nil {
-		for _, att := range parsed.Attachments {
-			if att.LocalPath != "" {
-				_ = os.Remove(att.LocalPath)
-			}
+		if msgAttachDir != "" {
+			_ = os.RemoveAll(msgAttachDir)
 		}
 		writeError(w, http.StatusInternalServerError, "邮件入库失败")
 		return
 	}
 	if !inserted {
+		if msgAttachDir != "" {
+			_ = os.RemoveAll(msgAttachDir)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         true,
 			"message_id": msgID,

@@ -67,7 +67,7 @@ export const ClassicActionCenterPane: React.FC<ClassicActionCenterPaneProps> = (
   onOpenMobileMenu,
   onOpenPalette,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const isTriIslands = layoutStyle === 'tri-islands';
   const isTaskMode = filter === 'tasks';
   const isMeetingMode = filter === 'meetings';
@@ -355,7 +355,7 @@ export const ClassicActionCenterPane: React.FC<ClassicActionCenterPaneProps> = (
                           : 'bg-black/[0.055] text-[#6B6963] dark:bg-white/[0.08] dark:text-[#A3A19A]'
                       }`}
                     >
-                      {taskPriorityLabel(p, false)}
+                      {taskPriorityLabel(p, isEn)}
                     </span>
                     {task.due_at ? (
                       <span className="inline-flex items-center gap-0.5 text-[#8A8780] dark:text-[#8E8C86] tabular-nums">
@@ -508,6 +508,7 @@ export const ClassicActionCenterPane: React.FC<ClassicActionCenterPaneProps> = (
                 value={newTaskTitle}
                 onChange={(e) => setNewTaskTitle(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     void handleAddTask();
@@ -522,9 +523,9 @@ export const ClassicActionCenterPane: React.FC<ClassicActionCenterPaneProps> = (
                 title={tr('优先级', 'Priority')}
                 className="shrink-0 px-1.5 py-1.5 rounded-lg border border-black/[0.08] dark:border-white/[0.10] bg-white/80 dark:bg-white/[0.04] text-[11.5px] outline-none"
               >
-                <option value={1}>{taskPriorityLabel(1, false)}</option>
-                <option value={2}>{taskPriorityLabel(2, false)}</option>
-                <option value={3}>{taskPriorityLabel(3, false)}</option>
+                <option value={1}>{taskPriorityLabel(1, isEn)}</option>
+                <option value={2}>{taskPriorityLabel(2, isEn)}</option>
+                <option value={3}>{taskPriorityLabel(3, isEn)}</option>
               </select>
               <input
                 type="datetime-local"
@@ -761,7 +762,7 @@ export const ClassicActionCenterPane: React.FC<ClassicActionCenterPaneProps> = (
                             rsvp
                           )}`}
                         >
-                          {rsvpStatusLabel(rsvp, false)}
+                          {rsvpStatusLabel(rsvp, isEn)}
                         </span>
                       </div>
 
@@ -799,7 +800,7 @@ export const ClassicActionCenterPane: React.FC<ClassicActionCenterPaneProps> = (
                               }`}
                             >
                               {opt.icon}
-                              <span>{rsvpStatusLabel(opt.key, false)}</span>
+                              <span>{rsvpStatusLabel(opt.key, isEn)}</span>
                             </button>
                           );
                         })}

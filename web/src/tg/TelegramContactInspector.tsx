@@ -138,7 +138,7 @@ const ContactActionInsights: React.FC<ContactActionInsightsProps> = ({
   titleClassName,
   rowClassName,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [events, setEvents] = useState<CalendarEventItem[]>([]);
   const [tick, setTick] = useState(0);
@@ -275,7 +275,7 @@ const ContactActionInsights: React.FC<ContactActionInsightsProps> = ({
                   </div>
                 </div>
                 <span className="shrink-0 text-[10px] font-semibold text-[#6B6963] dark:text-tg-muted">
-                  {rsvpStatusLabel(rsvp, false)}
+                  {rsvpStatusLabel(rsvp, isEn)}
                 </span>
               </div>
               {hasConflict && (
@@ -297,7 +297,7 @@ const ContactActionInsights: React.FC<ContactActionInsightsProps> = ({
                         : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[#4B4944] dark:text-tg-muted'
                     }`}
                   >
-                    {rsvpStatusLabel(opt, false)}
+                    {rsvpStatusLabel(opt, isEn)}
                   </button>
                 ))}
                 {isSafeMeetingUrl(ev.meeting_url) && (

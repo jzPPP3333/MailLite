@@ -2080,6 +2080,23 @@ func (s *Store) SoftDeleteMessages(ids []int64) ([]MessageFlagTarget, error) {
 	return s.updateMessageBoolColumn(ids, "is_deleted", true)
 }
 
+// FindMessageIDByRemoteID 按 (account_id, remote_id) 查询已有邮件 ID，用于入站前置去重。
+func (s *Store) FindMessageIDByRemoteID(accountID int64, remoteID string) (int64, bool, error) {
+	rid := strings.TrimSpace(remoteID)
+	if rid == "" {
+		return 0, false, nil
+	}
+	var id int64
+	err := s.readDB.QueryRow("SELECT id FROM messages WHERE account_id = ? AND remote_id = ?", accountID, rid).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return id, true, nil
+}
+
 // SoftDeleteMessageByRemoteID 利用部分唯一索引 idx_messages_remote_id 按 (account_id, remote_id) 单点定位并软删除邮件；
 // mailbox 非空时限定归属文件夹，避免 Graph 跨箱移动后旧文件夹的 @removed 误删已落入新文件夹的同 remote_id 邮件。
 func (s *Store) SoftDeleteMessageByRemoteID(accountID int64, mailbox, remoteID string) (bool, error) {

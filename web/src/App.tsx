@@ -5121,7 +5121,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
                   ? {
                       ...m,
                       snoozed_until: res.snoozedUntil,
-                      snooze_note: res.cleared ? '' : target.note || '',
+                      snooze_note: res.cleared ? '' : res.note,
                     }
                   : m
               )
@@ -5131,7 +5131,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
                 ? ({
                     ...prev,
                     snoozed_until: res.snoozedUntil,
-                    snooze_note: res.cleared ? '' : target.note || '',
+                    snooze_note: res.cleared ? '' : res.note,
                   } as MessageDetailType)
                 : prev
             );

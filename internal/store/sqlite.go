@@ -269,7 +269,6 @@ func (s *Store) migrate() error {
 	if userVersion >= currentSchemaVersion {
 		return nil
 	}
-	startVersion := userVersion
 	for _, m := range schemaMigrations {
 		if userVersion >= m.version {
 			continue
@@ -278,12 +277,6 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("数据库迁移 %s 失败: %w", m.name, err)
 		}
 		userVersion = m.version
-	}
-	// 存量 v8/v9 数据库在 v10 迁移后继续保留 v9 版本标记（迁移体幂等，下次启动会再次校验补齐）
-	if startVersion > 0 && startVersion < currentSchemaVersion {
-		if _, err := s.writeDB.Exec(`PRAGMA user_version = 9`); err != nil {
-			return fmt.Errorf("写入兼容版本号失败: %w", err)
-		}
 	}
 	return nil
 }

@@ -51,7 +51,7 @@ export const MessageActionBanner: React.FC<MessageActionBannerProps> = ({
   onClearSnooze,
   onChanged,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [events, setEvents] = useState<CalendarEventItem[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -301,7 +301,7 @@ export const MessageActionBanner: React.FC<MessageActionBannerProps> = ({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRsvp(ev, opt.key)}
-                    title={rsvpStatusLabel(opt.key, false)}
+                    title={rsvpStatusLabel(opt.key, isEn)}
                     className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                       active
                         ? 'bg-[#1C1B19] text-white dark:bg-[#ECEAE3] dark:text-[#141416]'
@@ -309,7 +309,7 @@ export const MessageActionBanner: React.FC<MessageActionBannerProps> = ({
                     }`}
                   >
                     {opt.icon}
-                    <span>{rsvpStatusLabel(opt.key, false)}</span>
+                    <span>{rsvpStatusLabel(opt.key, isEn)}</span>
                   </button>
                 );
               })}
