@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  ApiRequestError,
   compareSemVerTags,
   copyText,
   formatBytes,
@@ -41,7 +42,10 @@ import {
   clampUpdateProgressPercent,
   formatEtaDuration,
   formatTransferSpeed,
+  isCancellableUpdatePhase,
   resolveUpdateProgressPhaseLabel,
+  resolveUpdateStageShortLabel,
+  shouldUseFocusedUpgradeView,
   UPDATE_STAGED_EVENT,
 } from '../utils/updateAvailability';
 import {
@@ -258,6 +262,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   );
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelNotice, setCancelNotice] = useState('');
 
   const pollTimerRef = useRef<number | null>(null);
   const pollCancelledRef = useRef<boolean>(false);
@@ -267,6 +273,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const checkSeqRef = useRef<number>(0);
   const lastProgressSignalAtRef = useRef<number>(0);
   const progressDoneRefreshKeyRef = useRef<string>('');
+  const latestProgressRef = useRef<UpdateProgressInfo | null>(updateProgress);
+  latestProgressRef.current = updateProgress;
 
   const clearAllTimers = useCallback(() => {
     pollCancelledRef.current = true;
@@ -346,6 +354,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setApplying(false);
     setShowNotes(false);
     setErrorMsg('');
+    setCancelling(false);
+    setCancelNotice('');
     if (initialVersionInfo) {
       setLocalInfo(initialVersionInfo);
     }
@@ -455,6 +465,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     };
   }, [progressPollActive]);
 
+  const focusedUpgradeMode = shouldUseFocusedUpgradeView({
+    applying,
+    restarting,
+    upgradedDone,
+    progress: updateProgress,
+  });
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -463,7 +480,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         ev.preventDefault();
         ev.stopPropagation();
         ev.stopImmediatePropagation();
-        if (!applying && !restarting) {
+        if (!focusedUpgradeMode) {
           onClose();
         }
         return;
@@ -479,7 +496,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     return () => {
       window.removeEventListener('keydown', onKeyDown, { capture: true });
     };
-  }, [open, applying, restarting, onClose]);
+  }, [open, focusedUpgradeMode, onClose]);
 
   const handleToggleAutoUpdate = async () => {
     if (!canAutoUpdate || savingConfig || applying || restarting) {
@@ -524,14 +541,89 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     void openExternalUrl(url);
   };
 
+  const markLocalProgressCancelled = (mode?: string, version?: string) => {
+    const prev = latestProgressRef.current;
+    publishUpdateProgress({
+      active: false,
+      cancellable: false,
+      mode: mode || prev?.mode,
+      phase: 'cancelled',
+      version: version || prev?.version,
+      asset_name: prev?.asset_name,
+      downloaded_bytes: prev?.downloaded_bytes || 0,
+      total_bytes: prev?.total_bytes || 0,
+      percent: prev?.percent ?? -1,
+      speed_bytes_per_sec: 0,
+      eta_seconds: 0,
+    });
+  };
+
+  const handleCancelDownload = async () => {
+    if (cancelling) return;
+    const prev = latestProgressRef.current;
+    const wasApplying = applying || prev?.mode === 'apply';
+    setCancelling(true);
+    try {
+      const res = await api.cancelSystemUpdate();
+      if (!mountedRef.current) return;
+      if (res.cancelled || res.phase === 'cancelled') {
+        setCancelNotice(
+          tr(
+            '已取消本次下载，可随时重新升级',
+            'Download cancelled. You can retry anytime.'
+          )
+        );
+        setApplying(false);
+        setRestarting(false);
+        markLocalProgressCancelled(
+          wasApplying ? 'apply' : prev?.mode,
+          prev?.version
+        );
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof ApiRequestError && err.status === 409) {
+        setCancelNotice(
+          tr(
+            '已进入校验或安装阶段，暂时无法取消，请耐心等待完成。',
+            'Verification or installation has started; it can no longer be cancelled.'
+          )
+        );
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : tr('取消下载失败，请稍后重试', 'Failed to cancel download. Please try again.')
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setCancelling(false);
+      }
+    }
+  };
+
   const handleApplyUpdate = async () => {
     if (applying || restarting) return;
     setApplying(true);
     setErrorMsg('');
+    setCancelling(false);
+    setCancelNotice('');
     try {
       const res = await api.applySystemUpdate({
         source_id: OFFICIAL_GITHUB_SOURCE.id,
       });
+      if (res.cancelled) {
+        setApplying(false);
+        setCancelNotice(
+          tr(
+            '已取消本次下载，可随时重新升级',
+            'Download cancelled. You can retry anytime.'
+          )
+        );
+        markLocalProgressCancelled('apply', res.latest_version || undefined);
+        return;
+      }
       if (!res.updated) {
         setApplying(false);
         return;
@@ -601,6 +693,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       }
     } catch (err) {
       setApplying(false);
+      if (latestProgressRef.current?.phase === 'cancelled') {
+        setCancelNotice(
+          tr(
+            '已取消本次下载，可随时重新升级',
+            'Download cancelled. You can retry anytime.'
+          )
+        );
+        return;
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -746,6 +847,79 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     { key: 'install', label: tr('安装准备', 'Install') },
   ];
 
+  const effectiveFocusPhase = upgradedDone
+    ? 'done'
+    : restarting
+    ? 'restarting'
+    : updateProgress?.active
+    ? updateProgress.phase
+    : applying
+    ? 'checking'
+    : progressPhase;
+  const focusVersion =
+    restartingTargetVer ||
+    progressVersion ||
+    (latestVersion !== '--' ? latestVersion : '');
+  const focusHoldFull =
+    effectiveFocusPhase === 'verifying' ||
+    effectiveFocusPhase === 'extracting' ||
+    effectiveFocusPhase === 'applying' ||
+    effectiveFocusPhase === 'restarting' ||
+    effectiveFocusPhase === 'done';
+  const focusRawPct = clampUpdateProgressPercent(updateProgress?.percent);
+  const focusPercent: number | null = focusHoldFull ? 100 : focusRawPct;
+  const focusIndeterminate =
+    !focusHoldFull &&
+    (focusPercent === null ||
+      effectiveFocusPhase === 'checking' ||
+      effectiveFocusPhase === 'checksum');
+  const focusDownloaded = updateProgress?.downloaded_bytes || 0;
+  const focusTotal = updateProgress?.total_bytes || 0;
+  const focusPercentLabel =
+    focusPercent !== null
+      ? `${focusPercent}%`
+      : tr('处理中...', 'Working...');
+  const focusBytesText =
+    focusTotal > 0
+      ? `${formatProgressBytes(focusDownloaded)} / ${formatProgressBytes(focusTotal)}`
+      : focusDownloaded > 0
+      ? formatProgressBytes(focusDownloaded)
+      : '';
+  const focusSubLine = [
+    formatTransferSpeed(updateProgress?.speed_bytes_per_sec),
+    formatEtaDuration(updateProgress?.eta_seconds, tr),
+  ]
+    .filter(Boolean)
+    .join(' · ') || updateProgress?.asset_name || '';
+  const focusCancellable =
+    !restarting &&
+    !upgradedDone &&
+    (progressSnapshot?.cancellable ??
+      isCancellableUpdatePhase(effectiveFocusPhase)) &&
+    isCancellableUpdatePhase(effectiveFocusPhase);
+  const backgroundCancellable =
+    backgroundDownloadActive &&
+    (updateProgress?.cancellable ?? isCancellableUpdatePhase(progressPhase)) &&
+    isCancellableUpdatePhase(progressPhase);
+  const focusStageLabel = resolveUpdateStageShortLabel(
+    effectiveFocusPhase,
+    tr
+  );
+  const focusTitle = upgradedDone
+    ? tr('升级完成', 'Upgrade Complete')
+    : restarting
+    ? tr('正在重启应用', 'Restarting Application')
+    : tr('正在升级软件', 'Upgrading MailLite');
+  const focusDesc = isDesktopRuntime
+    ? tr(
+        '更新完成后客户端将短暂重启并自动恢复，本地邮箱数据与设置完整保留。',
+        'The app will briefly restart to apply the update. Your local mailboxes and settings remain intact.'
+      )
+    : tr(
+        '更新完成后本地服务将短暂停止并自动恢复，本地邮箱数据与设置完整保留。',
+        'The local service will briefly restart to apply the update. Your local mailboxes and settings remain intact.'
+      );
+
   const methodLabel = (m?: InstallMethod) => {
     switch (m) {
       case 'docker':
@@ -809,15 +983,138 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       role="dialog"
       aria-modal={open ? 'true' : undefined}
       onClick={() => {
-        if (!applying && !restarting) onClose();
+        if (!focusedUpgradeMode) onClose();
       }}
       className="fixed inset-0 z-[70] bg-black/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 desktop-no-drag"
     >
       <div
         ref={panelRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[580px] rounded-2xl bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        className={`w-full ${
+          focusedUpgradeMode ? 'max-w-[440px]' : 'max-w-[580px]'
+        } transition-[max-width] duration-200 rounded-2xl bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]`}
       >
+        {focusedUpgradeMode ? (
+          <div
+            data-update-focused-view="1"
+            className="p-6 bg-white dark:bg-[#14171f] space-y-5"
+          >
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400">
+                  <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>{tr('软件升级', 'Software Upgrade')}</span>
+                </span>
+                {focusVersion && (
+                  <span className="px-2 py-0.5 rounded-full bg-blue-500/10 dark:bg-blue-400/15 text-blue-700 dark:text-blue-300 font-mono font-semibold text-[10.5px] shrink-0">
+                    {focusVersion}
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <h3 className="text-[20px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug">
+                  {focusTitle}
+                </h3>
+                <p className="text-[12.5px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {focusDesc}
+                </p>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[12px] text-slate-500 dark:text-slate-400">
+                    {tr('当前阶段', 'Current Stage')}
+                  </span>
+                  <span className="text-[12.5px] font-semibold text-slate-900 dark:text-slate-100">
+                    {focusStageLabel}
+                  </span>
+                </div>
+
+                <div
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={
+                    focusIndeterminate ? undefined : focusPercent ?? undefined
+                  }
+                  className="relative h-2 w-full overflow-hidden rounded-full bg-slate-200/85 dark:bg-white/[0.1]"
+                >
+                  {focusIndeterminate ? (
+                    <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-blue-500/30 via-blue-600/85 to-blue-500/30 animate-pulse" />
+                  ) : (
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ease-out ${
+                        upgradedDone
+                          ? 'bg-gradient-to-r from-emerald-500 to-emerald-400'
+                          : 'bg-gradient-to-r from-blue-500 to-sky-400'
+                      } ${
+                        effectiveFocusPhase === 'applying' ||
+                        effectiveFocusPhase === 'verifying' ||
+                        effectiveFocusPhase === 'extracting' ||
+                        effectiveFocusPhase === 'restarting'
+                          ? 'animate-pulse'
+                          : ''
+                      }`}
+                      style={{ width: `${focusPercent ?? 0}%` }}
+                    />
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="font-mono text-sm font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                      {focusPercentLabel}
+                    </span>
+                    {focusBytesText && (
+                      <span className="font-mono text-[12px] tabular-nums text-slate-500 dark:text-slate-400">
+                        {focusBytesText}
+                      </span>
+                    )}
+                  </div>
+                  {focusSubLine && (
+                    <div className="font-mono text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                      {focusSubLine}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {upgradedDone ? (
+              <div
+                data-update-done-bar="1"
+                className="w-full py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300 font-semibold text-xs text-center"
+              >
+                {tr('正在刷新界面...', 'Reloading interface...')}
+              </div>
+            ) : focusCancellable ? (
+              <button
+                type="button"
+                data-update-cancel-btn="1"
+                disabled={cancelling}
+                onClick={() => void handleCancelDownload()}
+                className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs cursor-pointer transition-colors disabled:opacity-55 disabled:cursor-not-allowed mh-pressable"
+              >
+                {cancelling
+                  ? tr('正在取消...', 'Cancelling...')
+                  : tr('取消下载', 'Cancel Download')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                data-update-cancel-btn="disabled"
+                className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-100/80 dark:bg-white/[0.04] text-slate-500 dark:text-slate-400 font-medium text-xs cursor-not-allowed"
+              >
+                {restarting
+                  ? tr('正在重启并恢复服务...', 'Restarting...')
+                  : tr('校验与安装中，请勿关闭...', 'Verifying & installing...')}
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
         {/* 顶栏 */}
         <div className="px-5 py-3.5 bg-white dark:bg-[#10131a] border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1160,6 +1457,26 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           </div>
 
+          {cancelNotice && !errorMsg && (
+            <div
+              data-update-cancel-notice="1"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/90 dark:border-white/[0.08] flex items-center justify-between gap-3 text-[11.5px] text-slate-600 dark:text-slate-300"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
+                <span className="truncate">{cancelNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setCancelNotice('')}
+                aria-label={tr('关闭提示', 'Dismiss')}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 dark:hover:text-white dark:hover:bg-white/10 cursor-pointer shrink-0 mh-pressable"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* 2. 实时下载与安装进度面板 / 重启状态 */}
           {progressSnapshot && (
             <div
@@ -1238,6 +1555,29 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   );
                 })}
               </div>
+
+              {backgroundCancellable && (
+                <div className="flex justify-end pt-0.5">
+                  <button
+                    type="button"
+                    data-update-inline-cancel-btn="1"
+                    disabled={cancelling}
+                    onClick={() => void handleCancelDownload()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10 font-medium text-[11px] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed mh-pressable"
+                  >
+                    {cancelling ? (
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    ) : (
+                      <X className="w-3 h-3 shrink-0" />
+                    )}
+                    <span>
+                      {cancelling
+                        ? tr('正在取消...', 'Cancelling...')
+                        : tr('取消下载', 'Cancel Download')}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1374,6 +1714,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             )}
           </div>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

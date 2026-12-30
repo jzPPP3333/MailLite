@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -230,5 +231,113 @@ func TestUpdateProgressEndpointAndConfigPayload(t *testing.T) {
 	}
 	if cfgResp.Progress == nil || cfgResp.Progress.Phase != "downloading" || cfgResp.Progress.Percent != 25 || !cfgResp.Progress.Active {
 		t.Fatalf("expected update config payload to include live progress, got %+v", cfgResp.Progress)
+	}
+}
+
+func TestUpdateCancelEndpointIdleDownloadingAndAtomicPhase(t *testing.T) {
+	tmp := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(tmp, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(tmp, "test.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, filepath.Join(tmp, "atts"))
+	cfg := &config.Config{Host: "127.0.0.1", Port: 18893, DataDir: tmp}
+	srv := New(cfg, st, mgr, hub)
+
+	postCancel := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18893/api/system/update/cancel", nil)
+		req.RemoteAddr = "127.0.0.1:51201"
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 空闲态取消：返回 200 { ok: true, cancelled: false }
+	idleRec := postCancel()
+	if idleRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for idle cancel, got %d %s", idleRec.Code, idleRec.Body.String())
+	}
+	var idleResp struct {
+		OK        bool   `json:"ok"`
+		Cancelled bool   `json:"cancelled"`
+		Phase     string `json:"phase"`
+	}
+	if err := json.Unmarshal(idleRec.Body.Bytes(), &idleResp); err != nil {
+		t.Fatal(err)
+	}
+	if !idleResp.OK || idleResp.Cancelled || idleResp.Phase != "idle" {
+		t.Fatalf("unexpected idle cancel response: %+v", idleResp)
+	}
+
+	// 2. downloading 阶段取消：触发任务 ctx 取消，返回 cancelled=true，进度收敛为 cancelled/inactive
+	taskCtx, taskToken, cleanupTask := srv.beginUpdateTask(context.Background())
+	srv.publishUpdateProgress(updater.UpdateProgress{
+		Active:  true,
+		Mode:    "apply",
+		Phase:   "downloading",
+		Version: "v1.9.0",
+		Percent: 30,
+	})
+	if p := srv.currentUpdateProgress(); !p.Cancellable {
+		t.Fatalf("expected downloading progress to be cancellable, got %+v", p)
+	}
+	dlRec := postCancel()
+	if dlRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for downloading cancel, got %d %s", dlRec.Code, dlRec.Body.String())
+	}
+	var dlResp struct {
+		OK        bool   `json:"ok"`
+		Cancelled bool   `json:"cancelled"`
+		Phase     string `json:"phase"`
+	}
+	if err := json.Unmarshal(dlRec.Body.Bytes(), &dlResp); err != nil {
+		t.Fatal(err)
+	}
+	if !dlResp.OK || !dlResp.Cancelled || dlResp.Phase != "cancelled" {
+		t.Fatalf("unexpected downloading cancel response: %+v", dlResp)
+	}
+	select {
+	case <-taskCtx.Done():
+	default:
+		t.Fatalf("expected task context to be cancelled")
+	}
+	if !srv.wasUpdateTaskCancelled(taskToken) {
+		t.Fatalf("expected task to be marked cancelled")
+	}
+	prog := srv.currentUpdateProgress()
+	if prog.Phase != "cancelled" || prog.Active || prog.Cancellable {
+		t.Fatalf("expected cancelled inactive progress, got %+v", prog)
+	}
+	cleanupTask()
+
+	// 3. applying 原子阶段拒绝取消：返回 409 且不触发取消
+	atomicCtx, atomicToken, cleanupAtomic := srv.beginUpdateTask(context.Background())
+	defer cleanupAtomic()
+	srv.publishUpdateProgress(updater.UpdateProgress{
+		Active:  true,
+		Mode:    "apply",
+		Phase:   "applying",
+		Percent: 100,
+	})
+	atomicRec := postCancel()
+	if atomicRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for atomic phase cancel, got %d %s", atomicRec.Code, atomicRec.Body.String())
+	}
+	if atomicCtx.Err() != nil {
+		t.Fatalf("expected atomic task context to remain active, err=%v", atomicCtx.Err())
+	}
+	if srv.wasUpdateTaskCancelled(atomicToken) {
+		t.Fatalf("expected atomic task not to be marked cancelled")
+	}
+	atomicProg := srv.currentUpdateProgress()
+	if atomicProg.Phase != "applying" || !atomicProg.Active || atomicProg.Cancellable {
+		t.Fatalf("unexpected progress after rejected cancel: %+v", atomicProg)
 	}
 }

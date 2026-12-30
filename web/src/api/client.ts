@@ -1886,6 +1886,7 @@ export const api = {
     request<{
       ok: boolean;
       staged: boolean;
+      cancelled?: boolean;
       latest_version: string;
       staged_update?: StagedUpdateInfo | null;
     }>('/api/system/update/stage', {
@@ -1897,6 +1898,7 @@ export const api = {
     request<{
       ok: boolean;
       updated: boolean;
+      cancelled?: boolean;
       latest_version: string;
       restarting: boolean;
       install_method?: InstallMethod;
@@ -1904,6 +1906,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload || {}),
     }),
+
+  cancelSystemUpdate: () =>
+    request<{ ok: boolean; cancelled: boolean; phase?: string }>(
+      '/api/system/update/cancel',
+      { method: 'POST' }
+    ),
 
   getOTPBotAudit: () =>
     request<{ ok: boolean; count: number; items: OTPAuditEntry[] }>(
@@ -2102,10 +2110,12 @@ export type UpdateProgressPhase =
   | 'applying'
   | 'restarting'
   | 'done'
-  | 'error';
+  | 'error'
+  | 'cancelled';
 
 export interface UpdateProgressInfo {
   active: boolean;
+  cancellable?: boolean;
   mode?: string;
   phase: UpdateProgressPhase;
   version?: string;
