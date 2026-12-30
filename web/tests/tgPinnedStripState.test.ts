@@ -1,4 +1,6 @@
 import {
+  TG_ACTION_BOT_PINNED_KEY,
+  TG_ACTION_BOT_VIRTUAL_KEY,
   TG_DISMISSED_OTP_PILL_ID_KEY,
   TG_MAX_VISIBLE_PINNED_DIALOGS,
   TG_OTP_BOT_PINNED_KEY,
@@ -16,10 +18,13 @@ import {
   evaluatePinnedScrollMorphVisuals,
   findOTPBotTimeInsertIndex,
   isOTPTimestampFresh,
+  matchesActionBotSearch,
   matchesOTPBotSearch,
+  parseActionBotPinned,
   parseOTPBotPinned,
   parsePinnedStripCollapsed,
   partitionPinnedDialogs,
+  resolveActionBotListPlacement,
   resolveActivePinnedScrollHost,
   resolveOTPBotListPlacement,
   resolvePinnedDialogsWheelForwardDelta,
@@ -28,10 +33,12 @@ import {
   resolvePinnedStripWheelHandoff,
   resolveSelectionScrollSyncScope,
   scrollChildIntoContainerNearest,
+  serializeActionBotPinned,
   serializeOTPBotPinned,
   serializePinnedStripCollapsed,
   shouldDismissPinnedScrollPeek,
   shouldPinDialogsDock,
+  shouldShowActionBotInPinnedStrip,
   shouldShowDynamicOTPPill,
   shouldShowOTPBotInPinnedStrip,
   shouldShowPinnedStripRail,
@@ -1168,6 +1175,248 @@ const enTr = (_zh: string, en: string) => en;
       findOTPBotTimeInsertIndex([t1, t2, t3], '2026-12-19T09:00:00Z', true) === 0 &&
       findOTPBotTimeInsertIndex([t1, t2, t3], '', false) === 3,
     'findOTPBotTimeInsertIndex 应准确处理置顶、按时间插入与空时间戳兜底'
+  );
+}
+
+
+// 16. 行动助手 Bot (action_bot) 置顶偏好、顶栏可见性、搜索命中与列表落位
+{
+  assert(
+    TG_ACTION_BOT_PINNED_KEY === 'mh_tg_action_bot_pinned' &&
+      TG_ACTION_BOT_VIRTUAL_KEY === '__tg_action_bot__',
+    '行动助手置顶存储键与虚拟会话键应保持稳定'
+  );
+  assert(parseActionBotPinned(null) === true, '行动助手默认置顶');
+  assert(
+    parseActionBotPinned('0') === false && parseActionBotPinned('false') === false,
+    '0/false 应解析为未置顶'
+  );
+  assert(
+    parseActionBotPinned('1') === true && parseActionBotPinned('true') === true,
+    '1/true 应解析为已置顶'
+  );
+  assert(
+    serializeActionBotPinned(true) === '1' &&
+      serializeActionBotPinned(false) === '0',
+    '行动助手置顶偏好序列化正确'
+  );
+
+  assert(
+    shouldShowActionBotInPinnedStrip({
+      viewingArchived: false,
+      activeFolderId: 0,
+      folder: 'all',
+      actionTotalCount: 0,
+      accountsCount: 1,
+    }) === true &&
+      shouldShowActionBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'all',
+        actionTotalCount: 0,
+        accountsCount: 0,
+      }) === false &&
+      shouldShowActionBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'all',
+        actionTotalCount: 2,
+        accountsCount: 0,
+      }) === true,
+    '有账号或有行动项时全部视图展示行动助手顶栏入口，0账号0行动项空态不显示'
+  );
+  assert(
+    shouldShowActionBotInPinnedStrip({
+      viewingArchived: false,
+      activeFolderId: 0,
+      folder: 'unread',
+      actionTotalCount: 2,
+    }) === true &&
+      shouldShowActionBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'unread',
+        actionTotalCount: 0,
+      }) === false,
+    '未读视图下仅当有行动项时展示'
+  );
+  assert(
+    shouldShowActionBotInPinnedStrip({
+      viewingArchived: false,
+      activeFolderId: 0,
+      folder: 'otp',
+      actionTotalCount: 2,
+    }) === false &&
+      shouldShowActionBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'starred',
+        actionTotalCount: 2,
+      }) === false &&
+      shouldShowActionBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 0,
+        folder: 'spam',
+        actionTotalCount: 2,
+      }) === false &&
+      shouldShowActionBotInPinnedStrip({
+        viewingArchived: true,
+        activeFolderId: 0,
+        folder: 'all',
+        actionTotalCount: 2,
+      }) === false &&
+      shouldShowActionBotInPinnedStrip({
+        viewingArchived: false,
+        activeFolderId: 3,
+        folder: 'all',
+        actionTotalCount: 2,
+      }) === false,
+    'otp/starred/spam 筛选、归档与自定义文件夹不展示行动助手顶栏入口'
+  );
+
+  assert(
+    matchesActionBotSearch('') === true &&
+      matchesActionBotSearch('   ') === true &&
+      matchesActionBotSearch('行动助手') === true &&
+      matchesActionBotSearch('待办') === true &&
+      matchesActionBotSearch('calendar') === true &&
+      matchesActionBotSearch('snooze') === true &&
+      matchesActionBotSearch('invoice-xyz') === false,
+    '行动助手搜索应支持中英文关键词并过滤无关词'
+  );
+
+  const baseActionPlacement = {
+    viewMode: 'sender' as const,
+    viewingArchived: false,
+    activeFolderId: 0,
+    folder: 'all' as const,
+    groupSortMode: 'time' as const,
+    searchQuery: '',
+    manualStripShowingActionBot: false,
+    desktopCollapsed: false,
+    accountsCount: 1,
+    actionBotPinned: true,
+    actionTotalCount: 3,
+  };
+
+  const defaultPinned = resolveActionBotListPlacement(baseActionPlacement);
+  assert(
+    defaultPinned.showInPinnedDock === true &&
+      defaultPinned.showInMainList === false &&
+      defaultPinned.insertBeforeIndex === -1,
+    '默认置顶时行动助手进入纵向置顶对话框托盘'
+  );
+
+  const unpinned = resolveActionBotListPlacement({
+    ...baseActionPlacement,
+    actionBotPinned: false,
+  });
+  assert(
+    unpinned.showInPinnedDock === false &&
+      unpinned.showInMainList === true &&
+      unpinned.insertBeforeIndex === 0,
+    '取消置顶后行动助手回到普通列表首位'
+  );
+
+  const manualStrip = resolveActionBotListPlacement({
+    ...baseActionPlacement,
+    manualStripShowingActionBot: true,
+  });
+  assert(
+    manualStrip.showInPinnedDock === false &&
+      manualStrip.showInMainList === false &&
+      manualStrip.insertBeforeIndex === -1,
+    '手动展开顶栏时列表内自动去重隐藏行动助手'
+  );
+
+  const railCollapsed = resolveActionBotListPlacement({
+    ...baseActionPlacement,
+    manualStripShowingActionBot: true,
+    desktopCollapsed: true,
+  });
+  assert(
+    railCollapsed.showInPinnedDock === true &&
+      railCollapsed.showInMainList === false,
+    '窄轨收起态顶部无独立槽位，应保留置顶托盘中的行动助手'
+  );
+
+  const searchHit = resolveActionBotListPlacement({
+    ...baseActionPlacement,
+    searchQuery: '待办',
+  });
+  assert(
+    searchHit.showInPinnedDock === false &&
+      searchHit.showInMainList === true &&
+      searchHit.insertBeforeIndex === 0,
+    '搜索命中且已置顶时行动助手排在搜索结果首位'
+  );
+
+  const searchMiss = resolveActionBotListPlacement({
+    ...baseActionPlacement,
+    searchQuery: 'invoice-xyz',
+  });
+  assert(
+    searchMiss.showInPinnedDock === false &&
+      searchMiss.showInMainList === false &&
+      searchMiss.insertBeforeIndex === -1,
+    '搜索未命中时应隐藏行动助手'
+  );
+
+  assert(
+    resolveActionBotListPlacement({ ...baseActionPlacement, viewingArchived: true })
+      .showInMainList === false &&
+      resolveActionBotListPlacement({ ...baseActionPlacement, activeFolderId: 2 })
+        .showInMainList === false &&
+      resolveActionBotListPlacement({ ...baseActionPlacement, folder: 'otp' })
+        .showInMainList === false &&
+      resolveActionBotListPlacement({
+        ...baseActionPlacement,
+        folder: 'unread',
+        actionTotalCount: 0,
+      }).showInMainList === false &&
+      resolveActionBotListPlacement({
+        ...baseActionPlacement,
+        folder: 'unread',
+        actionTotalCount: 1,
+      }).showInPinnedDock === true &&
+      resolveActionBotListPlacement({
+        ...baseActionPlacement,
+        folder: 'unread',
+        actionTotalCount: 1,
+        actionBotPinned: false,
+      }).showInMainList === true &&
+      resolveActionBotListPlacement({
+        ...baseActionPlacement,
+        accountsCount: 0,
+        actionTotalCount: 0,
+      }).showInMainList === false,
+    '归档/文件夹/otp/空未读/零账号零行动项边界均应隐藏行动助手'
+  );
+
+  const scenePlacement = resolveActionBotListPlacement({
+    ...baseActionPlacement,
+    groupSortMode: 'scene',
+  });
+  assert(
+    scenePlacement.showInPinnedDock === false &&
+      scenePlacement.showInMainList === true &&
+      scenePlacement.insertBeforeIndex === 0,
+    '场景分组模式下行动助手由主列表顶部展示'
+  );
+
+  assert(
+    shouldShowPinnedStripRail({
+      viewingArchived: false,
+      searchQuery: '',
+      activeFolderId: 0,
+      accountsCount: 0,
+      otpTotalCount: 0,
+      showFeedbackBot: false,
+      viewMode: 'sender',
+      pinnedSendersCount: 0,
+      showActionBot: true,
+    }) === true,
+    '即使无邮箱、无验证码、无反馈 Bot，showActionBot 也应使顶栏可用'
   );
 }
 

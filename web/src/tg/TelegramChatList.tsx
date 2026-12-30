@@ -13,7 +13,6 @@ import {
   Folder,
   FolderPlus,
   KeyRound,
-  ListTodo,
   Loader2,
   PanelLeft,
   PanelLeftOpen,
@@ -76,6 +75,7 @@ import {
   markQuietPaneScrolling,
 } from '../utils/paneMotionCoordinator';
 import {
+  TG_ACTION_BOT_VIRTUAL_KEY,
   TG_MAX_VISIBLE_PINNED_DIALOGS,
   TG_OTP_BOT_VIRTUAL_KEY,
   buildPinnedFoldToggleTitle,
@@ -86,6 +86,7 @@ import {
   evaluatePinnedScrollMorphVisuals,
   findOTPBotTimeInsertIndex,
   partitionPinnedDialogs,
+  resolveActionBotListPlacement,
   resolveActivePinnedScrollHost,
   resolveOTPBotListPlacement,
   resolvePinnedMorphIdleSettleTarget,
@@ -93,17 +94,21 @@ import {
   scrollChildIntoContainerNearest,
   shouldDismissPinnedScrollPeek,
   shouldPinDialogsDock,
+  shouldShowActionBotInPinnedStrip,
   shouldShowOTPBotInPinnedStrip,
   shouldShowPinnedStripRail,
   stepPinnedMorphFollower,
 } from '../utils/tgPinnedStripState';
 import {
+  TelegramActionBotContextMenu,
+  TelegramActionBotRow,
   TelegramChannelRow,
   TelegramChatContextMenu,
   TelegramOTPBotContextMenu,
   TelegramOTPBotRow,
   TelegramSenderRow,
   resolveThreadScene,
+  type ActionBotContextMenuState,
   type ContextMenuState,
   type OTPBotContextMenuState,
 } from './chatlist/TelegramChatRows';
@@ -169,6 +174,8 @@ interface TelegramChatListProps {
   onTogglePinnedStrip?: () => void;
   otpBotPinned?: boolean;
   onToggleOTPBotPinned?: () => void;
+  actionBotPinned?: boolean;
+  onToggleActionBotPinned?: () => void;
   onToggleSidebar?: () => void;
   onExpandSidebar?: () => void;
   onChangeViewMode: (mode: TGViewMode) => void;
@@ -257,6 +264,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onTogglePinnedStrip,
   otpBotPinned = true,
   onToggleOTPBotPinned,
+  actionBotPinned = true,
+  onToggleActionBotPinned,
   onToggleSidebar,
   onExpandSidebar,
   onChangeViewMode,
@@ -306,6 +315,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   const updateHint = formatUpdateBadgeHint(updateState, tr);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [otpCtxMenu, setOtpCtxMenu] = useState<OTPBotContextMenuState | null>(null);
+  const [actionCtxMenu, setActionCtxMenu] = useState<ActionBotContextMenuState | null>(null);
   const [swipedKey, setSwipedKey] = useState<string | null>(null);
 
   // ==================== 左侧会话列表多选（仅在 sender 视图生效） ====================
@@ -408,11 +418,25 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     }
   });
 
+  const actionTotalCount =
+    (actionBotCounts?.tasks_open ?? 0) +
+    Math.max(
+      actionBotCounts?.upcoming_events ?? 0,
+      actionBotCounts?.upcoming_meetings ?? 0
+    ) +
+    (actionBotCounts?.snoozed ?? 0);
+  const showActionQuickBot = shouldShowActionBotInPinnedStrip({
+    viewingArchived,
+    activeFolderId,
+    folder,
+    actionTotalCount,
+    accountsCount: accounts.length,
+  });
   const collapsedSceneKey = Object.keys(collapsedScenes)
     .filter((k) => collapsedScenes[k])
     .sort()
     .join(',');
-  const drumDockDepsKey = `${viewMode}:${folder}:${activeFolderId}:${groupSortMode}:${viewingArchived}:${accountScopeId}:${senders.length}:${pinnedSenders.length}:${channels.length}:${otpBotPinned ? 1 : 0}:${pinnedStripCollapsed ? 1 : 0}:${collapsedSceneKey}`;
+  const drumDockDepsKey = `${viewMode}:${folder}:${activeFolderId}:${groupSortMode}:${viewingArchived}:${accountScopeId}:${senders.length}:${pinnedSenders.length}:${channels.length}:${otpBotPinned ? 1 : 0}:${pinnedStripCollapsed ? 1 : 0}:${actionBotPinned ? 1 : 0}:${actionTotalCount}:${collapsedSceneKey}`;
 
   // 收起态窄轨：启用微距垂直 macOS 程序坞（1.22x）+ 滚动稳态锁平直保护 + 毛玻璃跟随胶囊（复用同一单轨滚动容器零双列表重影）
   const {
@@ -721,7 +745,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       ? `sender:${activeChat.senderKey}`
       : activeChat.kind === 'channel'
       ? `channel:${activeChat.accountId}`
-      : 'otp_bot';
+      : activeChat.kind === 'otp_bot'
+      ? 'otp_bot'
+      : 'action_bot';
 
     // 实际滚动同步移至 pinnedRailOpen / showPinnedDialogs 计算之后，严格隔离隐藏融转层
 
@@ -794,10 +820,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   };
 
   useEffect(() => {
-    if (!ctxMenu && !otpCtxMenu) return;
+    if (!ctxMenu && !otpCtxMenu && !actionCtxMenu) return;
     const closeCtx = () => {
       setCtxMenu(null);
       setOtpCtxMenu(null);
+      setActionCtxMenu(null);
     };
     const onCtxKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
@@ -815,12 +842,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       window.removeEventListener('scroll', closeCtx, true);
       window.removeEventListener('keydown', onCtxKeyDown, true);
     };
-  }, [ctxMenu, otpCtxMenu]);
+  }, [ctxMenu, otpCtxMenu, actionCtxMenu]);
 
   const openContextMenu = useCallback((e: React.MouseEvent, thread: SenderThread) => {
     e.preventDefault();
     e.stopPropagation();
     setOtpCtxMenu(null);
+    setActionCtxMenu(null);
     const x = Math.min(e.clientX, window.innerWidth - 236);
     const y = Math.max(12, Math.min(e.clientY, window.innerHeight - 380));
     setCtxMenu({ x, y, thread });
@@ -830,9 +858,20 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setCtxMenu(null);
+    setActionCtxMenu(null);
     const x = Math.min(e.clientX, window.innerWidth - 236);
     const y = Math.max(12, Math.min(e.clientY, window.innerHeight - 200));
     setOtpCtxMenu({ x, y });
+  }, []);
+
+  const openActionBotContextMenu = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu(null);
+    setOtpCtxMenu(null);
+    const x = Math.min(e.clientX, window.innerWidth - 236);
+    const y = Math.max(12, Math.min(e.clientY, window.innerHeight - 200));
+    setActionCtxMenu({ x, y });
   }, []);
 
   const exitThreadSelectionMode = useCallback(() => {
@@ -912,7 +951,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               target.closest('[contenteditable="true"]')))
       );
       if (ev.key === 'Escape') {
-        if (ctxMenu || otpCtxMenu) return;
+        if (ctxMenu || otpCtxMenu || actionCtxMenu) return;
         ev.preventDefault();
         ev.stopPropagation();
         if (threadFolderMenuOpen) {
@@ -933,7 +972,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [threadSelectionMode, threadFolderMenuOpen, ctxMenu, otpCtxMenu, exitThreadSelectionMode]);
+  }, [threadSelectionMode, threadFolderMenuOpen, ctxMenu, otpCtxMenu, actionCtxMenu, exitThreadSelectionMode]);
 
   useEffect(() => {
     if (desktopCollapsed || customFolders.length === 0) {
@@ -1109,6 +1148,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     activeFolderId,
     accountsCount: accounts.length,
     otpTotalCount: otpBot.total_count,
+    showActionBot: showActionQuickBot,
     showFeedbackBot,
     viewMode,
     pinnedSendersCount: pinnedSenders.length,
@@ -1136,6 +1176,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         lastOtpCode: otpBot.last_otp_code,
         otpUnreadCount: otpBot.unread_count,
         feedbackUnreadCount: showFeedbackBot ? feedbackUnreadCount : 0,
+        actionBadgeCount: actionTotalCount,
         pinnedSendersCount: viewMode === 'sender' ? visiblePinnedSendersCount : 0,
         tr,
       }),
@@ -1145,6 +1186,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       otpBot.unread_count,
       showFeedbackBot,
       feedbackUnreadCount,
+      actionTotalCount,
       viewMode,
       visiblePinnedSendersCount,
       tr,
@@ -1205,6 +1247,37 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     activeFolderId === 0 && accountScopeId === 0 && folder === 'all';
   const manualStripOpen = canShowPinnedRail && !pinnedStripCollapsed;
   const manualStripShowingOTPBot = manualStripOpen && showOTPQuickBot;
+  const manualStripShowingActionBot = manualStripOpen && showActionQuickBot;
+
+  const actionBotPlacement = useMemo(
+    () =>
+      resolveActionBotListPlacement({
+        viewMode,
+        viewingArchived,
+        activeFolderId,
+        folder,
+        groupSortMode,
+        searchQuery,
+        manualStripShowingActionBot,
+        desktopCollapsed,
+        accountsCount: accounts.length,
+        actionBotPinned,
+        actionTotalCount,
+      }),
+    [
+      viewMode,
+      viewingArchived,
+      activeFolderId,
+      folder,
+      groupSortMode,
+      searchQuery,
+      manualStripShowingActionBot,
+      desktopCollapsed,
+      accounts.length,
+      actionBotPinned,
+      actionTotalCount,
+    ]
+  );
 
   const otpBotPlacement = useMemo(
     () =>
@@ -1259,6 +1332,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         is_muted: false;
       }
     | {
+        kind: 'action_bot';
+        sender_key: typeof TG_ACTION_BOT_VIRTUAL_KEY;
+        sender_name: string;
+        unread_count: number;
+        is_muted: false;
+      }
+    | {
         kind: 'sender';
         sender_key: string;
         sender_name: string;
@@ -1279,6 +1359,15 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         is_muted: false,
       });
     }
+    if (actionBotPlacement.showInPinnedDock) {
+      out.push({
+        kind: 'action_bot',
+        sender_key: TG_ACTION_BOT_VIRTUAL_KEY,
+        sender_name: tr('行动助手', 'Action Assistant'),
+        unread_count: actionTotalCount,
+        is_muted: false,
+      });
+    }
     for (const thread of pinnedRowsInList) {
       out.push({
         kind: 'sender',
@@ -1291,7 +1380,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
       });
     }
     return out;
-  }, [otpBotPlacement.showInPinnedDock, otpBot.unread_count, pinnedRowsInList, tr]);
+  }, [otpBotPlacement.showInPinnedDock, otpBot.unread_count, actionBotPlacement.showInPinnedDock, actionTotalCount, pinnedRowsInList, tr]);
 
   // 单轨原位架构：纵向置顶对话框在展开与窄轨收起态全程常驻原位（仅在窄轨态隐去托盘外框并将同一列头像平滑水平居中），彻底消除双列表错位重影与拖出空白
   const hasPinnedDialogsDock = shouldPinDialogsDock({
@@ -1406,7 +1495,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   };
 
   const activePinnedDockKey =
-    activeChat?.kind === 'otp_bot'
+    activeChat?.kind === 'action_bot'
+      ? TG_ACTION_BOT_VIRTUAL_KEY
+      : activeChat?.kind === 'otp_bot'
       ? TG_OTP_BOT_VIRTUAL_KEY
       : activeChat?.kind === 'sender'
       ? activeChat.senderKey
@@ -2025,6 +2116,23 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     />
   );
 
+  const actionSelected = activeChat?.kind === 'action_bot';
+  const renderActionBotRowItem = (isPinnedRow: boolean) => (
+    <TelegramActionBotRow
+      key={TG_ACTION_BOT_VIRTUAL_KEY}
+      selected={actionSelected}
+      isPinned={isPinnedRow}
+      counts={actionBotCounts}
+      selectionMode={threadSelectionMode && viewMode === 'sender'}
+      onSelectChat={onSelectChat}
+      onPrefetchChat={onPrefetchChat}
+      onTogglePinned={onToggleActionBotPinned}
+      onOpenContextMenu={
+        onToggleActionBotPinned ? openActionBotContextMenu : undefined
+      }
+    />
+  );
+
   return (
     <>
       <aside
@@ -2550,20 +2658,26 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               pinnedSenders={pinnedStripSenders}
               showQuickBots={showFeedbackQuickBot}
               showOTPQuickBot={showOTPQuickBot}
+              showActionQuickBot={showActionQuickBot}
               showFeedbackBot={showFeedbackBot}
               feedbackUnreadCount={feedbackUnreadCount}
               otpBotPinned={otpBotPinned}
+              actionBotPinned={actionBotPinned}
+              actionBotCounts={actionBotCounts}
               hasExpandableDialogs={hasPinnedDialogsDock}
               autoCompacted={hasPinnedDialogsDock && pinnedStripCollapsed}
-              activeChat={activeChat as ActiveChatTarget | null}
+              activeChat={activeChat}
               open={expandedPinnedRailOpen}
               ariaHidden={!pinnedRailOpen}
               onToggleCollapse={handleTogglePinnedDockMode}
-              onSelectChat={onSelectChat as (chat: ActiveChatTarget) => void}
-              onPrefetchChat={onPrefetchChat as ((chat: ActiveChatTarget) => void) | undefined}
+              onSelectChat={onSelectChat}
+              onPrefetchChat={onPrefetchChat}
               onOpenContextMenu={openContextMenu}
               onOpenOTPBotContextMenu={
                 onToggleOTPBotPinned ? openOTPBotContextMenu : undefined
+              }
+              onOpenActionBotContextMenu={
+                onToggleActionBotPinned ? openActionBotContextMenu : undefined
               }
               onForwardVerticalWheel={forwardVerticalWheelToMainList}
             />
@@ -2583,54 +2697,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             onScroll={handleListScroll}
             className="tg-pane-list-scroll pane-quiet-scrollbar relative w-full min-w-0 max-w-full flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-1.5 pb-[calc(4rem+env(safe-area-inset-bottom,0px))]"
           >
-            {/* 置顶：行动助手 Bot（待办 / 日程 / 会议 / 稍后处理原生融合入口） */}
-            {viewMode === 'sender' && (() => {
-              const actionSelected = activeChat?.kind === 'action_bot';
-              const totalTasks = actionBotCounts?.tasks_open ?? 0;
-              const totalEvents = Math.max(
-                actionBotCounts?.upcoming_events ?? 0,
-                actionBotCounts?.upcoming_meetings ?? 0
-              );
-              const totalSnoozed = actionBotCounts?.snoozed ?? 0;
-              return (
-                <button
-                  type="button"
-                  data-tg-action-bot-row="1"
-                  data-selected={actionSelected ? '1' : '0'}
-                  onPointerDown={(e) => {
-                    if (e.button === 0 && !actionSelected) {
-                      onPrefetchChat?.({ kind: 'action_bot' });
-                    }
-                  }}
-                  onClick={() => onSelectChat({ kind: 'action_bot' })}
-                  title={tr('行动助手 Bot · 待办 / 日程 / 会议 / 稍后处理', 'Action Assistant Bot · Tasks / Calendar / Meetings / Snoozed')}
-                  className={`group w-full mb-1.5 px-2.5 py-2 rounded-[12px] flex items-center gap-2.5 text-left transition-colors cursor-pointer border ${
-                    actionSelected
-                      ? 'bg-tg-accent/10 border-tg-accent/35 dark:bg-tg-accent/16 dark:border-tg-accent/40'
-                      : 'bg-white/65 hover:bg-white border-black/[0.06] dark:bg-white/[0.04] dark:hover:bg-white/[0.075] dark:border-white/[0.07]'
-                  }`}
-                >
-                  <span className="w-9 h-9 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-2xs">
-                    <ListTodo className="w-4.5 h-4.5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-semibold truncate text-[#18181B] dark:text-tg-text">
-                        {tr('行动助手', 'Action Assistant')}
-                      </span>
-                      <span className="text-[10px] font-mono opacity-55 shrink-0">BOT</span>
-                    </span>
-                    <span className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 dark:text-tg-muted">
-                      <span className="tabular-nums">{tr(`待办 ${totalTasks}`, `${totalTasks} tasks`)}</span>
-                      <span className="opacity-40">·</span>
-                      <span className="tabular-nums">{tr(`日程 ${totalEvents}`, `${totalEvents} events`)}</span>
-                      <span className="opacity-40">·</span>
-                      <span className="tabular-nums">{tr(`稍后 ${totalSnoozed}`, `${totalSnoozed} snoozed`)}</span>
-                    </span>
-                  </span>
-                </button>
-              );
-            })()}
             {leavingStreamSnapshot && leavingStreamSnapshot.rows.length > 0 && (
               <div
                 aria-hidden="true"
@@ -2729,6 +2795,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                                     >
                                       {entry.kind === 'otp_bot'
                                         ? renderOTPBotRowItem(true)
+                                        : entry.kind === 'action_bot'
+                                        ? renderActionBotRowItem(true)
                                         : renderSenderRowItem(
                                             entry.thread,
                                             effectivePinned.scopeId
@@ -2759,6 +2827,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                                           >
                                             {entry.kind === 'otp_bot'
                                               ? renderOTPBotRowItem(true)
+                                              : entry.kind === 'action_bot'
+                                              ? renderActionBotRowItem(true)
                                               : renderSenderRowItem(
                                                   entry.thread,
                                                   effectivePinned.scopeId
@@ -3093,7 +3163,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         ) : viewMode === 'sender' ? (
           senders.length === 0 &&
           !otpBotPlacement.showInMainList &&
-          !otpBotPlacement.showInPinnedDock ? (
+          !otpBotPlacement.showInPinnedDock &&
+          !actionBotPlacement.showInMainList &&
+          !actionBotPlacement.showInPinnedDock ? (
             <div className="py-12 px-4 text-center text-xs text-slate-400 dark:text-tg-faint space-y-2">
               <div>
                 {viewingArchived
@@ -3125,7 +3197,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               )}
             </div>
           ) : groupSortMode === 'scene' ? (
-            sceneGroups.map((group) => (
+            <>
+              {actionBotPlacement.showInMainList &&
+                renderActionBotRowItem(actionBotPinned)}
+              {sceneGroups.map((group) => (
               <div key={group.scene} className="mb-1">
                 <button
                   type="button"
@@ -3185,9 +3260,13 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   </div>
                 </div>
               </div>
-            ))
+              ))}
+            </>
           ) : groupSortMode === 'unread_first' ? (
-            unreadFirstEntries.map((entry) => (
+            <>
+              {actionBotPlacement.showInMainList &&
+                renderActionBotRowItem(actionBotPinned)}
+              {unreadFirstEntries.map((entry) => (
               <React.Fragment key={entry.key}>
                 {entry.showTierHeader && (
                   <div className="tg-list-full-only px-2.5 pt-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-tg-faint select-none whitespace-nowrap">
@@ -3202,7 +3281,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   ? renderOTPBotRowItem(otpBotPinned)
                   : renderSenderRowItem(entry.item)}
               </React.Fragment>
-            ))
+              ))}
+            </>
           ) : groupSortMode === 'volume' ? (
             (() => {
               const otpInsertIdx = !otpBotPlacement.showInMainList
@@ -3217,6 +3297,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
                   })();
               return (
                 <>
+                  {actionBotPlacement.showInMainList &&
+                    renderActionBotRowItem(actionBotPinned)}
                   {senders.map((item, idx) => (
                     <React.Fragment key={item.sender_key}>
                       {idx === otpInsertIdx && renderOTPBotRowItem(otpBotPinned)}
@@ -3231,6 +3313,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             })()
           ) : hasPinnedDialogsDock ? (
             <>
+              {actionBotPlacement.showInMainList &&
+                renderActionBotRowItem(false)}
               {unpinnedRowsInList.map((item, idx) => (
                 <React.Fragment key={item.sender_key}>
                   {otpBotPlacement.showInMainList &&
@@ -3245,6 +3329,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             </>
           ) : (
             <>
+              {actionBotPlacement.showInMainList &&
+                renderActionBotRowItem(actionBotPinned)}
               {senderRowsWithBuckets.map(({ item, showPinnedDivider }, idx) => (
                 <React.Fragment key={item.sender_key}>
                   {showPinnedDivider && (
@@ -3393,6 +3479,16 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
           onClose={() => setOtpCtxMenu(null)}
           onTogglePinned={onToggleOTPBotPinned}
           onSelectOTPBot={() => onSelectChat({ kind: 'otp_bot' })}
+        />
+      )}
+
+      {actionCtxMenu && onToggleActionBotPinned && (
+        <TelegramActionBotContextMenu
+          ctxMenu={actionCtxMenu}
+          isPinned={actionBotPinned}
+          onClose={() => setActionCtxMenu(null)}
+          onTogglePinned={onToggleActionBotPinned}
+          onSelectActionBot={() => onSelectChat({ kind: 'action_bot' })}
         />
       )}
     </>
