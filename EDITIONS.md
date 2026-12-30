@@ -48,7 +48,7 @@
 # 1. 本地编译 OnlyIn 纯收件版单文件并校验零外联符号
 make build-lite
 ./bin/mailbox-hub-lite version
-# 输出: mailbox-hub v1.3.24 [lite] (darwin/arm64)
+# 输出: mailbox-hub v1.3.25 [lite] (darwin/arm64)
 
 strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN: 未检出外发模块符号"
 
