@@ -99,12 +99,10 @@ func DetectRuntimeEnv() RuntimeInfo {
 	appBundle := DetectMacAppBundleRoot(exePath)
 	portable := isDesktopPortableExe(exePath)
 	canSelf := false
-	if !config.IsLite {
-		if method == InstallStandalone {
-			canSelf = true
-		} else if method == InstallDesktop {
-			canSelf = canDesktopSelfUpdate(exePath, appBundle, portable)
-		}
+	if method == InstallStandalone {
+		canSelf = true
+	} else if method == InstallDesktop {
+		canSelf = canDesktopSelfUpdate(exePath, appBundle, portable)
 	}
 
 	return RuntimeInfo{

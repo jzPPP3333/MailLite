@@ -693,7 +693,7 @@ export function resolveUpdateModalDisplay(params: {
 
   const isDesktopRuntime = info?.install_method === 'desktop';
   const hasUpdate = Boolean(checkResult?.has_update);
-  const canSelfUpdate = Boolean(info?.can_self_update && !isLite);
+  const canSelfUpdate = Boolean(info?.can_self_update);
   const hasDesktopAsset = Boolean(checkResult?.desktop_asset_url);
 
   const isDesktopAssetPending = Boolean(
@@ -708,7 +708,10 @@ export function resolveUpdateModalDisplay(params: {
     ? checkResult?.desktop_asset_size || undefined
     : checkResult?.asset_size || checkResult?.desktop_asset_size || undefined;
 
-  let latestDownloadUrl = `${fallbackReleasesUrl}/latest`;
+  const defaultReleaseFallback = isLite
+    ? fallbackReleasesUrl
+    : `${fallbackReleasesUrl}/latest`;
+  let latestDownloadUrl = defaultReleaseFallback;
   if (checkResult?.latest_version) {
     if (isDesktopRuntime) {
       if (checkResult.desktop_asset_url) {
@@ -730,7 +733,7 @@ export function resolveUpdateModalDisplay(params: {
           : checkResult.latest_version;
       latestDownloadUrl = `${fallbackReleasesUrl}/download/${dlTag}/${checkResult.asset_name}`;
     } else {
-      latestDownloadUrl = checkResult.release_url || `${fallbackReleasesUrl}/latest`;
+      latestDownloadUrl = checkResult.release_url || defaultReleaseFallback;
     }
   }
 

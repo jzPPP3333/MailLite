@@ -385,7 +385,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   }, [open, applying, restarting, onClose]);
 
   const handleToggleAutoUpdate = async () => {
-    if (!canAutoUpdate || IS_LITE_EDITION || savingConfig || applying || restarting) {
+    if (!canAutoUpdate || savingConfig || applying || restarting) {
       return;
     }
     const nextVal = !autoUpdate;
@@ -428,7 +428,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   };
 
   const handleApplyUpdate = async () => {
-    if (applying || restarting || IS_LITE_EDITION) return;
+    if (applying || restarting) return;
     setApplying(true);
     setErrorMsg('');
     try {
@@ -562,12 +562,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   };
 
   const methodGuidance = (m?: InstallMethod) => {
-    if (IS_LITE_EDITION) {
-      return tr(
-        'Lite 纯收件版后端零外联，请在终端执行验签命令或直接点击上方「下载正式版」：',
-        'Lite edition has zero outbound binary calls; run the verified command or download the release above:'
-      );
-    }
     switch (m) {
       case 'docker':
         return tr(
@@ -589,15 +583,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     }
   };
 
-  const autoUpdateDesc = IS_LITE_EDITION
+  const autoUpdateDesc = canAutoUpdate
     ? tr(
-        'Lite 纯收件版严守零后台外联策略，不支持后台自动下载更新。',
-        'Disabled in Lite edition to preserve zero background outbound requests.'
-      )
-    : canAutoUpdate
-    ? tr(
-        '开启后，新版本将在后台自动下载，并在下次启动时安装。',
-        'When enabled, new versions download in the background and install on next launch.'
+        '开启后，新版本将通过 GitHub 官方源在后台自动下载验签，并在下次启动时安装。',
+        'When enabled, new versions download and verify from GitHub Official in the background and install on next launch.'
       )
     : tr(
         '当前安装形态不支持后台原地替换，请手动升级或使用包管理器更新。',
@@ -793,7 +782,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     aria-label={tr('切换自动更新', 'Toggle auto update')}
                     disabled={
                       !canAutoUpdate ||
-                      IS_LITE_EDITION ||
                       savingConfig ||
                       applying ||
                       restarting

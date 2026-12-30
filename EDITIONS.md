@@ -3,7 +3,7 @@
 `MailLite` 与只收不发的纯收件版 `MailLite OnlyIn` 统一在主仓库 **[`jzPPP3333/MailLite`](https://github.com/jzPPP3333/MailLite)** 内维护，通过**双前缀标签（Tag）独立发版**解耦两条产品的迭代节奏：
 
 - **完整版轨道 `MailLite`（标签 `v*.*.*`，GitHub `Latest`）**：包含双向 SMTP 收发、中英互译、通知推送、TOTP 两步验证与校验 `SHA256SUMS.txt` 的原地自更新。
-- **纯收件轨道 `MailLite OnlyIn`（标签 `onlyin-v*.*.*`，`--latest=false`）**：编译期通过 `-tags lite` 与 `VITE_EDITION=lite` 剔除发信、翻译、推送与自更新模块。
+- **纯收件轨道 `MailLite OnlyIn`（标签 `onlyin-v*.*.*`，`--latest=false`）**：编译期剔除 SMTP 发信、在线翻译与外部推送，保留 GitHub 官方源验签自动更新。
 - **零外联与源码快照审计**：CI 对每个 OnlyIn 二进制执行 `strings` 零外联符号硬校验，并随 Release 附带纯收件源码包 `maillite-onlyin-*-source.tar.gz`。
 
 ---
@@ -25,8 +25,8 @@
 | 外文邮件中英互译（`zh-CN ⇄ en`） | 编译期物理剔除 | 内置（发往翻译接口前在本地替换敏感字段） |
 | iOS Bark 推送与外部 Telegram Bot（`/otp`、`/latest`、`/status`） | 编译期物理剔除 | 内置 |
 | TOTP 动态口令两步验证 (2FA) | 移除界面与路由（共享数据目录时保留已有密钥不锁死登录） | 内置 |
-| 版本检查与更新方式（无后台自动联网） | 仅前端浏览器直查本仓 `onlyin-v*` 标签并展示升级指引，后端无外联接口 | 支持校验 `SHA256SUMS.txt` 后原地自更新（仅匹配 `v*` 标签） |
-| 二进制出站连接目标 | 仅连接用户配置的 IMAP 邮局 | IMAP/SMTP 邮局 + 用户手动开启的翻译/Bark/TG/检查更新 |
+| 版本检查与更新方式（无后台静默联网，自动更新默认关闭） | 仅通过 GitHub 官方源查本仓 `onlyin-v*` 标签，支持开启 SHA-256 验签自动下载与原地自更新（不接入第三方镜像） | 支持通过官方源或镜像源校验 `SHA256SUMS.txt` 后自动下载与原地自更新（仅匹配 `v*` 标签） |
+| 二进制出站连接目标 | 用户配置的 IMAP 邮局 + 手动检查或显式开启自动更新时的 GitHub 官方源 | IMAP/SMTP 邮局 + 用户手动开启的翻译/Bark/TG/检查更新 |
 
 ---
 

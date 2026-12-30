@@ -9,7 +9,6 @@ import {
 } from '../utils/workbenchWarmCache.ts';
 import { copyHostClipboard, isHostApp } from '../platform/bridge';
 import {
-  checkGitHubReleaseFromBrowser,
   compareSemVerTags,
   rewriteUrlWithUpdateSource,
 } from '../utils/updateRelease';
@@ -1871,68 +1870,38 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  checkSystemUpdate: IS_LITE_EDITION
-    ? async (
-        _sourceId?: string,
-        options?: { locale?: 'zh' | 'en' }
-      ): Promise<ReleaseCheckInfo> => {
-        const cfg = await request<UpdateConfigInfo>('/api/system/update/config');
-        // Lite 纯收件版仅通过浏览器直连 GitHub 官方源检查，不向第三方镜像发起 CORS 请求
-        return checkGitHubReleaseFromBrowser(cfg.runtime, {
-          locale: options?.locale,
-        });
-      }
-    : async (
-        sourceId?: string,
-        _options?: { locale?: 'zh' | 'en' }
-      ): Promise<ReleaseCheckInfo> => {
-        return request<ReleaseCheckInfo>('/api/system/update/check', {
-          method: 'POST',
-          body: JSON.stringify(sourceId ? { source_id: sourceId } : {}),
-        });
-      },
+  checkSystemUpdate: async (
+    sourceId?: string,
+    _options?: { locale?: 'zh' | 'en' }
+  ): Promise<ReleaseCheckInfo> => {
+    return request<ReleaseCheckInfo>('/api/system/update/check', {
+      method: 'POST',
+      body: JSON.stringify(sourceId ? { source_id: sourceId } : {}),
+    });
+  },
 
-  stageSystemUpdate: IS_LITE_EDITION
-    ? async (): Promise<{
-        ok: boolean;
-        staged: boolean;
-        latest_version: string;
-        staged_update?: StagedUpdateInfo | null;
-      }> => {
-        throw new Error('Self-update is disabled in Lite edition');
-      }
-    : (payload?: { source_id?: string }) =>
-        request<{
-          ok: boolean;
-          staged: boolean;
-          latest_version: string;
-          staged_update?: StagedUpdateInfo | null;
-        }>('/api/system/update/stage', {
-          method: 'POST',
-          body: JSON.stringify(payload || {}),
-        }),
+  stageSystemUpdate: (payload?: { source_id?: string }) =>
+    request<{
+      ok: boolean;
+      staged: boolean;
+      latest_version: string;
+      staged_update?: StagedUpdateInfo | null;
+    }>('/api/system/update/stage', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
 
-  applySystemUpdate: IS_LITE_EDITION
-    ? async (): Promise<{
-        ok: boolean;
-        updated: boolean;
-        latest_version: string;
-        restarting: boolean;
-        install_method?: InstallMethod;
-      }> => {
-        throw new Error('Self-update is disabled in Lite edition');
-      }
-    : (payload?: { source_id?: string }) =>
-        request<{
-          ok: boolean;
-          updated: boolean;
-          latest_version: string;
-          restarting: boolean;
-          install_method?: InstallMethod;
-        }>('/api/system/update/apply', {
-          method: 'POST',
-          body: JSON.stringify(payload || {}),
-        }),
+  applySystemUpdate: (payload?: { source_id?: string }) =>
+    request<{
+      ok: boolean;
+      updated: boolean;
+      latest_version: string;
+      restarting: boolean;
+      install_method?: InstallMethod;
+    }>('/api/system/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
 
   getOTPBotAudit: () =>
     request<{ ok: boolean; count: number; items: OTPAuditEntry[] }>(

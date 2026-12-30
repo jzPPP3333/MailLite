@@ -1,4 +1,4 @@
-//go:build darwin && !lite
+//go:build darwin
 
 package updater
 
@@ -32,11 +32,11 @@ func applyDesktopPackage(dmgPath string, rt RuntimeInfo, dataDir string) (restar
 		return false, fmt.Errorf("应用所在目录 %q 无写入权限，请使用「下载正式版」手动拖入升级", parentDir)
 	}
 
-	expectedAppName := "MailLite.app"
-	expectedExecName := "MailLite"
+	expectedAppNames := []string{"MailLite.app"}
+	expectedExecNames := []string{"MailLite"}
 	if strings.EqualFold(rt.Edition, "lite") {
-		expectedAppName = "MailLite Lite.app"
-		expectedExecName = "MailLite-Lite"
+		expectedAppNames = []string{"MailLite OnlyIn.app", "MailLite Lite.app"}
+		expectedExecNames = []string{"MailLite-OnlyIn", "MailLite-Lite"}
 	}
 
 	// 先预挂载验证 DMG 内确实包含预期 .app 及可执行体，确保失败在退出当前应用前立即暴露
@@ -58,13 +58,20 @@ func applyDesktopPackage(dmgPath string, rt RuntimeInfo, dataDir string) (restar
 	}
 	attached = true
 
-	srcApp := filepath.Join(mountDir, expectedAppName)
-	srcBin := filepath.Join(srcApp, "Contents", "MacOS", expectedExecName)
-	if st, sErr := os.Lstat(srcApp); sErr != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return false, fmt.Errorf("更新镜像中未找到合法的 %s", expectedAppName)
+	var srcApp, srcBin string
+	for i := range expectedAppNames {
+		candApp := filepath.Join(mountDir, expectedAppNames[i])
+		candBin := filepath.Join(candApp, "Contents", "MacOS", expectedExecNames[i])
+		if st, sErr := os.Lstat(candApp); sErr == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+			if bs, bErr := os.Stat(candBin); bErr == nil && !bs.IsDir() {
+				srcApp = candApp
+				srcBin = candBin
+				break
+			}
+		}
 	}
-	if st, sErr := os.Stat(srcBin); sErr != nil || st.IsDir() {
-		return false, fmt.Errorf("更新镜像中缺少可执行文件 %s", expectedExecName)
+	if srcApp == "" || srcBin == "" {
+		return false, fmt.Errorf("更新镜像中未找到合法的 %s 或可执行文件 %s", expectedAppNames[0], expectedExecNames[0])
 	}
 
 	// 将新版 .app 先复制到目标父目录的隐藏临时包，尽量把慢操作完成在当前进程退出前

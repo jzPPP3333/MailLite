@@ -1,4 +1,4 @@
-//go:build !darwin && !windows && !lite
+//go:build !darwin && !windows
 
 package updater
 

@@ -1108,6 +1108,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/system/power-mode", s.handleSetPowerMode)
 	s.mux.HandleFunc("GET /api/system/update/config", s.handleGetUpdateConfig)
 	s.mux.HandleFunc("PUT /api/system/update/config", s.handleSaveUpdateConfig)
+	s.mux.HandleFunc("POST /api/system/update/check", s.handleCheckUpdate)
+	s.mux.HandleFunc("POST /api/system/update/stage", s.handleStageUpdate)
+	s.mux.HandleFunc("POST /api/system/update/apply", s.handleApplyUpdate)
 
 	s.mux.HandleFunc("GET /api/accounts", s.handleListAccounts)
 	s.mux.HandleFunc("POST /api/accounts", s.handleCreateAccount)
