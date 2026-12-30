@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -70,8 +71,11 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) makeProgressCallback(mode string) func(updater.UpdateProgress) {
+func (s *Server) makeProgressCallback(mode string, taskToken uint64) func(updater.UpdateProgress) {
 	return func(p updater.UpdateProgress) {
+		if taskToken != 0 && s.wasUpdateTaskCancelled(taskToken) {
+			return
+		}
 		p.Mode = mode
 		p.Active = true
 		s.publishUpdateProgress(p)
@@ -105,15 +109,26 @@ func (s *Server) handleStageUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxyURL, src, dataDir, _ := s.resolveUpdaterContext(body.SourceID)
-	staged, checkRes, err := updater.StageUpdate(r.Context(), updater.ApplyOptions{
+	taskCtx, taskToken, cleanupTask := s.beginUpdateTask(r.Context())
+	defer cleanupTask()
+	staged, checkRes, err := updater.StageUpdate(taskCtx, updater.ApplyOptions{
 		CheckOptions: updater.CheckOptions{
 			ProxyURL: proxyURL,
 			Source:   src,
 			DataDir:  dataDir,
 		},
-		OnProgress: s.makeProgressCallback(mode),
+		OnProgress: s.makeProgressCallback(mode, taskToken),
 	})
 	if err != nil {
+		if s.wasUpdateTaskCancelled(taskToken) || errors.Is(err, context.Canceled) {
+			s.publishUpdateProgress(updater.UpdateProgress{Phase: "cancelled", Active: false, Cancellable: false, Mode: mode})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":        true,
+				"staged":    false,
+				"cancelled": true,
+			})
+			return
+		}
 		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: err.Error()})
 		writeUpstreamError(w, r, err.Error(), err)
 		return
@@ -173,16 +188,28 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxyURL, src, dataDir, _ := s.resolveUpdaterContext(body.SourceID)
+	taskCtx, taskToken, cleanupTask := s.beginUpdateTask(r.Context())
+	defer cleanupTask()
 
-	res, err := updater.ApplySelfUpdate(r.Context(), updater.ApplyOptions{
+	res, err := updater.ApplySelfUpdate(taskCtx, updater.ApplyOptions{
 		CheckOptions: updater.CheckOptions{
 			ProxyURL: proxyURL,
 			Source:   src,
 			DataDir:  dataDir,
 		},
-		OnProgress: s.makeProgressCallback(mode),
+		OnProgress: s.makeProgressCallback(mode, taskToken),
 	})
 	if err != nil {
+		if s.wasUpdateTaskCancelled(taskToken) || errors.Is(err, context.Canceled) {
+			s.publishUpdateProgress(updater.UpdateProgress{Phase: "cancelled", Active: false, Cancellable: false, Mode: mode})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"updated":    false,
+				"cancelled":  true,
+				"restarting": false,
+			})
+			return
+		}
 		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: err.Error()})
 		writeUpstreamError(w, r, err.Error(), err)
 		return
@@ -301,15 +328,21 @@ func (s *Server) runAutoUpdateCycle(ctx context.Context) bool {
 	const mode = "auto"
 	s.publishUpdateProgress(updater.UpdateProgress{Phase: "checking", Active: true, Mode: mode, Percent: -1})
 
-	staged, checkRes, err := updater.StageUpdate(ctx, updater.ApplyOptions{
+	taskCtx, taskToken, cleanupTask := s.beginUpdateTask(ctx)
+	defer cleanupTask()
+	staged, checkRes, err := updater.StageUpdate(taskCtx, updater.ApplyOptions{
 		CheckOptions: updater.CheckOptions{
 			ProxyURL: proxyURL,
 			Source:   src,
 			DataDir:  dataDir,
 		},
-		OnProgress: s.makeProgressCallback(mode),
+		OnProgress: s.makeProgressCallback(mode, taskToken),
 	})
 	if err != nil {
+		if s.wasUpdateTaskCancelled(taskToken) || errors.Is(err, context.Canceled) {
+			s.publishUpdateProgress(updater.UpdateProgress{Phase: "cancelled", Active: false, Cancellable: false, Mode: mode})
+			return ctx.Err() == nil
+		}
 		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: err.Error()})
 		log.Printf("[updater] 后台自动检查/预下载更新失败（源: %s），%v 后重试: %v", src.Name, autoUpdateRetryInterval, err)
 		return false

@@ -697,3 +697,99 @@ func TestUpdateProgressStreamingPhases(t *testing.T) {
 		t.Fatalf("upgraded binary mismatch: got %q want %q", gotBin, newBinPayload)
 	}
 }
+
+func TestIsCancellableUpdatePhase(t *testing.T) {
+	cancellable := []string{"checking", "checksum", "downloading"}
+	locked := []string{"idle", "verifying", "extracting", "applying", "restarting", "done", "error", "cancelled", ""}
+	for _, phase := range cancellable {
+		if !IsCancellableUpdatePhase(phase) {
+			t.Fatalf("expected phase %q to be cancellable", phase)
+		}
+	}
+	for _, phase := range locked {
+		if IsCancellableUpdatePhase(phase) {
+			t.Fatalf("expected phase %q to be non-cancellable", phase)
+		}
+	}
+}
+
+func TestProgressCancellableFlagPerPhase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tar.gz test targets unix archive format")
+	}
+	origVer := config.Version
+	config.Version = "v1.3.0"
+	defer func() { config.Version = origVer }()
+
+	latestTag := "v1.3.31"
+	assetName := ExpectedAssetName(config.Edition, latestTag, runtime.GOOS, runtime.GOARCH)
+	binEntry := ExpectedBinaryNameInArchive(config.Edition, runtime.GOOS, runtime.GOARCH)
+	newBinPayload := []byte("#!/bin/sh\necho maillite-cancellable-v1.3.31\n")
+	archiveBytes := buildTestTarGz(t, binEntry, newBinPayload)
+	sum := sha256.Sum256(archiveBytes)
+	archiveHex := hex.EncodeToString(sum[:])
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jzPPP3333/MailLite/releases":
+			list := []map[string]any{
+				{
+					"tag_name":     latestTag,
+					"name":         "MailLite " + latestTag,
+					"body":         "Cancellable flag test release",
+					"html_url":     "https://github.com/jzPPP3333/MailLite/releases/tag/" + latestTag,
+					"published_at": "2026-12-30T00:00:00Z",
+					"assets": []map[string]any{
+						{"name": assetName, "size": len(archiveBytes), "browser_download_url": srv.URL + "/download/" + assetName},
+						{"name": "SHA256SUMS.txt", "size": 128, "browser_download_url": srv.URL + "/download/SHA256SUMS.txt"},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(list)
+		case "/download/SHA256SUMS.txt":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", archiveHex, assetName)
+		case "/download/" + assetName:
+			_, _ = w.Write(archiveBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	targetBin := filepath.Join(t.TempDir(), "maillite")
+	if err := os.WriteFile(targetBin, []byte("old-v1.3.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var events []UpdateProgress
+	if _, err := ApplySelfUpdate(context.Background(), ApplyOptions{
+		CheckOptions: CheckOptions{
+			APIBaseURL:        srv.URL,
+			AllowCustomOrigin: true,
+			DataDir:           t.TempDir(),
+		},
+		TargetExecutable: targetBin,
+		OnProgress:       func(p UpdateProgress) { events = append(events, p) },
+	}); err != nil {
+		t.Fatalf("ApplySelfUpdate with progress failed: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, ev := range events {
+		seen[ev.Phase] = true
+		switch ev.Phase {
+		case "checking", "checksum", "downloading":
+			if !ev.Cancellable {
+				t.Fatalf("expected cancellable=true on phase %q frame: %+v", ev.Phase, ev)
+			}
+		case "verifying", "extracting", "applying":
+			if ev.Cancellable {
+				t.Fatalf("expected cancellable=false on phase %q frame: %+v", ev.Phase, ev)
+			}
+		}
+	}
+	for _, phase := range []string{"checking", "checksum", "downloading", "verifying", "extracting", "applying"} {
+		if !seen[phase] {
+			t.Fatalf("expected phase %q to be reported, got events: %+v", phase, compressProgressPhases(events))
+		}
+	}
+}

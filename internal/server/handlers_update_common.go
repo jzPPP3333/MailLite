@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -51,6 +52,11 @@ func (s *Server) currentUpdateProgress() updater.UpdateProgress {
 }
 
 func (s *Server) publishUpdateProgress(p updater.UpdateProgress) {
+	if !p.Active {
+		p.Cancellable = false
+	} else {
+		p.Cancellable = updater.IsCancellableUpdatePhase(p.Phase)
+	}
 	if p.UpdatedAt == "" {
 		p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -60,6 +66,86 @@ func (s *Server) publishUpdateProgress(p updater.UpdateProgress) {
 	if s.hub != nil {
 		s.hub.Broadcast("update_progress", p)
 	}
+}
+
+func (s *Server) currentPhaseUnlocked() string {
+	if s.updateProgress.Phase == "" {
+		return "idle"
+	}
+	return s.updateProgress.Phase
+}
+
+// beginUpdateTask 为一次更新/预下载任务创建可取消的派生 context 并登记取消句柄（复用 updateProgressMu，避免锁嵌套）
+func (s *Server) beginUpdateTask(parent context.Context) (ctx context.Context, token uint64, cleanup func()) {
+	ctx, cancel := context.WithCancel(parent)
+	s.updateProgressMu.Lock()
+	s.updateTaskToken++
+	token = s.updateTaskToken
+	s.updateTaskCancel = cancel
+	s.updateTaskCancelReq = false
+	s.updateProgressMu.Unlock()
+	cleanup = func() {
+		cancel()
+		s.updateProgressMu.Lock()
+		if s.updateTaskToken == token {
+			s.updateTaskCancel = nil
+			s.updateTaskCancelReq = false
+		}
+		s.updateProgressMu.Unlock()
+	}
+	return ctx, token, cleanup
+}
+
+func (s *Server) wasUpdateTaskCancelled(token uint64) bool {
+	s.updateProgressMu.RLock()
+	defer s.updateProgressMu.RUnlock()
+	return s.updateTaskToken == token && s.updateTaskCancelReq
+}
+
+func (s *Server) cancelActiveUpdateTask() (cancelled bool, notCancellable bool, phase string) {
+	s.updateProgressMu.Lock()
+	if !s.updateProgress.Active || s.updateTaskCancel == nil {
+		phase = s.currentPhaseUnlocked()
+		s.updateProgressMu.Unlock()
+		return false, false, phase
+	}
+	if !updater.IsCancellableUpdatePhase(s.updateProgress.Phase) {
+		phase = s.updateProgress.Phase
+		s.updateProgressMu.Unlock()
+		return false, true, phase
+	}
+	s.updateTaskCancelReq = true
+	cancelFn := s.updateTaskCancel
+	prevMode := s.updateProgress.Mode
+	prevVersion := s.updateProgress.Version
+	s.updateProgressMu.Unlock()
+
+	cancelFn()
+	s.publishUpdateProgress(updater.UpdateProgress{
+		Active:      false,
+		Cancellable: false,
+		Mode:        prevMode,
+		Phase:       "cancelled",
+		Version:     prevVersion,
+	})
+	return true, false, "cancelled"
+}
+
+func (s *Server) handleCancelUpdate(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止取消更新任务")
+		return
+	}
+	cancelled, notCancellable, phase := s.cancelActiveUpdateTask()
+	if notCancellable {
+		writeError(w, http.StatusConflict, "已进入校验或安装阶段，无法取消")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"cancelled": cancelled,
+		"phase":     phase,
+	})
 }
 
 func (s *Server) handleGetUpdateProgress(w http.ResponseWriter, r *http.Request) {
