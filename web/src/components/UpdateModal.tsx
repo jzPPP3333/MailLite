@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   RefreshCw,
@@ -264,11 +264,22 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelNotice, setCancelNotice] = useState('');
+  const [morphTransition, setMorphTransition] = useState<{
+    leaving: 'normal' | 'focused' | null;
+    leavingWidthPx: number;
+    epoch: number;
+  } | null>(null);
 
   const pollTimerRef = useRef<number | null>(null);
   const pollCancelledRef = useRef<boolean>(false);
   const reloadTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const morphLeaveTimerRef = useRef<number | null>(null);
+  const morphFinishTimerRef = useRef<number | null>(null);
+  const morphActiveRef = useRef<boolean>(false);
+  const morphEpochRef = useRef<number>(0);
+  const panelSizeSnapRef = useRef<{ width: number; height: number } | null>(null);
+  const prevFocusedModeRef = useRef<boolean | null>(null);
   const mountedRef = useRef<boolean>(true);
   const checkSeqRef = useRef<number>(0);
   const lastProgressSignalAtRef = useRef<number>(0);
@@ -290,6 +301,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
+    if (morphLeaveTimerRef.current !== null) {
+      window.clearTimeout(morphLeaveTimerRef.current);
+      morphLeaveTimerRef.current = null;
+    }
+    if (morphFinishTimerRef.current !== null) {
+      window.clearTimeout(morphFinishTimerRef.current);
+      morphFinishTimerRef.current = null;
+    }
+    morphActiveRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -342,6 +362,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   useEffect(() => {
     if (!open) {
       checkSeqRef.current += 1;
+      prevFocusedModeRef.current = null;
+      panelSizeSnapRef.current = null;
+      setMorphTransition(null);
+      if (panelRef.current) {
+        panelRef.current.style.width = '';
+        panelRef.current.style.height = '';
+        panelRef.current.style.maxWidth = '';
+        panelRef.current.style.transition = '';
+      }
       clearAllTimers();
       return;
     }
@@ -471,6 +500,122 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     upgradedDone,
     progress: updateProgress,
   });
+
+  // 持续采样静止态面板真实像素尺寸，为检查更新 <-> 聚焦升级态同步宽高形变提供精确起手帧
+  useEffect(() => {
+    if (!open || !mounted) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const capture = () => {
+      if (morphActiveRef.current) return;
+      const rect = panel.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        panelSizeSnapRef.current = { width: rect.width, height: rect.height };
+      }
+    };
+    capture();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(capture);
+    ro.observe(panel);
+    return () => ro.disconnect();
+  }, [open, mounted, panelRef]);
+
+  // 同步宽高同心形变 + 锁宽交叉叠化：彻底消除高度瞬塌与宽度硬挤的生硬切屏感
+  useLayoutEffect(() => {
+    if (!open || !mounted) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const prevMode = prevFocusedModeRef.current;
+    prevFocusedModeRef.current = focusedUpgradeMode;
+
+    if (prevMode === null || prevMode === focusedUpgradeMode) {
+      const rect = panel.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && !morphActiveRef.current) {
+        panelSizeSnapRef.current = { width: rect.width, height: rect.height };
+      }
+      return;
+    }
+
+    const from = panelSizeSnapRef.current;
+    if (!from || from.width <= 0 || from.height <= 0) {
+      return;
+    }
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      setMorphTransition(null);
+      return;
+    }
+
+    if (morphLeaveTimerRef.current !== null) {
+      window.clearTimeout(morphLeaveTimerRef.current);
+      morphLeaveTimerRef.current = null;
+    }
+    if (morphFinishTimerRef.current !== null) {
+      window.clearTimeout(morphFinishTimerRef.current);
+      morphFinishTimerRef.current = null;
+    }
+
+    // 1. 先清掉上一次可能残留的内联尺寸，测量新视图在目标 max-w 下的真实自然宽高
+    panel.style.transition = 'none';
+    panel.style.width = '';
+    panel.style.height = '';
+    panel.style.maxWidth = '';
+    const targetRect = panel.getBoundingClientRect();
+    const toW = targetRect.width;
+    const toH = targetRect.height;
+
+    const epoch = ++morphEpochRef.current;
+    morphActiveRef.current = true;
+    setMorphTransition({
+      leaving: prevMode ? 'focused' : 'normal',
+      leavingWidthPx: from.width,
+      epoch,
+    });
+
+    // 2. 锁定回切换前的真实像素宽高作为起手帧并强制回流提交
+    panel.style.width = `${from.width}px`;
+    panel.style.height = `${from.height}px`;
+    panel.style.maxWidth = 'none';
+    void panel.offsetWidth;
+
+    // 3. 启动宽高同频 Apple 阻尼曲线形变（360ms）
+    panel.style.transition =
+      'width 360ms cubic-bezier(0.32, 0.72, 0, 1), height 360ms cubic-bezier(0.32, 0.72, 0, 1), background-color 260ms ease';
+    panel.style.width = `${toW}px`;
+    panel.style.height = `${toH}px`;
+
+    // 4. 退场层 165ms 虚化淡净后立即卸载 DOM
+    morphLeaveTimerRef.current = window.setTimeout(() => {
+      morphLeaveTimerRef.current = null;
+      setMorphTransition((cur) =>
+        cur && cur.epoch === epoch ? { ...cur, leaving: null } : cur
+      );
+    }, 180);
+
+    // 5. 形变落座后归还自适应布局
+    morphFinishTimerRef.current = window.setTimeout(() => {
+      morphFinishTimerRef.current = null;
+      morphActiveRef.current = false;
+      if (panelRef.current) {
+        panelRef.current.style.transition = '';
+        panelRef.current.style.width = '';
+        panelRef.current.style.height = '';
+        panelRef.current.style.maxWidth = '';
+        const finalRect = panelRef.current.getBoundingClientRect();
+        if (finalRect.width > 0 && finalRect.height > 0) {
+          panelSizeSnapRef.current = {
+            width: finalRect.width,
+            height: finalRect.height,
+          };
+        }
+      }
+      setMorphTransition((cur) => (cur && cur.epoch === epoch ? null : cur));
+    }, 380);
+  }, [open, mounted, focusedUpgradeMode, panelRef]);
 
   useEffect(() => {
     if (!open) return;
@@ -875,10 +1020,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       effectiveFocusPhase === 'checksum');
   const focusDownloaded = updateProgress?.downloaded_bytes || 0;
   const focusTotal = updateProgress?.total_bytes || 0;
-  const focusPercentLabel =
-    focusPercent !== null
-      ? `${focusPercent}%`
-      : tr('处理中...', 'Working...');
   const focusBytesText =
     focusTotal > 0
       ? `${formatProgressBytes(focusDownloaded)} / ${formatProgressBytes(focusTotal)}`
@@ -1015,153 +1156,139 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const primaryBtnCls =
     'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-slate-100 dark:text-slate-950 font-semibold text-xs whitespace-nowrap shadow-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed mh-pressable';
 
-  return (
+  const focusedContent = (isLeaving: boolean) => (
     <div
-      ref={backdropRef}
-      data-mh-modal-open={open ? '1' : undefined}
-      role="dialog"
-      aria-modal={open ? 'true' : undefined}
-      onClick={() => {
-        if (!focusedUpgradeMode) onClose();
-      }}
-      className="fixed inset-0 z-[70] bg-black/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 desktop-no-drag"
+      data-update-focused-view={isLeaving ? undefined : '1'}
+      className="p-6 bg-gradient-to-b from-white to-[#fafcff] dark:from-[#1a1e29] dark:to-[#12151d] ring-1 ring-inset ring-white/80 dark:ring-white/[0.06] space-y-5"
     >
-      <div
-        ref={panelRef}
-        onClick={(e) => e.stopPropagation()}
-        className={`w-full ${
-          focusedUpgradeMode
-            ? 'max-w-[404px] rounded-[22px]'
-            : 'max-w-[580px] rounded-2xl'
-        } transition-[max-width] duration-200 bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]`}
-      >
-        {focusedUpgradeMode ? (
-          <div
-            data-update-focused-view="1"
-            className="p-6 bg-gradient-to-b from-white to-[#fafcff] dark:from-[#1a1e29] dark:to-[#12151d] ring-1 ring-inset ring-white/80 dark:ring-white/[0.06] space-y-5"
+      {/* 顶部居中：应用图标 + 主标题 + 版本跃迁胶囊 */}
+      <div className="flex flex-col items-center text-center gap-2.5">
+        <div className="p-[3px] rounded-[16px] bg-gradient-to-br from-blue-500/30 via-sky-400/15 to-transparent">
+          <img
+            src="/icon-192.png"
+            alt="MailLite"
+            className="w-12 h-12 rounded-[13px] object-cover shadow-md shadow-blue-600/25 block"
+          />
+        </div>
+        <h3 className="text-[18px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug">
+          {focusTitle}
+        </h3>
+        {focusVersionTransition && (
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-blue-500/8 dark:bg-blue-500/14 border border-blue-500/15 dark:border-blue-400/20 text-blue-700 dark:text-blue-300 font-mono font-semibold text-[11px] tabular-nums">
+            {focusVersionTransition}
+          </span>
+        )}
+      </div>
+
+      {/* 中部进度区：大号百分比 + 融合阶段胶囊 + 微光进度条 + 体积/速率行 */}
+      <div className="space-y-2.5 pt-0.5">
+        <div className="flex items-center justify-between gap-3">
+          <span
+            className={`font-mono font-bold leading-none tracking-tight tabular-nums text-slate-900 dark:text-white ${
+              focusPercent !== null ? 'text-[26px]' : 'text-[17px] text-slate-600 dark:text-slate-300'
+            }`}
           >
-            {/* 顶部居中：应用图标 + 主标题 + 版本跃迁胶囊 */}
-            <div className="flex flex-col items-center text-center gap-2.5">
-              <div className="p-[3px] rounded-[16px] bg-gradient-to-br from-blue-500/30 via-sky-400/15 to-transparent">
-                <img
-                  src="/icon-192.png"
-                  alt="MailLite"
-                  className="w-12 h-12 rounded-[13px] object-cover shadow-md shadow-blue-600/25 block"
-                />
-              </div>
-              <h3 className="text-[18px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug">
-                {focusTitle}
-              </h3>
-              {focusVersionTransition && (
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-blue-500/8 dark:bg-blue-500/14 border border-blue-500/15 dark:border-blue-400/20 text-blue-700 dark:text-blue-300 font-mono font-semibold text-[11px] tabular-nums">
-                  {focusVersionTransition}
-                </span>
-              )}
-            </div>
+            {focusPercent !== null ? `${focusPercent}%` : tr('准备中', 'Preparing')}
+          </span>
+          <span
+            data-update-stage-pill={isLeaving ? undefined : '1'}
+            data-stage-phase={isLeaving ? undefined : effectiveFocusPhase}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-semibold leading-none shrink-0 transition-colors ${focusStagePillCls}`}
+          >
+            {upgradedDone ? (
+              <Check className="w-3 h-3 shrink-0" />
+            ) : (
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${focusStageDotCls} ${
+                  focusStageCapsule.pulsing ? 'animate-pulse' : ''
+                }`}
+              />
+            )}
+            <span>{focusStageCapsule.label}</span>
+          </span>
+        </div>
 
-            {/* 中部进度区：大号百分比 + 融合阶段胶囊 + 微光进度条 + 体积/速率行 */}
-            <div className="space-y-2.5 pt-0.5">
-              <div className="flex items-center justify-between gap-3">
-                <span className="font-mono text-[26px] font-bold leading-none tracking-tight tabular-nums text-slate-900 dark:text-white">
-                  {focusPercentLabel}
-                </span>
-                <span
-                  data-update-stage-pill="1"
-                  data-stage-phase={effectiveFocusPhase}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-semibold leading-none shrink-0 transition-colors ${focusStagePillCls}`}
-                >
-                  {upgradedDone ? (
-                    <Check className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${focusStageDotCls} ${
-                        focusStageCapsule.pulsing ? 'animate-pulse' : ''
-                      }`}
-                    />
-                  )}
-                  <span>{focusStageCapsule.label}</span>
-                </span>
-              </div>
+        <div
+          role={isLeaving ? undefined : 'progressbar'}
+          aria-valuemin={isLeaving ? undefined : 0}
+          aria-valuemax={isLeaving ? undefined : 100}
+          aria-valuenow={
+            isLeaving || focusIndeterminate ? undefined : focusPercent ?? undefined
+          }
+          className="relative h-[7px] w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-white/[0.08]"
+        >
+          {focusIndeterminate ? (
+            <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-blue-500/30 via-sky-500/85 to-blue-500/30 animate-pulse" />
+          ) : (
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ease-out ${
+                upgradedDone
+                  ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
+                  : 'bg-gradient-to-r from-blue-600 to-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.45)]'
+              } ${
+                effectiveFocusPhase === 'applying' ||
+                effectiveFocusPhase === 'verifying' ||
+                effectiveFocusPhase === 'extracting' ||
+                effectiveFocusPhase === 'restarting'
+                  ? 'animate-pulse'
+                  : ''
+              }`}
+              style={{ width: `${focusPercent ?? 0}%` }}
+            />
+          )}
+        </div>
 
-              <div
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={
-                  focusIndeterminate ? undefined : focusPercent ?? undefined
-                }
-                className="relative h-[7px] w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-white/[0.08]"
-              >
-                {focusIndeterminate ? (
-                  <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-blue-500/30 via-sky-500/85 to-blue-500/30 animate-pulse" />
-                ) : (
-                  <div
-                    className={`h-full rounded-full transition-[width] duration-300 ease-out ${
-                      upgradedDone
-                        ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
-                        : 'bg-gradient-to-r from-blue-600 to-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.45)]'
-                    } ${
-                      effectiveFocusPhase === 'applying' ||
-                      effectiveFocusPhase === 'verifying' ||
-                      effectiveFocusPhase === 'extracting' ||
-                      effectiveFocusPhase === 'restarting'
-                        ? 'animate-pulse'
-                        : ''
-                    }`}
-                    style={{ width: `${focusPercent ?? 0}%` }}
-                  />
-                )}
-              </div>
+        <div className="flex items-center justify-between gap-3 font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
+          <span className="truncate">{focusLeftMetric}</span>
+          {focusRightMetric && (
+            <span className="shrink-0">{focusRightMetric}</span>
+          )}
+        </div>
+      </div>
 
-              <div className="flex items-center justify-between gap-3 font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
-                <span className="truncate">{focusLeftMetric}</span>
-                {focusRightMetric && (
-                  <span className="shrink-0">{focusRightMetric}</span>
-                )}
-              </div>
-            </div>
-
-            {/* 底部克制次级取消按钮 + 极淡安全说明 */}
-            <div className="space-y-2.5 pt-0.5">
-              {upgradedDone ? (
-                <div
-                  data-update-done-bar="1"
-                  className="w-full py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/12 border border-emerald-200/80 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300 font-semibold text-xs text-center"
-                >
-                  {tr('正在刷新界面...', 'Reloading interface...')}
-                </div>
-              ) : focusCancellable ? (
-                <button
-                  type="button"
-                  data-update-cancel-btn="1"
-                  disabled={cancelling}
-                  onClick={() => void handleCancelDownload()}
-                  className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 border border-slate-200/90 hover:border-rose-200 dark:bg-white/[0.06] dark:hover:bg-rose-500/14 dark:text-slate-200 dark:hover:text-rose-300 dark:border-white/[0.09] dark:hover:border-rose-500/30 text-slate-700 font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed mh-pressable"
-                >
-                  {cancelling
-                    ? tr('正在取消...', 'Cancelling...')
-                    : tr('取消下载', 'Cancel Download')}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  data-update-cancel-btn="disabled"
-                  className="w-full py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.07] bg-slate-100/70 dark:bg-white/[0.03] text-slate-400 dark:text-slate-500 font-medium text-xs cursor-not-allowed"
-                >
-                  {restarting
-                    ? tr('正在重启并恢复服务...', 'Restarting...')
-                    : tr('验证与替换中，请稍候...', 'Verifying & replacing...')}
-                </button>
-              )}
-
-              <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
-                {focusFootNote}
-              </p>
-            </div>
+      {/* 底部克制次级取消按钮 + 极淡安全说明 */}
+      <div className="space-y-2.5 pt-0.5">
+        {upgradedDone ? (
+          <div
+            data-update-done-bar={isLeaving ? undefined : '1'}
+            className="w-full py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/12 border border-emerald-200/80 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300 font-semibold text-xs text-center"
+          >
+            {tr('正在刷新界面...', 'Reloading interface...')}
           </div>
+        ) : focusCancellable ? (
+          <button
+            type="button"
+            data-update-cancel-btn={isLeaving ? undefined : '1'}
+            disabled={isLeaving || cancelling}
+            onClick={() => void handleCancelDownload()}
+            className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 border border-slate-200/90 hover:border-rose-200 dark:bg-white/[0.06] dark:hover:bg-rose-500/14 dark:text-slate-200 dark:hover:text-rose-300 dark:border-white/[0.09] dark:hover:border-rose-500/30 text-slate-700 font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed mh-pressable"
+          >
+            {cancelling
+              ? tr('正在取消...', 'Cancelling...')
+              : tr('取消下载', 'Cancel Download')}
+          </button>
         ) : (
-          <>
+          <button
+            type="button"
+            disabled
+            data-update-cancel-btn={isLeaving ? undefined : 'disabled'}
+            className="w-full py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.07] bg-slate-100/70 dark:bg-white/[0.03] text-slate-400 dark:text-slate-500 font-medium text-xs cursor-not-allowed"
+          >
+            {restarting
+              ? tr('正在重启并恢复服务...', 'Restarting...')
+              : tr('验证与替换中，请稍候...', 'Verifying & replacing...')}
+          </button>
+        )}
+
+        <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
+          {focusFootNote}
+        </p>
+      </div>
+    </div>
+  );
+
+  const normalContent = (
+    <div className="flex flex-col max-h-[90vh] w-full">
         {/* 顶栏 */}
         <div className="px-5 py-3.5 bg-white dark:bg-[#10131a] border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1761,8 +1888,58 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             )}
           </div>
         </div>
-          </>
+    </div>
+  );
+
+  return (
+    <div
+      ref={backdropRef}
+      data-mh-modal-open={open ? '1' : undefined}
+      role="dialog"
+      aria-modal={open ? 'true' : undefined}
+      onClick={() => {
+        if (!focusedUpgradeMode) onClose();
+      }}
+      className="fixed inset-0 z-[70] bg-black/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 desktop-no-drag"
+    >
+      <div
+        ref={panelRef}
+        onClick={(e) => e.stopPropagation()}
+        className={`relative w-full rounded-[22px] ${
+          focusedUpgradeMode
+            ? 'max-w-[404px] bg-white dark:bg-[#141822]'
+            : 'max-w-[580px] bg-slate-100/95 dark:bg-[#0b0d12]'
+        } border border-slate-200/90 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]`}
+      >
+        {morphTransition?.leaving && (
+          <div
+            key={`leave-${morphTransition.epoch}`}
+            aria-hidden="true"
+            inert
+            style={{ width: `${morphTransition.leavingWidthPx}px` }}
+            className="mh-update-view-leave"
+          >
+            {morphTransition.leaving === 'focused'
+              ? focusedContent(true)
+              : normalContent}
+          </div>
         )}
+        <div
+          key={
+            morphTransition
+              ? `enter-${focusedUpgradeMode ? 'focused' : 'normal'}-${morphTransition.epoch}`
+              : focusedUpgradeMode
+              ? 'steady-focused'
+              : 'steady-normal'
+          }
+          className={
+            morphTransition
+              ? 'mh-update-view-enter w-full min-h-0 flex flex-col'
+              : 'w-full min-h-0 flex flex-col'
+          }
+        >
+          {focusedUpgradeMode ? focusedContent(false) : normalContent}
+        </div>
       </div>
     </div>
   );
