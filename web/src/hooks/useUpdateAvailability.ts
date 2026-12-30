@@ -164,8 +164,14 @@ export function publishUpdateConfig(cfg: UpdateConfigInfo | null | undefined): v
     runtimeInfo = cfg.runtime;
   }
   stagedInfo = cfg.staged_update || null;
-  if (cfg.progress && (cfg.progress.active || cfg.progress.phase)) {
-    publishUpdateProgress(cfg.progress);
+  if (
+    cfg.progress &&
+    (cfg.progress.active ||
+      (cfg.progress.phase && cfg.progress.phase !== 'idle'))
+  ) {
+    if (cfg.progress.active || !updateProgress?.active) {
+      publishUpdateProgress(cfg.progress);
+    }
   }
   recomputeFromCurrentState();
 }
