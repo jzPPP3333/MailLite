@@ -6753,37 +6753,152 @@ html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-classic']::view-tran
   will-change: opacity, transform;
 }
 
-@keyframes mhProgressShimmer {
+@keyframes mhProgressWaveA {
   0% {
-    transform: translate3d(-100%, 0, 0);
+    transform: translate3d(-115%, 0, 0) scaleX(0.85);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
   }
   100% {
-    transform: translate3d(260%, 0, 0);
+    transform: translate3d(265%, 0, 0) scaleX(1.08);
+    opacity: 0;
+  }
+}
+
+@keyframes mhProgressWaveB {
+  0% {
+    transform: translate3d(-120%, 0, 0) scaleX(0.75);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.78;
+  }
+  80% {
+    opacity: 0.78;
+  }
+  100% {
+    transform: translate3d(295%, 0, 0) scaleX(0.95);
+    opacity: 0;
   }
 }
 
 .mh-progress-shimmer {
   position: absolute;
   inset: 0;
-  width: 45%;
+  overflow: hidden;
   border-radius: 9999px;
+  pointer-events: none;
+}
+
+.mh-progress-shimmer::before,
+.mh-progress-shimmer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 9999px;
+  will-change: transform, opacity;
+}
+
+.mh-progress-shimmer::before {
+  width: 44%;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(148, 163, 184, 0.28) 50%,
+    rgba(56, 189, 248, 0.22) 26%,
+    rgba(37, 99, 235, 0.52) 50%,
+    rgba(56, 189, 248, 0.22) 74%,
     transparent 100%
   );
-  animation: mhProgressShimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: mhProgressWaveA 1.5s cubic-bezier(0.42, 0, 0.28, 1) infinite;
+}
+
+.mh-progress-shimmer::after {
+  width: 34%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(14, 165, 233, 0.16) 30%,
+    rgba(56, 189, 248, 0.38) 52%,
+    rgba(14, 165, 233, 0.16) 76%,
+    transparent 100%
+  );
+  animation: mhProgressWaveB 1.5s cubic-bezier(0.42, 0, 0.28, 1) -0.75s infinite;
+}
+
+.dark .mh-progress-shimmer::before {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(56, 189, 248, 0.18) 24%,
+    rgba(125, 211, 252, 0.58) 50%,
+    rgba(56, 189, 248, 0.18) 76%,
+    transparent 100%
+  );
+}
+
+.dark .mh-progress-shimmer::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(96, 165, 250, 0.12) 28%,
+    rgba(186, 230, 253, 0.38) 50%,
+    rgba(96, 165, 250, 0.12) 74%,
+    transparent 100%
+  );
+}
+
+@keyframes mhProgressFillSheen {
+  0% {
+    transform: translate3d(-120%, 0, 0);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+  }
+}
+
+.mh-progress-fill-sheen,
+.mh-progress-fill-sheen-fast {
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 28%,
+    rgba(255, 255, 255, 0.44) 50%,
+    rgba(255, 255, 255, 0.08) 72%,
+    transparent 100%
+  );
   will-change: transform;
 }
 
-.dark .mh-progress-shimmer {
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.16) 50%,
-    transparent 100%
-  );
+.mh-progress-fill-sheen {
+  animation: mhProgressFillSheen 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.mh-progress-fill-sheen-fast {
+  animation: mhProgressFillSheen 1.15s linear infinite;
+}
+
+@keyframes mhUpdateIconHalo {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.24), 0 8px 20px -6px rgba(37, 99, 235, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.04), 0 10px 26px -4px rgba(56, 189, 248, 0.42);
+  }
+}
+
+.mh-update-icon-halo {
+  animation: mhUpdateIconHalo 2.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -6799,7 +6914,11 @@ html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-classic']::view-tran
   .tg-header-pill-enter,
   .mh-update-swap-enter,
   .mh-update-swap-exit,
-  .mh-progress-shimmer,
+  .mh-progress-shimmer::before,
+  .mh-progress-shimmer::after,
+  .mh-progress-fill-sheen,
+  .mh-progress-fill-sheen-fast,
+  .mh-update-icon-halo,
   html[data-mh-workbench-vt]::view-transition-old(root),
   html[data-mh-workbench-vt]::view-transition-new(root) {
     animation: none !important;
