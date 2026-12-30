@@ -34,6 +34,7 @@ import {
   SettingsDisclosureRow,
   SettingsGroup,
   SettingsRow,
+  SettingsToggle,
 } from './SettingsUI';
 
 export interface SecurityAndApiSectionProps {
@@ -692,6 +693,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
       {/* 3.5 私有日历订阅与 Cloudflare Email Routing 实时入站 */}
       <SettingsGroup
         id="settings-security-integrations"
+        highlighted={highlightedAnchor === 'settings-security-integrations'}
         title={tr('日历订阅与入站桥接', 'Calendar Feed & Inbound Bridge')}
       >
         <div
@@ -796,25 +798,24 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
             )}
           </p>
 
-          <label className="flex items-center justify-between gap-2 cursor-pointer">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-slate-700 dark:text-slate-300 text-[12px]">
               {tr('启用 Cloudflare 实时入站', 'Enable Cloudflare real-time inbound')}
             </span>
-            <input
-              type="checkbox"
+            <SettingsToggle
               checked={Boolean(settings.cf_inbound_enabled)}
-              onChange={(e) => {
-                onPatchSettings({ cf_inbound_enabled: e.target.checked });
+              ariaLabel={tr('启用 Cloudflare 实时入站', 'Enable Cloudflare real-time inbound')}
+              onChange={(next) => {
+                onPatchSettings({ cf_inbound_enabled: next });
                 setCfNotice(
                   tr(
-                    '已修改开关状态，请点击设置窗口底部「保存」使其生效',
-                    'Toggle changed — click Save at the bottom of Settings to apply'
+                    '已修改开关状态，请点击设置窗口底部「保存更改」使其生效',
+                    'Toggle changed — click "Save Changes" at the bottom of Settings to apply'
                   )
                 );
               }}
-              className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
             />
-          </label>
+          </div>
 
           <div className="space-y-1.5">
             <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">

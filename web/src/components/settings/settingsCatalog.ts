@@ -76,6 +76,16 @@ export interface SettingsSearchEntry {
   descEn: string;
   keywords: string[];
   desktopOnly?: boolean;
+  /** 仅在桌面宿主或支持本机 LaunchAgent 自启时可见 */
+  desktopOrAutostartOnly?: boolean;
+  /** 仅在桌面宿主或支持本机桌面通知（如 macOS）时可见 */
+  desktopNotifyOnly?: boolean;
+}
+
+export interface SettingsSearchCapabilities {
+  isHost: boolean;
+  hasDesktopAutostart?: boolean;
+  hasDesktopNotify?: boolean;
 }
 
 export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
@@ -98,6 +108,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     descZh: '托盘常驻、省内存挂机、开机自启与数据目录迁移',
     descEn: 'Tray hide, low-memory standby, autostart & data migration',
     keywords: ['托盘', '关闭', '自启', '开机', '目录', '迁移', '内存', 'tray', 'autostart', 'launch', 'data dir', 'folder'],
+    desktopOrAutostartOnly: true,
   },
   {
     id: 'translate',
@@ -158,6 +169,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     descZh: '新邮件弹窗、提示音、验证码自动写入剪贴板与测试弹窗',
     descEn: 'System notification alerts, sound, auto-copy OTP & alert test',
     keywords: ['通知', '弹窗', '提示音', '验证码', '剪贴板', 'otp', 'notify', 'alert', 'sound', 'clipboard'],
+    desktopNotifyOnly: true,
   },
   {
     id: 'dnd',
@@ -261,6 +273,16 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     keywords: ['api', 'token', '令牌', '自动化', 'curl', '接码', '轮询', 'bot'],
   },
   {
+    id: 'calendar-inbound',
+    section: 'security',
+    anchorId: 'settings-security-integrations',
+    titleZh: '私有日历订阅与 Cloudflare 实时入站桥接',
+    titleEn: 'Calendar Feed (.ics) & Cloudflare Inbound Bridge',
+    descZh: '生成只读 .ics 日程订阅链接，配置 Cloudflare Email Routing HMAC 实时推送',
+    descEn: 'Generate read-only .ics calendar feed and configure Cloudflare Email Routing HMAC inbound',
+    keywords: ['日历', 'ics', '订阅', '日程', 'cloudflare', 'cf', 'worker', '入站', '桥接', 'hmac', 'calendar', 'feed', 'inbound', 'routing'],
+  },
+  {
     id: 'backup',
     section: 'security',
     anchorId: 'settings-security-backup',
@@ -294,13 +316,30 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
 
 export function filterSettingsSearch(
   query: string,
-  isHost: boolean
+  capsOrIsHost: boolean | SettingsSearchCapabilities
 ): SettingsSearchEntry[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
+  const caps: SettingsSearchCapabilities =
+    typeof capsOrIsHost === 'boolean'
+      ? {
+          isHost: capsOrIsHost,
+          hasDesktopAutostart: capsOrIsHost,
+          hasDesktopNotify: capsOrIsHost,
+        }
+      : capsOrIsHost;
   const terms = q.split(/\s+/).filter(Boolean);
   return SETTINGS_SEARCH_ENTRIES.filter((entry) => {
-    if (entry.desktopOnly && !isHost) return false;
+    if (entry.desktopOnly && !caps.isHost) return false;
+    if (
+      entry.desktopOrAutostartOnly &&
+      !(caps.isHost || caps.hasDesktopAutostart)
+    ) {
+      return false;
+    }
+    if (entry.desktopNotifyOnly && !(caps.isHost || caps.hasDesktopNotify)) {
+      return false;
+    }
     const haystack = [
       entry.titleZh,
       entry.titleEn,

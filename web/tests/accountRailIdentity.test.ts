@@ -76,6 +76,20 @@ assert.equal(buildAccountRailMonogram('billing'), 'BI');
   ];
   assert.equal(resolveAccountRailShortLabel(sameCustomProvider[0], sameCustomProvider), 'ops·alpha');
   assert.equal(resolveAccountRailShortLabel(sameCustomProvider[1], sameCustomProvider), 'ops·beta');
+
+  // 同服务商同前缀且域名首段也撞车时（如 acme.com 与 acme.io），保留完整域名消歧
+  const sameDomainLeadPeers: RailAccountLike[] = [
+    { id: 5, email: 'ops@acme.com', display_name: '', provider: 'custom' },
+    { id: 6, email: 'ops@acme.io', display_name: '', provider: 'custom' },
+  ];
+  assert.equal(
+    resolveAccountRailShortLabel(sameDomainLeadPeers[0], sameDomainLeadPeers),
+    'ops·acme.com'
+  );
+  assert.equal(
+    resolveAccountRailShortLabel(sameDomainLeadPeers[1], sameDomainLeadPeers),
+    'ops·acme.io'
+  );
 }
 
 // 6. Sidebar.tsx 与 index.css 回归守卫：整轨统一滚动、文件夹压零、方案 A 短标

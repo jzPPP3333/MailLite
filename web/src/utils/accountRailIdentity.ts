@@ -133,7 +133,8 @@ export function resolveAccountRailShortLabel(
   const localLower = local.toLowerCase();
   const providerLower = (account.provider || '').trim().toLowerCase();
 
-  const hasSameProviderPrefixCollision = allAccounts.some((other) => {
+  const domainLower = domain.trim().toLowerCase();
+  const sameProviderPrefixPeers = allAccounts.filter((other) => {
     if (other.id === account.id) return false;
     const otherProvider = (other.provider || '').trim().toLowerCase();
     if (providerLower && otherProvider && otherProvider !== providerLower) {
@@ -145,8 +146,23 @@ export function resolveAccountRailShortLabel(
     return otherEmail.slice(0, oAt).toLowerCase() === localLower;
   });
 
-  if (hasSameProviderPrefixCollision) {
-    const domainLead = extractDomainLead(domain);
+  if (sameProviderPrefixPeers.length > 0) {
+    const domainLead = extractDomainLead(domainLower);
+    const hasSameDomainLeadCollision =
+      Boolean(domainLead) &&
+      sameProviderPrefixPeers.some((other) => {
+        const otherEmail = (other.email || '').trim();
+        const oAt = otherEmail.indexOf('@');
+        if (oAt <= 0) return false;
+        const otherDomain = otherEmail.slice(oAt + 1).trim().toLowerCase();
+        return (
+          otherDomain !== domainLower &&
+          extractDomainLead(otherDomain) === domainLead
+        );
+      });
+    if (hasSameDomainLeadCollision && domainLower) {
+      return `${local}·${domainLower}`;
+    }
     return domainLead ? `${local}·${domainLead}` : email;
   }
 
