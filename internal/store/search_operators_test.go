@@ -364,3 +364,114 @@ func TestSavedSearchStoreCRUDAndLimits(t *testing.T) {
 		t.Fatalf("more than 3 regex clauses must return ErrInvalidSearchQuery, got %v", rErr)
 	}
 }
+
+func TestSearchEnhancedOperatorsRelevanceAndSnippets(t *testing.T) {
+	st, acc := newSearchTestStore(t)
+
+	now := time.Now().UTC()
+	recentID := mustSaveSearchMessage(t, st, MessageInsert{
+		AccountID:   acc.ID,
+		UID:         2001,
+		Subject:     "Weekly digest",
+		FromName:    "Alice Dev",
+		FromAddress: "alice@example.org",
+		ToAddress:   "search@example.com",
+		ReceivedAt:  now.Add(-2 * time.Hour),
+		Snippet:     "Opening intro paragraph without target word",
+		TextBody:    strings.Repeat("intro filler text ", 40) + "CRITICAL_TOKEN_9981 appears deep inside the body for snippet verification." + strings.Repeat(" trailing text", 20),
+		VerifyURL:   "https://example.org/verify?token=abc",
+	})
+	subjectHitID := mustSaveSearchMessage(t, st, MessageInsert{
+		AccountID:   acc.ID,
+		UID:         2002,
+		Subject:     "CRITICAL_TOKEN_9981 urgent notice",
+		FromName:    "Bob Ops",
+		FromAddress: "bob@example.org",
+		ToAddress:   "search@example.com",
+		ReceivedAt:  now.Add(-48 * time.Hour),
+		Snippet:     "Short notice",
+		TextBody:    "Please review soon.",
+	})
+	oldSentID := mustSaveSearchMessage(t, st, MessageInsert{
+		AccountID:   acc.ID,
+		UID:         2003,
+		Mailbox:     "Sent",
+		Direction:   "outbound",
+		Subject:     "Quarterly report sent",
+		FromName:    "Search Test",
+		FromAddress: "search@example.com",
+		ToAddress:   "partner@vendor.io",
+		ReceivedAt:  now.AddDate(0, 0, -40),
+		TextBody:    "Here is the quarterly summary.",
+	})
+
+	// 写入译文与联系人自定义备注名，验证全字段召回
+	if _, err := st.writeDB.Exec(`UPDATE messages SET translated_subject = ?, translated_body = ? WHERE id = ?`, "每周精选摘要", "正文译文包含量子计算专有名词", recentID); err != nil {
+		t.Fatalf("写入测试译文失败: %v", err)
+	}
+	if _, err := st.UpdateSenderAlias("alice@example.org", "大房东备注"); err != nil {
+		t.Fatalf("设置测试联系人备注失败: %v", err)
+	}
+
+	// 1. 译文主题/正文与联系人备注名召回
+	transList, transTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "量子计算", Limit: 20})
+	if err != nil || transTotal != 1 || transList[0].ID != recentID {
+		t.Fatalf("译文正文应被搜出: total=%d err=%v list=%+v", transTotal, err, transList)
+	}
+	if !strings.Contains(transList[0].SearchSnippet, "量子计算") {
+		t.Fatalf("译文命中应返回包含关键词的 SearchSnippet，实际: %q", transList[0].SearchSnippet)
+	}
+	aliasList, aliasTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "大房东备注", Limit: 20})
+	if err != nil || aliasTotal != 1 || aliasList[0].ID != recentID {
+		t.Fatalf("联系人备注名应被搜出: total=%d err=%v", aliasTotal, err)
+	}
+	aliasFromList, aliasFromTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "from：大房东备注", Limit: 20})
+	if err != nil || aliasFromTotal != 1 || aliasFromList[0].ID != recentID {
+		t.Fatalf("全角冒号 from：备注名 应被搜出: total=%d err=%v", aliasFromTotal, err)
+	}
+
+	// 2. 普通关键词排除 (-term) 与 OR 组合
+	exclList, exclTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "CRITICAL_TOKEN_9981 -urgent", Limit: 20})
+	if err != nil || exclTotal != 1 || exclList[0].ID != recentID {
+		t.Fatalf("普通词排除 -urgent 异常: total=%d err=%v list=%+v", exclTotal, err, exclList)
+	}
+	orList, orTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "from:alice@example.org OR from:bob@example.org", Limit: 20})
+	if err != nil || orTotal != 2 || len(orList) != 2 {
+		t.Fatalf("OR 组合搜索异常: total=%d err=%v", orTotal, err)
+	}
+
+	// 3. 相对时间与新增状态/位置算子
+	newerList, newerTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "newer_than:7d", Limit: 20})
+	if err != nil || newerTotal != 2 || len(newerList) != 2 {
+		t.Fatalf("newer_than:7d 应命中 2 封近期邮件: total=%d err=%v", newerTotal, err)
+	}
+	olderList, olderTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "older_than:30d", Limit: 20})
+	if err != nil || olderTotal != 1 || olderList[0].ID != oldSentID {
+		t.Fatalf("older_than:30d 应命中 1 封历史邮件: total=%d err=%v", olderTotal, err)
+	}
+	sentList, sentTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "in:sent", Limit: 20})
+	if err != nil || sentTotal != 1 || sentList[0].ID != oldSentID {
+		t.Fatalf("in:sent 应命中已发送邮件: total=%d err=%v", sentTotal, err)
+	}
+	verifyList, verifyTotal, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: "has:verify", Limit: 20})
+	if err != nil || verifyTotal != 1 || verifyList[0].ID != recentID {
+		t.Fatalf("has:verify 应命中含验证链接邮件: total=%d err=%v", verifyTotal, err)
+	}
+
+	// 4. 相关性排序：主题命中（即使时间更旧）应排在纯正文命中之前，且正文命中返回精准上下文摘要
+	relList, relTotal, err := st.ListMessages(MessageQuery{
+		AccountID: acc.ID,
+		Search:    "CRITICAL_TOKEN_9981",
+		SortBy:    "relevance",
+		Limit:     20,
+	})
+	if err != nil || relTotal != 2 || len(relList) != 2 {
+		t.Fatalf("相关性排序查询失败: total=%d err=%v", relTotal, err)
+	}
+	if relList[0].ID != subjectHitID || relList[1].ID != recentID {
+		t.Fatalf("相关性排序应优先主题命中 #%d 再正文命中 #%d，实际顺序: [%d, %d]", subjectHitID, recentID, relList[0].ID, relList[1].ID)
+	}
+	if !strings.Contains(relList[1].SearchSnippet, "CRITICAL_TOKEN_9981") {
+		t.Fatalf("深层正文命中应截取含关键词的上下文摘要，实际: %q", relList[1].SearchSnippet)
+	}
+}

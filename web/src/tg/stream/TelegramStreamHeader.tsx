@@ -261,6 +261,13 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
   const [viewFilterOpen, setViewFilterOpen] = useState(false);
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const inlineSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [localChatSearch, setLocalChatSearch] = useState(chatSearch);
+  const chatSearchComposingRef = useRef(false);
+  useEffect(() => {
+    if (!chatSearchComposingRef.current) {
+      setLocalChatSearch(chatSearch);
+    }
+  }, [chatSearch]);
   const headerIdentityRef = useRef<HTMLButtonElement | null>(null);
   const headerSwitchDirectionRef = useRef<ChatSwitchDirection>(chatSwitchDirection);
   headerSwitchDirectionRef.current = chatSwitchDirection;
@@ -989,10 +996,25 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                   ref={inlineSearchInputRef}
                   type="text"
                   tabIndex={inlineSearchActive ? 0 : -1}
-                  value={chatSearch}
-                  onChange={(e) => onChatSearchChange(e.target.value)}
+                  value={localChatSearch}
+                  onCompositionStart={() => {
+                    chatSearchComposingRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    chatSearchComposingRef.current = false;
+                    const next = e.currentTarget.value;
+                    setLocalChatSearch(next);
+                    onChatSearchChange(next);
+                  }}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setLocalChatSearch(next);
+                    if (!chatSearchComposingRef.current) {
+                      onChatSearchChange(next);
+                    }
+                  }}
                   onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.nativeEvent.isComposing || chatSearchComposingRef.current || e.keyCode === 229) return;
                     if (e.key === 'Escape') onCloseSearchBar();
                   }}
                   placeholder={tr('搜索本对话...', 'Search chat...')}

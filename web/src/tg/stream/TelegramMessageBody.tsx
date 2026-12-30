@@ -5,6 +5,7 @@ import {
 import { type Attachment, type ChatBubbleMessage } from '../../api/client';
 import { MessageAttachmentTray } from '../../components/MessageAttachmentTray';
 import { CompactAccountLabelText } from '../../components/CompactAccountLabelText';
+import { SearchHighlightText } from '../../components/SearchHighlightText';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { useI18n } from '../../i18n';
 import {
@@ -341,6 +342,7 @@ interface TelegramMessageBodyProps {
   onOpenHTMLModal: () => void;
   onPreviewAttachment?: (att: Attachment) => void;
   prioritizeImages?: boolean;
+  highlightTerms?: readonly string[];
 }
 
 const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
@@ -350,7 +352,7 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
   transErr, copiedId, hideInlineOTPActions = false,
   hideAttachments = false, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
-  onPreviewAttachment, prioritizeImages = true,
+  onPreviewAttachment, prioritizeImages = true, highlightTerms,
 }) => {
   const onToggleExpandRef = useRef(onToggleExpand);
   onToggleExpandRef.current = onToggleExpand;
@@ -718,7 +720,14 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
                     : 'text-[#1d1d1f] dark:text-tg-text'
                 } text-[15px] leading-[1.6] whitespace-pre-wrap break-words`}
               >
-                {renderLinkedText(visiblePlainText)}
+                {highlightTerms && highlightTerms.length > 0 ? (
+                  <SearchHighlightText
+                    text={visiblePlainText}
+                    terms={highlightTerms}
+                  />
+                ) : (
+                  renderLinkedText(visiblePlainText)
+                )}
               </div>
             </div>
           )}
@@ -914,6 +923,7 @@ export function areTelegramMessageBodyPropsEqual(
     prev.hideAttachments === next.hideAttachments &&
     prev.hideInlineOTPActions === next.hideInlineOTPActions &&
     prev.prioritizeImages === next.prioritizeImages &&
+    prev.highlightTerms === next.highlightTerms &&
     isCopiedRelevantToMessage(prev.copiedId, prev.msg.id) ===
       isCopiedRelevantToMessage(next.copiedId, next.msg.id)
   );

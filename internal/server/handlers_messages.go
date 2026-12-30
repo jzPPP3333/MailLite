@@ -42,6 +42,7 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		SenderKey: q.Get("sender_key"),
 		Filter:    q.Get("filter"),
 		Search:    q.Get("search"),
+		SortBy:    q.Get("sort"),
 		Limit:     limit,
 		Offset:    offset,
 	})

@@ -56,6 +56,8 @@ type SenderThread struct {
 	LastIsRead          bool      `json:"last_is_read"`
 	LastIsStarred       bool      `json:"last_is_starred"`
 	LastHasAttachments  bool      `json:"last_has_attachments"`
+	SearchSnippet       string    `json:"search_snippet,omitempty"`
+	SearchMatches       []string  `json:"search_matches,omitempty"`
 }
 
 // TriageSenderCandidate 表示待一键归档的通知/订阅类发件人候选

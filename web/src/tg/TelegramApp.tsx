@@ -387,6 +387,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch] = useDebouncedTrimmed(searchInput, 200);
+  const debouncedSearchRef = useRef(debouncedSearch);
+  debouncedSearchRef.current = debouncedSearch;
+  const [searchError, setSearchError] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [senders, setSenders] = useState<SenderThread[]>(
@@ -931,6 +934,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           offset,
         });
         if (seq !== threadsReqSeqRef.current) return;
+        setSearchError(null);
         setOtpBot(res.otp_bot || INITIAL_OTP_BOT);
         if (typeof res.triage_cleanable === 'number') {
           setTriageBadgeCount(res.triage_cleanable);
@@ -1019,9 +1023,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             setSenders(merged.items);
           }
         }
-      } catch {
-        if (seq === threadsReqSeqRef.current && !resetOffset) {
-          setLoadMoreThreadsFailed(true);
+      } catch (err) {
+        if (seq === threadsReqSeqRef.current) {
+          if (debouncedSearch && err instanceof Error) {
+            setSearchError(err.message);
+          }
+          if (!resetOffset) {
+            setLoadMoreThreadsFailed(true);
+          }
         }
       } finally {
         if (seq === threadsReqSeqRef.current) {
@@ -1678,8 +1687,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
 
       setRoomAccountScopeId(nextRoomScope);
-      setChatSearchInput('');
-      setDebouncedChatSearch('');
+      // 左侧处于搜索态时，点进联系人/频道会话自动延续搜索词过滤并高亮命中邮件，消除“点进去找不到哪封命中”的割裂感
+      const inheritedSearch =
+        target.kind === 'otp_bot' ? '' : debouncedSearchRef.current.trim();
+      setChatSearchInput(inheritedSearch);
+      setDebouncedChatSearch(inheritedSearch);
       setUnreadBanner(null);
       setActiveChat(target);
       if (prevIdentity && prevIdentity === nextIdentity) {
@@ -3717,7 +3729,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           loadingMoreThreads={loadingMoreThreads} loadMoreThreadsFailed={loadMoreThreadsFailed}
           pinnedSenders={pinnedSenders} channels={channels}
           otpBot={otpBot} triageBadgeCount={triageBadgeCount} activeChat={actionBotOpen ? { kind: 'action_bot' as const } : activeChat}
-          searchQuery={searchInput} searchInputRef={searchInputRef} loading={loadingThreads}
+          searchQuery={searchInput} searchError={searchError} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
           themeMode={themeMode} resolvedTheme={resolvedTheme}
           desktopCollapsed={sidebarCollapsed}
