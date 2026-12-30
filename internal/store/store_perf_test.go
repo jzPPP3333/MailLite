@@ -316,8 +316,8 @@ func TestStorePerfMigrateV9NormalizesLegacyData(t *testing.T) {
 		t.Fatalf("重新打开触发 v9 迁移失败: %v", err)
 	}
 	var uv int
-	if err := reopened.writeDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != 9 {
-		t.Fatalf("迁移后 user_version 应为 9，实际=%d err=%v", uv, err)
+	if err := reopened.writeDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != currentSchemaVersion {
+		t.Fatalf("迁移后 user_version 应为 currentSchemaVersion(%d)，实际=%d err=%v", currentSchemaVersion, uv, err)
 	}
 	var idxCount int
 	if err := reopened.readDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_stats_cover'`).Scan(&idxCount); err != nil || idxCount != 1 {
@@ -374,8 +374,8 @@ func TestStorePerfMigrateV9NormalizesLegacyData(t *testing.T) {
 		t.Fatalf("再次 Open 幂等性校验失败: %v", err)
 	}
 	defer again.Close()
-	if err := again.writeDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != 9 {
-		t.Fatalf("二次打开 user_version 漂移: %d err=%v", uv, err)
+	if err := again.writeDB.QueryRow(`PRAGMA user_version`).Scan(&uv); err != nil || uv != currentSchemaVersion {
+		t.Fatalf("二次打开 user_version 漂移: got=%d want=%d err=%v", uv, currentSchemaVersion, err)
 	}
 	countsAgain, err := again.GetOverviewCountsByAccount(acc.ID)
 	if err != nil || countsAgain != wantCounts {

@@ -6,11 +6,13 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -223,6 +225,32 @@ func buildTestRawMail(messageID, subject, body string, extraHeaders ...string) [
 	return []byte(b.String())
 }
 
+func buildCFInboundRawMailWithAttachment(messageID, subject, filename string, content []byte) []byte {
+	const boundary = "maillite-cf-test-boundary"
+	var b strings.Builder
+	b.WriteString("From: Sender <sender@example.com>\r\n")
+	b.WriteString("To: catchall@example.com\r\n")
+	b.WriteString("Delivered-To: catchall@example.com\r\n")
+	b.WriteString("Subject: " + subject + "\r\n")
+	b.WriteString("Message-ID: <" + messageID + ">\r\n")
+	b.WriteString("Date: Wed, 30 Dec 2026 10:00:00 +0800\r\n")
+	b.WriteString("MIME-Version: 1.0\r\n")
+	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n")
+	b.WriteString("\r\n")
+	b.WriteString("--" + boundary + "\r\n")
+	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+	b.WriteString("\r\n")
+	b.WriteString("Attachment test body.\r\n")
+	b.WriteString("--" + boundary + "\r\n")
+	b.WriteString("Content-Type: application/octet-stream\r\n")
+	b.WriteString("Content-Transfer-Encoding: base64\r\n")
+	b.WriteString("Content-Disposition: attachment; filename=\"" + filename + "\"\r\n")
+	b.WriteString("\r\n")
+	b.WriteString(base64.StdEncoding.EncodeToString(content))
+	b.WriteString("\r\n--" + boundary + "--\r\n")
+	return []byte(b.String())
+}
+
 func parseCFInboundResponse(t *testing.T, body []byte) (int64, bool) {
 	t.Helper()
 	var out struct {
@@ -421,6 +449,105 @@ func TestCFInboundDuplicateDeliveryIsIdempotent(t *testing.T) {
 	}
 	if total != 1 {
 		t.Fatalf("重复投递后应仅 1 封邮件，实际 %d", total)
+	}
+}
+
+func TestCFInboundDuplicateDeliveryKeepsStoredAttachment(t *testing.T) {
+	env := newCFInboundTestEnv(t)
+	secret := env.rotateSecret(t)
+	env.bindAccount(t, "catchall@example.com", "")
+	env.enableCFInbound(t)
+
+	content := []byte("attachment-content-that-must-survive-duplicate-delivery")
+	raw := buildCFInboundRawMailWithAttachment("dup-att-001@example.com", "Duplicate attachment test", "report.txt", content)
+	url := env.ts.URL + "/api/v1/inbound/cf-email"
+	resp1, body1 := cfInboundPost(t, url, secret, time.Now(), "catchall@example.com", "sender@example.com", raw)
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("首次附件邮件投递失败: %d %s", resp1.StatusCode, string(body1))
+	}
+	id1, dup1 := parseCFInboundResponse(t, body1)
+	if dup1 || id1 <= 0 {
+		t.Fatalf("首次附件邮件应入库: id=%d dup=%v", id1, dup1)
+	}
+	detail, err := env.st.GetMessage(id1)
+	if err != nil {
+		t.Fatalf("读取首封邮件详情失败: %v", err)
+	}
+	if len(detail.Attachments) != 1 || strings.TrimSpace(detail.Attachments[0].LocalPath) == "" {
+		t.Fatalf("首封邮件附件未落盘: %+v", detail.Attachments)
+	}
+	attPath := detail.Attachments[0].LocalPath
+	stored, err := os.ReadFile(attPath)
+	if err != nil || !bytes.Equal(stored, content) {
+		t.Fatalf("首封邮件附件内容异常: err=%v content=%q", err, string(stored))
+	}
+
+	resp2, body2 := cfInboundPost(t, url, secret, time.Now(), "catchall@example.com", "sender@example.com", raw)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("重复附件邮件投递状态码 = %d body=%s", resp2.StatusCode, string(body2))
+	}
+	id2, dup2 := parseCFInboundResponse(t, body2)
+	if !dup2 || id2 != id1 {
+		t.Fatalf("重复投递应返回同一 ID 且 duplicate=true: id1=%d id2=%d dup2=%v", id1, id2, dup2)
+	}
+	afterDup, err := os.ReadFile(attPath)
+	if err != nil || !bytes.Equal(afterDup, content) {
+		t.Fatalf("重复投递破坏了首封邮件附件: err=%v content=%q", err, string(afterDup))
+	}
+}
+
+func TestCFInboundDifferentMessagesIsolateAttachmentDirs(t *testing.T) {
+	env := newCFInboundTestEnv(t)
+	secret := env.rotateSecret(t)
+	env.bindAccount(t, "catchall@example.com", "")
+	env.enableCFInbound(t)
+	url := env.ts.URL + "/api/v1/inbound/cf-email"
+
+	content := []byte("identical-attachment-content")
+	raw1 := buildCFInboundRawMailWithAttachment("iso-001@example.com", "Isolation first", "same.txt", content)
+	raw2 := buildCFInboundRawMailWithAttachment("iso-002@example.com", "Isolation second", "same.txt", content)
+
+	resp1, body1 := cfInboundPost(t, url, secret, time.Now(), "catchall@example.com", "sender@example.com", raw1)
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("第一封邮件投递失败: %d %s", resp1.StatusCode, string(body1))
+	}
+	id1, dup1 := parseCFInboundResponse(t, body1)
+	resp2, body2 := cfInboundPost(t, url, secret, time.Now(), "catchall@example.com", "sender@example.com", raw2)
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("第二封邮件投递失败: %d %s", resp2.StatusCode, string(body2))
+	}
+	id2, dup2 := parseCFInboundResponse(t, body2)
+	if dup1 || dup2 || id1 <= 0 || id2 <= 0 || id1 == id2 {
+		t.Fatalf("两封不同邮件入库异常: id1=%d dup1=%v id2=%d dup2=%v", id1, dup1, id2, dup2)
+	}
+
+	detail1, err := env.st.GetMessage(id1)
+	if err != nil || len(detail1.Attachments) != 1 {
+		t.Fatalf("读取第一封附件失败: detail=%+v err=%v", detail1, err)
+	}
+	detail2, err := env.st.GetMessage(id2)
+	if err != nil || len(detail2.Attachments) != 1 {
+		t.Fatalf("读取第二封附件失败: detail=%+v err=%v", detail2, err)
+	}
+	path1 := detail1.Attachments[0].LocalPath
+	path2 := detail2.Attachments[0].LocalPath
+	if path1 == "" || path2 == "" || path1 == path2 {
+		t.Fatalf("两封邮件附件落盘路径应各自独立: path1=%q path2=%q", path1, path2)
+	}
+	dir1 := filepath.Dir(path1)
+	dir2 := filepath.Dir(path2)
+	if dir1 == dir2 {
+		t.Fatalf("两封邮件应位于独立附件目录: dir=%q", dir1)
+	}
+	if err := os.RemoveAll(dir1); err != nil {
+		t.Fatalf("删除第一封附件目录失败: %v", err)
+	}
+	if _, err := os.Stat(path1); !os.IsNotExist(err) {
+		t.Fatalf("第一封附件应随其目录删除: err=%v", err)
+	}
+	stored2, err := os.ReadFile(path2)
+	if err != nil || !bytes.Equal(stored2, content) {
+		t.Fatalf("删除第一封附件目录影响了第二封附件: err=%v content=%q", err, string(stored2))
 	}
 }
 

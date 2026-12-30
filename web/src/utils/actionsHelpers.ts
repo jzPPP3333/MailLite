@@ -495,51 +495,13 @@ export function formatActionBadgeCount(count: number | undefined): string {
   if (n <= 0) return '';
   return n > 99 ? '99+' : String(n);
 }
-// 独立监听 SSE /api/events 的 actions_changed 事件（供经典邮箱与 TeleMail 页面共用）。
-// 采用引用计数单例 EventSource，避免每个订阅组件重复建连。
-let actionsSSEEsource: EventSource | null = null;
-let actionsSSERefCount = 0;
-
-function ensureActionsEventSource(): void {
-  if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
-  if (!actionsSSEEsource) {
-    try {
-      actionsSSEEsource = new EventSource('/api/events');
-      actionsSSEEsource.onmessage = (ev: MessageEvent) => {
-        try {
-          const data = JSON.parse(String(ev.data || '{}'));
-          if (data && data.type === 'actions_changed') {
-            window.dispatchEvent(
-              new CustomEvent('maillite:actions-changed', { detail: data.payload })
-            );
-          }
-        } catch {
-          // ignore malformed packets
-        }
-      };
-    } catch {
-      actionsSSEEsource = null;
-    }
-  }
-}
-
+// 监听主 SSE 通道派发到 window 的 actions_changed 事件（供经典邮箱与 TeleMail 页面共用）。
 /** 订阅后端 actions_changed 事件，返回取消订阅函数 */
 export function subscribeActionsChanged(handler: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
   const onCustom = () => handler();
   window.addEventListener('maillite:actions-changed', onCustom);
-  ensureActionsEventSource();
-  actionsSSERefCount += 1;
   return () => {
     window.removeEventListener('maillite:actions-changed', onCustom);
-    actionsSSERefCount = Math.max(0, actionsSSERefCount - 1);
-    if (actionsSSERefCount === 0 && actionsSSEEsource) {
-      try {
-        actionsSSEEsource.close();
-      } catch {
-        // ignore
-      }
-      actionsSSEEsource = null;
-    }
   };
 }

@@ -459,6 +459,34 @@ func (s *Store) attachCalendarConflicts(events []CalendarEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
+	hasRange := false
+	var minStart, maxEnd int64
+	for i := range events {
+		ev := &events[i]
+		if strings.EqualFold(ev.RSVPStatus, "cancelled") || strings.EqualFold(ev.Method, "CANCEL") {
+			continue
+		}
+		if ev.EndAt <= ev.StartAt {
+			continue
+		}
+		if !hasRange {
+			minStart, maxEnd = ev.StartAt, ev.EndAt
+			hasRange = true
+			continue
+		}
+		if ev.StartAt < minStart {
+			minStart = ev.StartAt
+		}
+		if ev.EndAt > maxEnd {
+			maxEnd = ev.EndAt
+		}
+	}
+	if !hasRange {
+		for i := range events {
+			events[i].Conflicts = nil
+		}
+		return nil
+	}
 	type candidate struct {
 		id      int64
 		title   string
@@ -470,8 +498,10 @@ func (s *Store) attachCalendarConflicts(events []CalendarEvent) error {
 		FROM calendar_events
 		WHERE LOWER(COALESCE(rsvp_status, '')) != 'cancelled'
 		  AND UPPER(COALESCE(method, '')) != 'CANCEL'
+		  AND start_at < ?
+		  AND end_at > ?
 		ORDER BY start_at ASC, id ASC
-	`)
+	`, maxEnd, minStart)
 	if err != nil {
 		return err
 	}
@@ -636,6 +666,7 @@ func (s *Store) UpdateCalendarEvent(id int64, patch CalendarEventPatch) (*Calend
 	if err != nil {
 		return nil, err
 	}
+	oldStartAt := ev.StartAt
 	if patch.Title != nil {
 		title := strings.TrimSpace(*patch.Title)
 		if title == "" {
@@ -648,6 +679,9 @@ func (s *Store) UpdateCalendarEvent(id int64, patch CalendarEventPatch) (*Calend
 	}
 	if patch.StartAt != nil {
 		ev.StartAt = *patch.StartAt
+		if *patch.StartAt != oldStartAt {
+			ev.RemindedAt = 0
+		}
 	}
 	if patch.EndAt != nil {
 		ev.EndAt = *patch.EndAt
@@ -705,12 +739,12 @@ func (s *Store) UpdateCalendarEvent(id int64, patch CalendarEventPatch) (*Calend
 		SET method = ?, title = ?, description = ?, start_at = ?, end_at = ?, all_day = ?,
 			timezone = ?, location = ?, meeting_url = ?, meeting_vendor = ?,
 			organizer_name = ?, organizer_email = ?, attendees_json = ?, rsvp_status = ?,
-			updated_at = ?
+			reminded_at = ?, updated_at = ?
 		WHERE id = ?
 	`, ev.Method, ev.Title, ev.Description, ev.StartAt, ev.EndAt, boolToInt(ev.AllDay),
 		ev.Timezone, ev.Location, ev.MeetingURL, ev.MeetingVendor,
 		ev.OrganizerName, ev.OrganizerEmail, marshalCalendarAttendees(ev.Attendees), ev.RSVPStatus,
-		now, id); err != nil {
+		ev.RemindedAt, now, id); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -57,7 +57,7 @@ export const TelegramActionBotView: React.FC<TelegramActionBotViewProps> = ({
   onChanged,
   onToast,
 }) => {
-  const { tr } = useI18n();
+  const { isEn, tr } = useI18n();
   const [segment, setSegment] = useState<ActionBotSegment>('all');
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [events, setEvents] = useState<CalendarEventItem[]>([]);
@@ -358,7 +358,7 @@ export const TelegramActionBotView: React.FC<TelegramActionBotViewProps> = ({
                                 : 'bg-black/[0.055] text-[#6B6963] dark:bg-white/[0.08] dark:text-[#A3A19A]'
                             }`}
                           >
-                            {taskPriorityLabel(p, false)}
+                            {taskPriorityLabel(p, isEn)}
                           </span>
                           {task.due_at ? (
                             <span className="inline-flex items-center gap-0.5 tabular-nums">
@@ -457,7 +457,7 @@ export const TelegramActionBotView: React.FC<TelegramActionBotViewProps> = ({
                                   rsvp
                                 )}`}
                               >
-                                {rsvpStatusLabel(rsvp, false)}
+                                {rsvpStatusLabel(rsvp, isEn)}
                               </span>
                             </div>
 
@@ -495,7 +495,7 @@ export const TelegramActionBotView: React.FC<TelegramActionBotViewProps> = ({
                                     }`}
                                   >
                                     {opt.icon}
-                                    <span>{rsvpStatusLabel(opt.key, false)}</span>
+                                    <span>{rsvpStatusLabel(opt.key, isEn)}</span>
                                   </button>
                                 );
                               })}
@@ -568,7 +568,7 @@ export const TelegramActionBotView: React.FC<TelegramActionBotViewProps> = ({
                         <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-200 text-[10.5px] font-semibold tabular-nums">
                           <Clock className="w-2.5 h-2.5" />
                           {msg.snoozed_until
-                            ? formatSnoozeRemainingLabel(msg.snoozed_until, nowMs, false)
+                            ? formatSnoozeRemainingLabel(msg.snoozed_until, nowMs, isEn)
                             : ''}
                         </span>
                       </div>
@@ -680,7 +680,7 @@ export const TelegramActionBotView: React.FC<TelegramActionBotViewProps> = ({
                       ? {
                           ...m,
                           snoozed_until: res.snoozedUntil,
-                          snooze_note: target.note || '',
+                          snooze_note: res.cleared ? '' : res.note,
                         }
                       : m
                   )

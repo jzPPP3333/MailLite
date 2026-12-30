@@ -200,6 +200,7 @@ func (s *Server) handleCalendarRSVP(w http.ResponseWriter, r *http.Request) {
 				replyError = "关联邮箱账号不存在，未发送回复"
 			} else if store.IsCFInboundProvider(acc.Provider) {
 				// Cloudflare Email Routing 纯入站账号没有远端发信能力，跳过回发
+				replyError = "Cloudflare 纯入站账号不支持外发邮件，仅更新本地 RSVP 状态"
 			} else {
 				icsBody := mail.BuildRSVPReplyICS(*ev, acc.Email, status, time.Now())
 				subjectTitle := strings.TrimSpace(ev.Title)
