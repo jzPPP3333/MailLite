@@ -376,6 +376,48 @@ export function resolveUpdateStageShortLabel(
   }
 }
 
+export type UpdateStageCapsuleTone =
+  | 'sky'
+  | 'amber'
+  | 'indigo'
+  | 'emerald'
+  | 'slate';
+
+export interface UpdateStageCapsule {
+  label: string;
+  tone: UpdateStageCapsuleTone;
+  pulsing: boolean;
+}
+
+export function resolveUpdateStageCapsule(
+  phase: string | undefined,
+  tr: (zh: string, en: string) => string
+): UpdateStageCapsule {
+  switch (phase) {
+    case 'checking':
+      return { label: tr('检查中', 'Checking'), tone: 'sky', pulsing: true };
+    case 'checksum':
+      return { label: tr('校验准备', 'Checksums'), tone: 'sky', pulsing: true };
+    case 'downloading':
+      return { label: tr('下载中', 'Downloading'), tone: 'sky', pulsing: true };
+    case 'verifying':
+      return { label: tr('验证中', 'Verifying'), tone: 'amber', pulsing: true };
+    case 'extracting':
+    case 'applying':
+      return { label: tr('替换中', 'Replacing'), tone: 'indigo', pulsing: true };
+    case 'restarting':
+      return { label: tr('重启中', 'Restarting'), tone: 'emerald', pulsing: true };
+    case 'done':
+      return { label: tr('已完成', 'Done'), tone: 'emerald', pulsing: false };
+    case 'cancelled':
+      return { label: tr('已取消', 'Cancelled'), tone: 'slate', pulsing: false };
+    case 'error':
+      return { label: tr('失败', 'Failed'), tone: 'slate', pulsing: false };
+    default:
+      return { label: tr('处理中', 'Working'), tone: 'sky', pulsing: true };
+  }
+}
+
 export function shouldUseFocusedUpgradeView(params: {
   applying: boolean;
   restarting: boolean;

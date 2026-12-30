@@ -44,7 +44,7 @@ import {
   formatTransferSpeed,
   isCancellableUpdatePhase,
   resolveUpdateProgressPhaseLabel,
-  resolveUpdateStageShortLabel,
+  resolveUpdateStageCapsule,
   shouldUseFocusedUpgradeView,
   UPDATE_STAGED_EVENT,
 } from '../utils/updateAvailability';
@@ -885,12 +885,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       : focusDownloaded > 0
       ? formatProgressBytes(focusDownloaded)
       : '';
-  const focusSubLine = [
-    formatTransferSpeed(updateProgress?.speed_bytes_per_sec),
-    formatEtaDuration(updateProgress?.eta_seconds, tr),
-  ]
-    .filter(Boolean)
-    .join(' · ') || updateProgress?.asset_name || '';
   const focusCancellable =
     !restarting &&
     !upgradedDone &&
@@ -901,24 +895,69 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     backgroundDownloadActive &&
     (updateProgress?.cancellable ?? isCancellableUpdatePhase(progressPhase)) &&
     isCancellableUpdatePhase(progressPhase);
-  const focusStageLabel = resolveUpdateStageShortLabel(
+  const focusStageCapsule = resolveUpdateStageCapsule(
     effectiveFocusPhase,
     tr
   );
+  const focusStagePillCls =
+    focusStageCapsule.tone === 'amber'
+      ? 'bg-amber-500/12 text-amber-700 border-amber-500/25 dark:bg-amber-400/15 dark:text-amber-300 dark:border-amber-400/25'
+      : focusStageCapsule.tone === 'indigo'
+      ? 'bg-indigo-500/12 text-indigo-700 border-indigo-500/25 dark:bg-indigo-400/15 dark:text-indigo-300 dark:border-indigo-400/25'
+      : focusStageCapsule.tone === 'emerald'
+      ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-400/15 dark:text-emerald-300 dark:border-emerald-400/25'
+      : focusStageCapsule.tone === 'slate'
+      ? 'bg-slate-500/12 text-slate-600 border-slate-500/20 dark:bg-white/[0.08] dark:text-slate-300 dark:border-white/[0.1]'
+      : 'bg-blue-500/10 text-blue-700 border-blue-500/20 dark:bg-blue-500/15 dark:text-sky-300 dark:border-sky-400/25';
+  const focusStageDotCls =
+    focusStageCapsule.tone === 'amber'
+      ? 'bg-amber-500 dark:bg-amber-400'
+      : focusStageCapsule.tone === 'indigo'
+      ? 'bg-indigo-500 dark:bg-indigo-400'
+      : focusStageCapsule.tone === 'emerald'
+      ? 'bg-emerald-500 dark:bg-emerald-400'
+      : focusStageCapsule.tone === 'slate'
+      ? 'bg-slate-400'
+      : 'bg-sky-500 dark:bg-sky-400';
+  const focusVersionTransition =
+    currentVersion &&
+    currentVersion !== '--' &&
+    focusVersion &&
+    focusVersion !== currentVersion
+      ? `${currentVersion} → ${focusVersion}`
+      : focusVersion;
   const focusTitle = upgradedDone
     ? tr('升级完成', 'Upgrade Complete')
     : restarting
-    ? tr('正在重启应用', 'Restarting Application')
-    : tr('正在升级软件', 'Upgrading MailLite');
-  const focusDesc = isDesktopRuntime
+    ? tr('正在重启 MailLite', 'Restarting MailLite')
+    : tr('正在更新 MailLite', 'Updating MailLite');
+  const focusFootNote = isDesktopRuntime
     ? tr(
-        '更新完成后客户端将短暂重启并自动恢复，本地邮箱数据与设置完整保留。',
-        'The app will briefly restart to apply the update. Your local mailboxes and settings remain intact.'
+        '完成后自动重启客户端 · 本地邮箱数据完整保留',
+        'Restarts automatically when ready · Local mailboxes remain intact'
       )
     : tr(
-        '更新完成后本地服务将短暂停止并自动恢复，本地邮箱数据与设置完整保留。',
-        'The local service will briefly restart to apply the update. Your local mailboxes and settings remain intact.'
+        '完成后自动重启恢复 · 本地邮箱数据完整保留',
+        'Restarts automatically when ready · Local mailboxes remain intact'
       );
+  const focusLeftMetric =
+    effectiveFocusPhase === 'downloading'
+      ? focusBytesText || tr('准备下载...', 'Starting download...')
+      : effectiveFocusPhase === 'verifying'
+      ? tr('SHA-256 完整性校验', 'SHA-256 verification')
+      : effectiveFocusPhase === 'extracting' || effectiveFocusPhase === 'applying'
+      ? updateProgress?.asset_name || tr('原子替换安装中', 'Applying atomic update')
+      : effectiveFocusPhase === 'restarting'
+      ? tr('正在切换新版本', 'Switching to new version')
+      : effectiveFocusPhase === 'done'
+      ? tr('新版本已就绪', 'New version ready')
+      : tr('连接 GitHub 官方源', 'Connecting to GitHub');
+  const focusRightMetric = [
+    formatTransferSpeed(updateProgress?.speed_bytes_per_sec),
+    formatEtaDuration(updateProgress?.eta_seconds, tr),
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const methodLabel = (m?: InstallMethod) => {
     switch (m) {
@@ -991,127 +1030,135 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         ref={panelRef}
         onClick={(e) => e.stopPropagation()}
         className={`w-full ${
-          focusedUpgradeMode ? 'max-w-[440px]' : 'max-w-[580px]'
-        } transition-[max-width] duration-200 rounded-2xl bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]`}
+          focusedUpgradeMode
+            ? 'max-w-[404px] rounded-[22px]'
+            : 'max-w-[580px] rounded-2xl'
+        } transition-[max-width] duration-200 bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]`}
       >
         {focusedUpgradeMode ? (
           <div
             data-update-focused-view="1"
-            className="p-6 bg-white dark:bg-[#14171f] space-y-5"
+            className="p-6 bg-gradient-to-b from-white to-[#fafcff] dark:from-[#1a1e29] dark:to-[#12151d] ring-1 ring-inset ring-white/80 dark:ring-white/[0.06] space-y-5"
           >
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400">
-                  <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <span>{tr('软件升级', 'Software Upgrade')}</span>
+            {/* 顶部居中：应用图标 + 主标题 + 版本跃迁胶囊 */}
+            <div className="flex flex-col items-center text-center gap-2.5">
+              <div className="p-[3px] rounded-[16px] bg-gradient-to-br from-blue-500/30 via-sky-400/15 to-transparent">
+                <img
+                  src="/icon-192.png"
+                  alt="MailLite"
+                  className="w-12 h-12 rounded-[13px] object-cover shadow-md shadow-blue-600/25 block"
+                />
+              </div>
+              <h3 className="text-[18px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug">
+                {focusTitle}
+              </h3>
+              {focusVersionTransition && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-blue-500/8 dark:bg-blue-500/14 border border-blue-500/15 dark:border-blue-400/20 text-blue-700 dark:text-blue-300 font-mono font-semibold text-[11px] tabular-nums">
+                  {focusVersionTransition}
                 </span>
-                {focusVersion && (
-                  <span className="px-2 py-0.5 rounded-full bg-blue-500/10 dark:bg-blue-400/15 text-blue-700 dark:text-blue-300 font-mono font-semibold text-[10.5px] shrink-0">
-                    {focusVersion}
-                  </span>
+              )}
+            </div>
+
+            {/* 中部进度区：大号百分比 + 融合阶段胶囊 + 微光进度条 + 体积/速率行 */}
+            <div className="space-y-2.5 pt-0.5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-mono text-[26px] font-bold leading-none tracking-tight tabular-nums text-slate-900 dark:text-white">
+                  {focusPercentLabel}
+                </span>
+                <span
+                  data-update-stage-pill="1"
+                  data-stage-phase={effectiveFocusPhase}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-semibold leading-none shrink-0 transition-colors ${focusStagePillCls}`}
+                >
+                  {upgradedDone ? (
+                    <Check className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${focusStageDotCls} ${
+                        focusStageCapsule.pulsing ? 'animate-pulse' : ''
+                      }`}
+                    />
+                  )}
+                  <span>{focusStageCapsule.label}</span>
+                </span>
+              </div>
+
+              <div
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={
+                  focusIndeterminate ? undefined : focusPercent ?? undefined
+                }
+                className="relative h-[7px] w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-white/[0.08]"
+              >
+                {focusIndeterminate ? (
+                  <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-blue-500/30 via-sky-500/85 to-blue-500/30 animate-pulse" />
+                ) : (
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-300 ease-out ${
+                      upgradedDone
+                        ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
+                        : 'bg-gradient-to-r from-blue-600 to-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.45)]'
+                    } ${
+                      effectiveFocusPhase === 'applying' ||
+                      effectiveFocusPhase === 'verifying' ||
+                      effectiveFocusPhase === 'extracting' ||
+                      effectiveFocusPhase === 'restarting'
+                        ? 'animate-pulse'
+                        : ''
+                    }`}
+                    style={{ width: `${focusPercent ?? 0}%` }}
+                  />
                 )}
               </div>
 
-              <div className="space-y-1.5">
-                <h3 className="text-[20px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug">
-                  {focusTitle}
-                </h3>
-                <p className="text-[12.5px] leading-relaxed text-slate-500 dark:text-slate-400">
-                  {focusDesc}
-                </p>
-              </div>
-
-              <div className="space-y-2.5 pt-1">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[12px] text-slate-500 dark:text-slate-400">
-                    {tr('当前阶段', 'Current Stage')}
-                  </span>
-                  <span className="text-[12.5px] font-semibold text-slate-900 dark:text-slate-100">
-                    {focusStageLabel}
-                  </span>
-                </div>
-
-                <div
-                  role="progressbar"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={
-                    focusIndeterminate ? undefined : focusPercent ?? undefined
-                  }
-                  className="relative h-2 w-full overflow-hidden rounded-full bg-slate-200/85 dark:bg-white/[0.1]"
-                >
-                  {focusIndeterminate ? (
-                    <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-blue-500/30 via-blue-600/85 to-blue-500/30 animate-pulse" />
-                  ) : (
-                    <div
-                      className={`h-full rounded-full transition-[width] duration-300 ease-out ${
-                        upgradedDone
-                          ? 'bg-gradient-to-r from-emerald-500 to-emerald-400'
-                          : 'bg-gradient-to-r from-blue-500 to-sky-400'
-                      } ${
-                        effectiveFocusPhase === 'applying' ||
-                        effectiveFocusPhase === 'verifying' ||
-                        effectiveFocusPhase === 'extracting' ||
-                        effectiveFocusPhase === 'restarting'
-                          ? 'animate-pulse'
-                          : ''
-                      }`}
-                      style={{ width: `${focusPercent ?? 0}%` }}
-                    />
-                  )}
-                </div>
-
-                <div className="space-y-1">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="font-mono text-sm font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
-                      {focusPercentLabel}
-                    </span>
-                    {focusBytesText && (
-                      <span className="font-mono text-[12px] tabular-nums text-slate-500 dark:text-slate-400">
-                        {focusBytesText}
-                      </span>
-                    )}
-                  </div>
-                  {focusSubLine && (
-                    <div className="font-mono text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                      {focusSubLine}
-                    </div>
-                  )}
-                </div>
+              <div className="flex items-center justify-between gap-3 font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
+                <span className="truncate">{focusLeftMetric}</span>
+                {focusRightMetric && (
+                  <span className="shrink-0">{focusRightMetric}</span>
+                )}
               </div>
             </div>
 
-            {upgradedDone ? (
-              <div
-                data-update-done-bar="1"
-                className="w-full py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300 font-semibold text-xs text-center"
-              >
-                {tr('正在刷新界面...', 'Reloading interface...')}
-              </div>
-            ) : focusCancellable ? (
-              <button
-                type="button"
-                data-update-cancel-btn="1"
-                disabled={cancelling}
-                onClick={() => void handleCancelDownload()}
-                className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs cursor-pointer transition-colors disabled:opacity-55 disabled:cursor-not-allowed mh-pressable"
-              >
-                {cancelling
-                  ? tr('正在取消...', 'Cancelling...')
-                  : tr('取消下载', 'Cancel Download')}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled
-                data-update-cancel-btn="disabled"
-                className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-100/80 dark:bg-white/[0.04] text-slate-500 dark:text-slate-400 font-medium text-xs cursor-not-allowed"
-              >
-                {restarting
-                  ? tr('正在重启并恢复服务...', 'Restarting...')
-                  : tr('校验与安装中，请勿关闭...', 'Verifying & installing...')}
-              </button>
-            )}
+            {/* 底部克制次级取消按钮 + 极淡安全说明 */}
+            <div className="space-y-2.5 pt-0.5">
+              {upgradedDone ? (
+                <div
+                  data-update-done-bar="1"
+                  className="w-full py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/12 border border-emerald-200/80 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300 font-semibold text-xs text-center"
+                >
+                  {tr('正在刷新界面...', 'Reloading interface...')}
+                </div>
+              ) : focusCancellable ? (
+                <button
+                  type="button"
+                  data-update-cancel-btn="1"
+                  disabled={cancelling}
+                  onClick={() => void handleCancelDownload()}
+                  className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 border border-slate-200/90 hover:border-rose-200 dark:bg-white/[0.06] dark:hover:bg-rose-500/14 dark:text-slate-200 dark:hover:text-rose-300 dark:border-white/[0.09] dark:hover:border-rose-500/30 text-slate-700 font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed mh-pressable"
+                >
+                  {cancelling
+                    ? tr('正在取消...', 'Cancelling...')
+                    : tr('取消下载', 'Cancel Download')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  data-update-cancel-btn="disabled"
+                  className="w-full py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.07] bg-slate-100/70 dark:bg-white/[0.03] text-slate-400 dark:text-slate-500 font-medium text-xs cursor-not-allowed"
+                >
+                  {restarting
+                    ? tr('正在重启并恢复服务...', 'Restarting...')
+                    : tr('验证与替换中，请稍候...', 'Verifying & replacing...')}
+                </button>
+              )}
+
+              <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
+                {focusFootNote}
+              </p>
+            </div>
           </div>
         ) : (
           <>

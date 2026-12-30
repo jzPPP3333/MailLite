@@ -12,6 +12,7 @@ import {
   isComparableReleaseVersion,
   normalizeUpdateAvailabilityCache,
   resolveUpdateProgressPhaseLabel,
+  resolveUpdateStageCapsule,
   resolveUpdateStageShortLabel,
   shouldRunBackgroundUpdateCheck,
   shouldUseFocusedUpgradeView,
@@ -360,6 +361,31 @@ const trEn = (_zh: string, en: string) => en;
   assert.equal(resolveUpdateStageShortLabel('done', trZh), '升级完成');
   assert.equal(resolveUpdateStageShortLabel('restarting', trEn), 'Restarting');
   assert.equal(resolveUpdateStageShortLabel('done', trEn), 'Upgrade complete');
+  assert.deepEqual(resolveUpdateStageCapsule('downloading', trZh), {
+    label: '下载中',
+    tone: 'sky',
+    pulsing: true,
+  });
+  assert.deepEqual(resolveUpdateStageCapsule('verifying', trZh), {
+    label: '验证中',
+    tone: 'amber',
+    pulsing: true,
+  });
+  assert.deepEqual(resolveUpdateStageCapsule('applying', trZh), {
+    label: '替换中',
+    tone: 'indigo',
+    pulsing: true,
+  });
+  assert.deepEqual(resolveUpdateStageCapsule('restarting', trEn), {
+    label: 'Restarting',
+    tone: 'emerald',
+    pulsing: true,
+  });
+  assert.deepEqual(resolveUpdateStageCapsule('done', trZh), {
+    label: '已完成',
+    tone: 'emerald',
+    pulsing: false,
+  });
   assert.ok(resolveUpdateStageShortLabel('error', trZh).length > 0);
   assert.ok(resolveUpdateStageShortLabel('unknown-phase', trEn).length > 0);
 
