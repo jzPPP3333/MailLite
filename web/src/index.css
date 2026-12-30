@@ -3810,6 +3810,16 @@ html.dark[data-mh-wallpaper="both"] .classic-sidebar-shell {
   border-color: rgba(255, 255, 255, 0.09);
 }
 
+html[data-mh-wallpaper="both"] .classic-account-status-ring {
+  background-color: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 0 0 0.5px rgba(24, 24, 27, 0.08);
+}
+
+html.dark[data-mh-wallpaper="both"] .classic-account-status-ring {
+  background-color: rgba(28, 28, 32, 0.62);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+
 html.dark[data-mh-wallpaper="both"] .classic-list-island {
   background-color: rgba(25, 25, 28, var(--mh-wp-panel-dark, 0.76));
   border-color: rgba(255, 255, 255, 0.085);

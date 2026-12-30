@@ -2068,7 +2068,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }
                       >
                         <ProviderBadge provider={acc.provider} />
-                        <span className="absolute -bottom-0.5 -right-0.5 p-[1px] rounded-full bg-[#F5F4F0] dark:bg-[#1A1A1E]">
+                        <span className="classic-account-status-ring absolute -bottom-0.5 -right-0.5 flex items-center justify-center p-[1px] rounded-full bg-[#F5F4F0] dark:bg-[#1A1A1E]">
                           {accentColor ? (
                             <span
                               className="block w-[7px] h-[7px] rounded-full"
@@ -2348,7 +2348,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }
                       >
                         <ProviderBadge provider={acc.provider} />
-                        <span className="absolute -bottom-0.5 -right-0.5 p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
+                        <span className="classic-account-status-ring absolute -bottom-0.5 -right-0.5 flex items-center justify-center p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
                           {accentColor ? (
                             <span
                               className="block w-[7px] h-[7px] rounded-full"
@@ -2674,7 +2674,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }`}
                   >
                     <ProviderBadge provider={acc.provider} size="md" />
-                    <span className="absolute -bottom-0.5 -right-0.5 p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
+                    <span className="classic-account-status-ring absolute -bottom-0.5 -right-0.5 flex items-center justify-center p-[1.5px] rounded-full bg-[#EFEEEA] dark:bg-[#141416]">
                       <AccountStatusDot status={acc.status} error={acc.last_error} />
                     </span>
                     {acc.unread_count > 0 && (

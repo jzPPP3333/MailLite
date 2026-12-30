@@ -225,7 +225,7 @@ export const AccountStatusDot: React.FC<{ status: string; error?: string }> = ({
       return (
         <span
           title={tr('IMAP IDLE 实时监听中', 'IMAP IDLE Live Listening')}
-          className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
+          className="block w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
         />
       );
     case 'syncing':
@@ -233,21 +233,24 @@ export const AccountStatusDot: React.FC<{ status: string; error?: string }> = ({
       return (
         <span
           title={tr('正在同步邮件...', 'Syncing messages...')}
-          className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400 animate-ping shrink-0"
-        />
+          className="relative inline-flex w-1.5 h-1.5 shrink-0"
+        >
+          <span className="absolute inset-0 rounded-full bg-blue-500/75 dark:bg-blue-400/75 animate-ping" />
+          <span className="relative block w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />
+        </span>
       );
     case 'error':
       return (
         <span
           title={error || tr('连接异常', 'Connection error')}
-          className="w-1.5 h-1.5 rounded-full bg-rose-500 dark:bg-rose-400 shrink-0"
+          className="block w-1.5 h-1.5 rounded-full bg-rose-500 dark:bg-rose-400 shrink-0"
         />
       );
     default:
       return (
         <span
           title={tr('未启用或待机中', 'Disabled or idle')}
-          className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0"
+          className="block w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0"
         />
       );
   }
