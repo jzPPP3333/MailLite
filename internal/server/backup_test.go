@@ -193,7 +193,11 @@ func TestBackupExportStepUpPINAndTOTPReauthAndImportRoundTrip(t *testing.T) {
 	req2.AddCookie(authCookie)
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusUnauthorized {
+	if config.IsLite {
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("expected 200 in lite edition (TOTP ignored when sharing data dir), got %d: %s", rec2.Code, rec2.Body.String())
+		}
+	} else if rec2.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for wrong TOTP code, got %d: %s", rec2.Code, rec2.Body.String())
 	}
 

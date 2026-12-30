@@ -32,10 +32,9 @@ while [ $# -gt 0 ]; do
       EDITION="full"
       shift
       ;;
-    --lite)
-      echo "Error: Read-only edition has moved to standalone repository 'jzPPP3333/maillite-onlyin'." >&2
-      echo "Install pure read-only edition via:" >&2
-      echo "  curl -fsSL https://raw.githubusercontent.com/jzPPP3333/maillite-onlyin/main/install.sh | sh" >&2
+    --lite|--onlyin)
+      echo "Error: For the MailLite OnlyIn pure read-only release track (onlyin-v*), run:" >&2
+      echo "  curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh | sh" >&2
       exit 1
       ;;
     --version|-v)

@@ -1,4 +1,4 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload reload-app preview preview-stop seed-demo ui-perf-gate release release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run
+.PHONY: all web web-lite build build-full build-lite build-both reload reload-app preview preview-stop seed-demo ui-perf-gate release release-onlyin release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
@@ -74,13 +74,15 @@ reload-app:
 	fi
 	./scripts/build-desktop-macos.sh full $(shell go env GOARCH) $(VERSION) --install-app
 
-release-lite: web-lite
+release-onlyin: web-lite
 	@mkdir -p dist
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-lite-darwin-arm64 ./cmd/mailbox-hub
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-lite-darwin-amd64 ./cmd/mailbox-hub
-	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-lite-linux-amd64 ./cmd/mailbox-hub
-	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-lite-linux-arm64 ./cmd/mailbox-hub
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-lite-windows-amd64.exe ./cmd/mailbox-hub
+	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-onlyin-darwin-arm64 ./cmd/mailbox-hub
+	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-onlyin-darwin-amd64 ./cmd/mailbox-hub
+	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-onlyin-linux-amd64 ./cmd/mailbox-hub
+	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-onlyin-linux-arm64 ./cmd/mailbox-hub
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags lite -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-onlyin-windows-amd64.exe ./cmd/mailbox-hub
+
+release-lite: release-onlyin
 
 release-full: web
 	@mkdir -p dist
@@ -90,15 +92,15 @@ release-full: web
 	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-full-linux-arm64 ./cmd/mailbox-hub
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/maillite-full-windows-amd64.exe ./cmd/mailbox-hub
 
-# 产出跨平台 5 个 CLI 单文件发行二进制（纯收件版已拆分至独立仓库 maillite-onlyin）
+# 产出跨平台 5 个 Full CLI 单文件发行二进制（OnlyIn 纯收件轨道由 release-onlyin / tag onlyin-v* 独立触发）
 release: release-full
 
-release-all: release-full
+release-all: release-onlyin release-full
 
-# 一键将最新收信内核与 UI 修复物理裁剪（剥离全部 SMTP/翻译/推送/自更新源码）同步至独立纯收件仓库 maillite-onlyin
-LITE_REPO_DIR ?= ../maillite-onlyin
+# 按需将当前主仓代码裁剪导出为纯收件独立源码树快照（物理剔除全部 !lite 外联 Go 文件并校验零外联符号）
+LITE_SNAP_DIR ?= /tmp/maillite-onlyin-source-$(VERSION)
 sync-lite:
-	./scripts/sync-lite-repo.sh "$(LITE_REPO_DIR)"
+	python3 ./scripts/export-onlyin-source.py --src . --dst "$(LITE_SNAP_DIR)" --version "$(VERSION)"
 
 test:
 	go test -race -v ./cmd/... ./internal/...

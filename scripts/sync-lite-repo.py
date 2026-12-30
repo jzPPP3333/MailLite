@@ -25,15 +25,28 @@ import time
 BACKEND_FULL_ONLY_FILES = {
     "desktop/edition_full.go",
     "internal/config/edition_full.go",
+    "internal/mail/graph_send.go",
+    "internal/mail/identities.go",
+    "internal/mail/identities_smtp_test.go",
     "internal/mail/oauth2_smtp_test.go",
+    "internal/mail/outbox.go",
+    "internal/mail/outbox_test.go",
+    "internal/mail/outbox_worker.go",
     "internal/mail/smtp.go",
     "internal/mail/smtp_sent_append.go",
     "internal/mail/smtp_test.go",
+    "internal/mail/v1319_p0p1_smtp_regression_test.go",
+    "internal/mail/v1319_p2_regression_test.go",
     "internal/notify/bark.go",
     "internal/notify/bark_test.go",
     "internal/notify/notify_test.go",
+    "internal/notify/ntfy_webhook.go",
+    "internal/notify/ntfy_webhook_test.go",
     "internal/notify/tgbot.go",
+    "internal/notify/v1319_p0p1_regression_test.go",
+    "internal/notify/v1319_p2_regression_test.go",
     "internal/server/embed.go",
+    "internal/server/handlers_outbox.go",
     "internal/server/handlers_tg.go",
     "internal/server/handlers_update_full.go",
     "internal/translate/translator.go",
@@ -45,6 +58,9 @@ BACKEND_FULL_ONLY_FILES = {
     "internal/updater/selfupdate_full_test.go",
     "internal/updater/sources.go",
     "internal/updater/sources_test.go",
+    "internal/updater/windows_apply_plan.go",
+    "internal/updater/windows_apply_plan_test.go",
+    "internal/updater/windows_helper_windows.go",
 }
 
 FRONTEND_FULL_ONLY_FILES = {
@@ -69,9 +85,12 @@ REPO_EXCLUDED_PATHS = {
     "AGENTS.md",
     "EDITIONS.md",
     "TODO.md",
+    "CHANGELOG.onlyin.md",
+    "install-onlyin.sh",
     "docker-compose.lite.yml",
     "Formula/maillite.rb",
     "Formula/maillite-lite.rb",
+    "Formula/maillite-onlyin.rb",
     "docs/screenshots/classic-workbench-v1.3.1.webp",
     "docs/screenshots/classic-workbench-en-v1.3.1.webp",
     "docs/screenshots/classic-workbench-en.webp",
@@ -83,12 +102,16 @@ REPO_EXCLUDED_PATHS = {
     "docs/screenshots/telemail-chat.webp",
     "docs/screenshots/telemail-otp-bot-v1.3.0.webp",
     "scripts/cloudflare-feedback-worker.js",
+    "scripts/export-onlyin-source.py",
     "scripts/feedback-intake.py",
     "scripts/release-cockpit.py",
     "scripts/release-radar.sh",
+    "scripts/render-homebrew-formula-onlyin.sh",
     "scripts/sync-lite-repo.py",
     "scripts/sync-lite-repo.sh",
     ".github/workflows/sync-onlyin.yml",
+    ".github/workflows/onlyin-release.yml",
+    ".github/workflows/onlyin-release-desktop.yml",
 }
 
 REPO_EXCLUDED_PREFIXES = (
@@ -158,15 +181,15 @@ def make_executable(path: pathlib.Path) -> None:
 
 
 def transform_frontend_for_onlyin(dst_root: pathlib.Path) -> None:
-    # 1. web/src/edition.ts 固化为纯收件静态常量
+    # 1. web/src/edition.ts 固化为纯收件静态常量（指向统一主仓 jzPPP3333/MailLite 的 onlyin-v* 轨道）
     (dst_root / "web/src/edition.ts").write_text(
         """/**
- * MailLite OnlyIn 独立纯收件仓库静态标识：
- * 本仓库已物理剔除 SMTP 发信、在线翻译、外部推送与自更新源码。
+ * MailLite OnlyIn 纯收件静态源码树标识：
+ * 本代码树已物理剔除 SMTP 发信、在线翻译、外部推送与自更新源码。
  */
 export const IS_LITE_EDITION: boolean = true;
 
-export const EDITION_GITHUB_REPO = 'jzPPP3333/maillite-onlyin';
+export const EDITION_GITHUB_REPO = 'jzPPP3333/MailLite';
 """,
         encoding="utf-8",
     )
@@ -815,121 +838,7 @@ import {
     )
     tcm_path.write_text(tcm_txt, encoding="utf-8")
 
-    # 15. web/tests/updateRelease.test.ts 适配 OFFICIAL_GITHUB_REPO = maillite-onlyin
-    tur_path = dst_root / "web/tests/updateRelease.test.ts"
-    tur_txt = tur_path.read_text(encoding="utf-8")
-    tur_txt = assert_replace(
-        tur_txt,
-        """// 1. 官方 GitHub URL 白名单严格校验
-{
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://github.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
-    ),
-    true
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://github.com/jzPPP3333/MailLite/releases/download/v1.3.5/MailLite-Lite-v1.3.5-macos-arm64.dmg'
-    ),
-    true
-  );
-  // 拒绝钓鱼域、伪造路径、http、userinfo、控制字符
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://evil.example.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
-    ),
-    false
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://github.com/otheruser/MailLite/releases/tag/v1.3.5'
-    ),
-    false
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'http://github.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
-    ),
-    false
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://user:pass@github.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
-    ),
-    false
-  );
-  assert.equal(
-    sanitizeOfficialGitHubUrl('javascript:alert(1)'),
-    OFFICIAL_RELEASES_URL
-  );
-  assert.equal(
-    sanitizeOfficialDownloadUrl(
-      'https://github.com/jzPPP3333/MailLite/releases/tag/v1.3.5'
-    ),
-    ''
-  );
-  assert.equal(
-    sanitizeHttpsExternalUrl('javascript:alert(1)'),
-    OFFICIAL_RELEASES_URL
-  );
-}""",
-        """// 1. 官方 GitHub URL 白名单严格校验（默认绑定 jzPPP3333/maillite-onlyin）
-{
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://github.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5'
-    ),
-    true
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://github.com/jzPPP3333/maillite-onlyin/releases/download/v1.3.5/MailLite-OnlyIn-v1.3.5-macos-arm64.dmg'
-    ),
-    true
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://evil.example.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5'
-    ),
-    false
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://github.com/otheruser/maillite-onlyin/releases/tag/v1.3.5'
-    ),
-    false
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'http://github.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5'
-    ),
-    false
-  );
-  assert.equal(
-    isTrustedOfficialGitHubUrl(
-      'https://user:pass@github.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5'
-    ),
-    false
-  );
-  assert.equal(
-    sanitizeOfficialGitHubUrl('javascript:alert(1)'),
-    OFFICIAL_RELEASES_URL
-  );
-  assert.equal(
-    sanitizeOfficialDownloadUrl(
-      'https://github.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5'
-    ),
-    ''
-  );
-  assert.equal(
-    sanitizeHttpsExternalUrl('javascript:alert(1)'),
-    OFFICIAL_RELEASES_URL
-  );
-}""",
-        "updateRelease.test.ts:block1",
-    )
-    tur_path.write_text(tur_txt, encoding="utf-8")
+    # 15. web/tests/updateRelease.test.ts 已统一指向 jzPPP3333/MailLite 的 onlyin-v* 轨道，无需改写仓库名
 
 
 def write_onlyin_standalone_files(dst_root: pathlib.Path, version_tag: str) -> None:
@@ -1550,6 +1459,15 @@ check_consistency() {
   check_item "README.md" "$rm_zh_ver" "$CURRENT_TAG"
   check_item "README.en.md" "$rm_en_ver" "$CURRENT_TAG"
   check_item "install.sh" "$inst_ver" "$CURRENT_TAG" "install.sh (examples)"
+  if [ -f Formula/maillite-onlyin.rb ]; then
+    fm_ver="$(sed -n 's/^[[:space:]]*version "\\([^"]*\\)".*/\\1/p' Formula/maillite-onlyin.rb | head -n 1)"
+    if [ "$fm_ver" = "$CURRENT_VER" ]; then
+      printf "  [OK]   %-34s %s\\n" "Formula/maillite-onlyin.rb" "$fm_ver"
+    else
+      printf "  [INFO] %-34s Formula=%s (run --sync-formula after GitHub Release %s is live)\\n" \\
+        "Formula/maillite-onlyin.rb" "$fm_ver" "$CURRENT_TAG"
+    fi
+  fi
   return "$status"
 }
 
@@ -1613,9 +1531,44 @@ rewrite_file "README.md" '/maillite-onlyin-v[0-9][^[:space:]]*-darwin-arm64\\.ta
 rewrite_file "README.en.md" '/maillite-onlyin-v[0-9][^[:space:]]*-darwin-arm64\\.tar\\.gz/ { gsub(/maillite-onlyin-v[0-9][^[:space:]]*-darwin-arm64\\.tar\\.gz/, "maillite-onlyin-" tag "-darwin-arm64.tar.gz") } { print }'
 rewrite_file "install.sh" '/--version v[0-9][0-9A-Za-z.-]*/ { gsub(/--version v[0-9][0-9A-Za-z.-]*/, "--version " tag) } /\\(e\\.g\\. v[0-9][0-9A-Za-z.-]*\\)/ { gsub(/\\(e\\.g\\. v[0-9][0-9A-Za-z.-]*\\)/, "(e.g. " tag ")") } { print }'
 
+# Automatically stamp [Unreleased] in CHANGELOG.md with the new release tag & date if not already present
+if [ -f "CHANGELOG.md" ] && ! grep -Fq "## [${NEW_TAG}]" "CHANGELOG.md"; then
+  REL_DATE="$(date +%Y-%m-%d)"
+  cl_tmp="$(mktemp "CHANGELOG.md.tmp.XXXXXX")"
+  cp -p "CHANGELOG.md" "$cl_tmp"
+  if awk -v tag="$NEW_TAG" -v dt="$REL_DATE" '
+    /^## \\[Unreleased\\]/ && !stamped {
+      print "## [Unreleased]"
+      print ""
+      print "---"
+      print ""
+      print "## [" tag "] - " dt
+      stamped = 1
+      next
+    }
+    { print }
+  ' "CHANGELOG.md" > "$cl_tmp"; then
+    mv "$cl_tmp" "CHANGELOG.md"
+  else
+    rm -f "$cl_tmp"
+    exit 1
+  fi
+  echo "  [STAMP]  CHANGELOG.md                       ## [${NEW_TAG}] - ${REL_DATE}"
+fi
+
 CURRENT_TAG="$(read_current_tag)"
 CURRENT_VER="${CURRENT_TAG#v}"
 check_consistency
+
+cat <<EOF
+
+==> Next steps to cut standalone maillite-onlyin release ${NEW_TAG}:
+  1. make test && make build
+  2. git add -A && git commit -m "chore(release): bump version to ${NEW_TAG}"
+  3. git tag ${NEW_TAG} && git push origin main ${NEW_TAG}
+  4. Wait for GitHub Actions Release workflow to finish, then refresh Homebrew Formula:
+     ./scripts/bump-version.sh --sync-formula ${NEW_TAG}
+EOF
 """,
         encoding="utf-8",
     )
@@ -1648,6 +1601,29 @@ case "$RAW_TAG" in
   *)  TARGET="v${RAW_TAG}" ;;
 esac
 
+find_prev_tag() {
+  target_tag="$1"
+  if ! git -C "$ROOT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+    return 0
+  fi
+  tags="$(git -C "$ROOT_DIR" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname 2>/dev/null || true)"
+  if [ -z "$tags" ]; then
+    return 0
+  fi
+  if [ "$target_tag" = "Unreleased" ]; then
+    printf '%s\\n' "$tags" | head -n 1
+    return 0
+  fi
+  if printf '%s\\n' "$tags" | grep -Fxq "$target_tag"; then
+    printf '%s\\n' "$tags" | awk -v t="$target_tag" '
+      $0 == t { seen = 1; next }
+      seen { print; exit }
+    '
+  else
+    printf '%s\\n' "$tags" | head -n 1
+  fi
+}
+
 extract_section() {
   sec="$1"
   awk -v target="$sec" '
@@ -1660,6 +1636,7 @@ extract_section() {
   ' "$CHANGELOG" | sed '/^---[[:space:]]*$/d'
 }
 
+PREV_TAG="$(find_prev_tag "$TARGET")"
 NOTES=""
 if [ -f "$CHANGELOG" ]; then
   NOTES="$(extract_section "$TARGET")"
@@ -1669,7 +1646,15 @@ if [ -f "$CHANGELOG" ]; then
 fi
 
 if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ] && command -v git-cliff >/dev/null 2>&1 && [ -f "$CLIFF_CONFIG" ]; then
-  NOTES="$(git-cliff --repository "$ROOT_DIR" --config "$CLIFF_CONFIG" --latest --strip all 2>/dev/null || true)"
+  END_REF="HEAD"
+  if [ "$TARGET" != "Unreleased" ] && git -C "$ROOT_DIR" rev-parse -q --verify "refs/tags/${TARGET}" >/dev/null 2>&1; then
+    END_REF="$TARGET"
+  fi
+  if [ -n "$PREV_TAG" ]; then
+    NOTES="$(git-cliff --repository "$ROOT_DIR" --config "$CLIFF_CONFIG" "${PREV_TAG}..${END_REF}" --strip all 2>/dev/null || true)"
+  else
+    NOTES="$(git-cliff --repository "$ROOT_DIR" --config "$CLIFF_CONFIG" --latest --strip all 2>/dev/null || true)"
+  fi
 fi
 
 NOTES="$(printf '%s\\n' "$NOTES" | awk 'NF {p=1} p' | awk '{ lines[NR] = $0 } NF { last = NR } END { for (i = 1; i <= last; i++) print lines[i] }')"
@@ -1686,6 +1671,10 @@ cat <<'EOF'
 
 </details>
 EOF
+
+if [ -n "$PREV_TAG" ] && [ "$TARGET" != "Unreleased" ] && [ "$PREV_TAG" != "$TARGET" ]; then
+  printf '\\n**Full Changelog**: https://github.com/%s/compare/%s...%s\\n' "$REPO" "$PREV_TAG" "$TARGET"
+fi
 """,
         encoding="utf-8",
     )
@@ -1779,6 +1768,15 @@ VERSION="${1:-$(sed -n 's/^var version = "\\(v[^"]*\\)"/\\1/p' cmd/mailbox-hub/m
     win_ps1.write_text(win_txt, encoding="utf-8")
 
     # 10. GitHub Actions 工作流（独立纯收件 CI / CLI Release / Desktop Release / GHCR Docker）
+    drafter_yml = dst_root / ".github/release-drafter.yml"
+    if drafter_yml.exists():
+        drafter_txt = drafter_yml.read_text(encoding="utf-8")
+        drafter_txt = drafter_txt.replace(
+            "https://github.com/jzPPP3333/MailLite/compare/",
+            "https://github.com/jzPPP3333/maillite-onlyin/compare/",
+        )
+        drafter_yml.write_text(drafter_txt, encoding="utf-8")
+
     wf_dir = dst_root / ".github/workflows"
     wf_dir.mkdir(parents=True, exist_ok=True)
     (wf_dir / "ci.yml").write_text(
@@ -1915,6 +1913,12 @@ jobs:
         run: |
           sh ./scripts/render-homebrew-formula.sh "${GITHUB_REF_NAME}" dist/SHA256SUMS.txt dist
           sh ./scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > dist/RELEASE_NOTES.md
+          if ! grep -Eq '^### ' dist/RELEASE_NOTES.md; then
+            echo "CHANGELOG.md section not found for ${GITHUB_REF_NAME}; installing git-cliff fallback..."
+            curl -fsSL https://github.com/orhun/git-cliff/releases/download/v2.8.0/git-cliff-2.8.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /tmp
+            sudo install -m 0755 /tmp/git-cliff-2.8.0/git-cliff /usr/local/bin/git-cliff
+            sh ./scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > dist/RELEASE_NOTES.md
+          fi
           sh ./scripts/check-doc-tone.sh dist/RELEASE_NOTES.md
 
       - name: Publish GitHub Release
@@ -2549,12 +2553,23 @@ def verify_source_tree_purity(dst_root: pathlib.Path) -> None:
             raise RuntimeError(f"纯净度检查失败：{rel} 仍残留 lite 条件编译标签")
 
 
-def sync_repository(src_root: pathlib.Path, dst_root: pathlib.Path) -> None:
-    version_tag = read_main_version(src_root)
+def sync_repository(
+    src_root: pathlib.Path,
+    dst_root: pathlib.Path,
+    override_version: str | None = None,
+    init_git: bool = True,
+) -> None:
+    if override_version:
+        cleaned_ver = override_version.strip()
+        if cleaned_ver.lower().startswith("onlyin-"):
+            cleaned_ver = cleaned_ver[len("onlyin-") :]
+        version_tag = cleaned_ver if cleaned_ver.startswith("v") else f"v{cleaned_ver}"
+    else:
+        version_tag = read_main_version(src_root)
     dst_root.mkdir(parents=True, exist_ok=True)
 
-    # 初始化独立 Git 仓库（若尚未初始化）
-    if not (dst_root / ".git").exists():
+    # 初始化独立 Git 仓库（若尚未初始化且未显式禁用）
+    if init_git and not (dst_root / ".git").exists():
         subprocess.run(["git", "init", "-b", "main"], cwd=str(dst_root), check=True)
 
     # 将目标仓库中除 .git 与 web/node_modules 外的旧条目安全移入回收站批次目录后重建，确保已删文件不残留
@@ -2613,6 +2628,40 @@ def sync_repository(src_root: pathlib.Path, dst_root: pathlib.Path) -> None:
     transform_frontend_for_onlyin(dst_root)
     write_onlyin_standalone_files(dst_root, version_tag)
 
+    # 若显式指定了独立 OnlyIn 版本号，则同步覆写导出代码树中的 Go 与 npm 版本锚点
+    ver_plain = version_tag.lstrip("v")
+    for go_ver_rel in ("cmd/mailbox-hub/main.go", "desktop/main.go"):
+        gv_path = dst_root / go_ver_rel
+        if gv_path.exists():
+            gv_txt = re.sub(
+                r'^var version = "v[^"]*"$',
+                f'var version = "{version_tag}"',
+                gv_path.read_text(encoding="utf-8"),
+                count=1,
+                flags=re.MULTILINE,
+            )
+            gv_path.write_text(gv_txt, encoding="utf-8")
+    cfg_go_path = dst_root / "internal/config/config.go"
+    if cfg_go_path.exists():
+        cfg_txt = re.sub(
+            r'^var Version = "v[^"]*"$',
+            f'var Version = "{version_tag}"',
+            cfg_go_path.read_text(encoding="utf-8"),
+            count=1,
+            flags=re.MULTILINE,
+        )
+        cfg_go_path.write_text(cfg_txt, encoding="utf-8")
+    for npm_rel in ("web/package.json", "web/package-lock.json"):
+        np_path = dst_root / npm_rel
+        if np_path.exists():
+            np_txt = re.sub(
+                r'("version":\s*)"[^"]+"',
+                rf'\1"{ver_plain}"',
+                np_path.read_text(encoding="utf-8"),
+                count=2 if npm_rel.endswith("lock.json") else 1,
+            )
+            np_path.write_text(np_txt, encoding="utf-8")
+
     # 更新 .gitignore 适配 maillite-onlyin（移除 dist_lite 规则并确保 dist/.gitkeep 可跟踪以支持裸 clone 直接 go test）
     gi_path = dst_root / ".gitignore"
     if gi_path.exists():
@@ -2641,13 +2690,28 @@ def main() -> int:
         default=str(pathlib.Path(__file__).resolve().parent.parent.parent / "maillite-onlyin"),
         help="Target maillite-onlyin standalone repository path",
     )
+    parser.add_argument(
+        "--version",
+        default="",
+        help="Optional explicit SemVer tag (e.g. v1.4.0 or onlyin-v1.4.0) for the exported snapshot",
+    )
+    parser.add_argument(
+        "--no-git-init",
+        action="store_true",
+        help="Do not initialize a .git directory when exporting a clean source archive",
+    )
     args = parser.parse_args()
     src_root = pathlib.Path(args.src).resolve()
     dst_root = pathlib.Path(args.dst).resolve()
     if src_root == dst_root:
         print("Error: --src and --dst must be different directories", file=sys.stderr)
         return 1
-    sync_repository(src_root, dst_root)
+    sync_repository(
+        src_root,
+        dst_root,
+        override_version=args.version or None,
+        init_git=not args.no_git_init,
+    )
     return 0
 
 

@@ -448,3 +448,64 @@ func TestDesktopCheckDoesNotFallbackToCLIAssetWhenDesktopAssetMissing(t *testing
 		t.Fatalf("desktop runtime must not fall back to CLI archive URL: got %q, want %q", checkRes.DirectDownloadURL, releasePage)
 	}
 }
+
+func TestCheckLatestReleaseIgnoresOnlyInTrackTags(t *testing.T) {
+	origVer := config.Version
+	config.Version = "v1.3.22"
+	defer func() { config.Version = origVer }()
+
+	fullTag := "v1.3.23"
+	cliAsset := ExpectedAssetName("full", fullTag, runtime.GOOS, runtime.GOARCH)
+	fullPage := "https://github.com/jzPPP3333/MailLite/releases/tag/" + fullTag
+
+	var gotPerPage string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/jzPPP3333/MailLite/releases":
+			gotPerPage = r.URL.Query().Get("per_page")
+			list := []map[string]any{
+				{
+					"tag_name":     "onlyin-v9.9.9",
+					"name":         "MailLite OnlyIn v9.9.9",
+					"body":         "OnlyIn release must be ignored by Full updater",
+					"html_url":     "https://github.com/jzPPP3333/MailLite/releases/tag/onlyin-v9.9.9",
+					"published_at": "2026-12-30T01:00:00Z",
+					"assets":       []map[string]any{},
+				},
+				{
+					"tag_name":     fullTag,
+					"name":         "MailLite " + fullTag,
+					"body":         "Full release notes",
+					"html_url":     fullPage,
+					"published_at": "2026-12-29T01:00:00Z",
+					"assets": []map[string]any{
+						{"name": cliAsset, "size": 4096, "browser_download_url": srv.URL + "/download/" + cliAsset},
+						{"name": "SHA256SUMS.txt", "size": 128, "browser_download_url": srv.URL + "/download/SHA256SUMS.txt"},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(list)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	checkRes, err := CheckLatestRelease(context.Background(), CheckOptions{
+		APIBaseURL:        srv.URL,
+		AllowCustomOrigin: true,
+	})
+	if err != nil {
+		t.Fatalf("CheckLatestRelease failed: %v", err)
+	}
+	if gotPerPage != "30" {
+		t.Fatalf("expected per_page=30 for dual-track repo filtering, got %q", gotPerPage)
+	}
+	if checkRes.LatestVersion != fullTag {
+		t.Fatalf("Full updater must ignore onlyin-v9.9.9 and resolve %q, got %q", fullTag, checkRes.LatestVersion)
+	}
+	if len(checkRes.Releases) != 1 || checkRes.Releases[0].Version != fullTag {
+		t.Fatalf("unexpected filtered releases: %+v", checkRes.Releases)
+	}
+}

@@ -79,18 +79,56 @@ export interface UpdateReleaseCheckResult extends UpdateRuntimeInfo {
 }
 
 export const OFFICIAL_FULL_GITHUB_REPO = 'jzPPP3333/MailLite';
-export const OFFICIAL_LITE_GITHUB_REPO = 'jzPPP3333/maillite-onlyin';
+export const OFFICIAL_LITE_GITHUB_REPO = 'jzPPP3333/MailLite';
 export const OFFICIAL_GITHUB_REPO = OFFICIAL_FULL_GITHUB_REPO;
 export const OFFICIAL_GITHUB_PATH_PREFIX = `/${OFFICIAL_GITHUB_REPO}/`;
 export const OFFICIAL_RELEASES_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases`;
 export const OFFICIAL_LATEST_RELEASE_URL = `${OFFICIAL_RELEASES_URL}/latest`;
-export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=12`;
+export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=30`;
+export const ONLYIN_RELEASE_TAG_PREFIX = 'onlyin-';
 export const BROWSER_UPDATE_CHECK_TIMEOUT_MS = 15_000;
+
+const FULL_RELEASE_TAG_RE = /^[vV]?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
+const ONLYIN_RELEASE_TAG_RE = /^onlyin-[vV]?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/i;
 
 export function resolveOfficialRepoForEdition(edition?: string): string {
   return edition === 'lite'
     ? OFFICIAL_LITE_GITHUB_REPO
     : OFFICIAL_FULL_GITHUB_REPO;
+}
+
+/**
+ * 判断 GitHub Release tag 是否属于当前发行轨道：
+ * - OnlyIn (lite) 轨道仅匹配 onlyin-vX.Y.Z
+ * - Full 轨道仅匹配 vX.Y.Z，避免与 onlyin-v* 互相串版
+ */
+export function isReleaseTagForEdition(
+  rawTag?: string,
+  edition?: string
+): boolean {
+  const cleaned = (rawTag || '').trim();
+  if (!cleaned) return false;
+  if (edition === 'lite') {
+    return ONLYIN_RELEASE_TAG_RE.test(cleaned);
+  }
+  return FULL_RELEASE_TAG_RE.test(cleaned);
+}
+
+/**
+ * 将发行标签剥离轨道前缀（如 onlyin-v1.4.0 -> v1.4.0）并规范化为 SemVer 标签
+ */
+export function extractSemVerFromReleaseTag(
+  rawTag?: string,
+  edition?: string
+): string {
+  let cleaned = (rawTag || '').trim();
+  if (
+    edition === 'lite' &&
+    cleaned.toLowerCase().startsWith(ONLYIN_RELEASE_TAG_PREFIX)
+  ) {
+    cleaned = cleaned.slice(ONLYIN_RELEASE_TAG_PREFIX.length);
+  }
+  return normalizeSemVerTag(cleaned);
 }
 
 export const OFFICIAL_GITHUB_SOURCE: UpdateSourceItem = {
@@ -410,7 +448,7 @@ export async function checkGitHubReleaseFromBrowser(
 
   const targetRepo = resolveOfficialRepoForEdition(localInfo.edition);
   const targetReleasesUrl = `https://github.com/${targetRepo}/releases`;
-  const targetApiUrl = `https://api.github.com/repos/${targetRepo}/releases?per_page=12`;
+  const targetApiUrl = `https://api.github.com/repos/${targetRepo}/releases?per_page=30`;
 
   let res: Response;
   try {
@@ -485,7 +523,11 @@ export async function checkGitHubReleaseFromBrowser(
   }
 
   const list = (Array.isArray(rawList) ? rawList : [rawList]).filter(
-    (r) => r && !r.draft && !r.prerelease && Boolean(r.tag_name)
+    (r) =>
+      r &&
+      !r.draft &&
+      !r.prerelease &&
+      isReleaseTagForEdition(r.tag_name, localInfo.edition)
   );
   if (list.length === 0) {
     throw new Error(
@@ -494,8 +536,9 @@ export async function checkGitHubReleaseFromBrowser(
   }
 
   const releases: UpdateReleaseItem[] = list.map((data, idx) => {
-    const tag = normalizeSemVerTag(data.tag_name || '');
-    const safeTagFallback = `${targetReleasesUrl}/tag/${encodeURIComponent(tag)}`;
+    const rawTag = (data.tag_name || '').trim();
+    const tag = extractSemVerFromReleaseTag(rawTag, localInfo.edition);
+    const safeTagFallback = `${targetReleasesUrl}/tag/${encodeURIComponent(rawTag || tag)}`;
     const releaseUrl = sanitizeOfficialGitHubUrl(
       data.html_url,
       safeTagFallback,
@@ -551,7 +594,11 @@ export async function checkGitHubReleaseFromBrowser(
 
     return {
       version: tag,
-      name: data.name || `MailLite ${tag}`,
+      name:
+        data.name ||
+        (localInfo.edition === 'lite'
+          ? `MailLite OnlyIn ${tag}`
+          : `MailLite ${tag}`),
       published_at: data.published_at || '',
       release_url: releaseUrl,
       release_notes: data.body || '',
@@ -674,7 +721,14 @@ export function resolveUpdateModalDisplay(params: {
     } else if (checkResult.asset_url) {
       latestDownloadUrl = checkResult.asset_url;
     } else if (checkResult.asset_name) {
-      latestDownloadUrl = `${fallbackReleasesUrl}/download/${checkResult.latest_version}/${checkResult.asset_name}`;
+      const dlTag =
+        isLite &&
+        !checkResult.latest_version
+          .toLowerCase()
+          .startsWith(ONLYIN_RELEASE_TAG_PREFIX)
+          ? `${ONLYIN_RELEASE_TAG_PREFIX}${checkResult.latest_version}`
+          : checkResult.latest_version;
+      latestDownloadUrl = `${fallbackReleasesUrl}/download/${dlTag}/${checkResult.asset_name}`;
     } else {
       latestDownloadUrl = checkResult.release_url || `${fallbackReleasesUrl}/latest`;
     }

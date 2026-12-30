@@ -8,22 +8,28 @@ import tailwindcss from '@tailwindcss/vite';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-function readBuildVersionMeta(): {
+function readBuildVersionMeta(isLite: boolean): {
   appVersion: string;
   releaseVersions: string[];
 } {
   let appVersion = 'v0.0.0';
-  try {
-    const pkgPath = path.join(rootDir, 'package.json');
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
-      version?: string;
-    };
-    const raw = (pkg.version || '').trim();
-    if (raw) {
-      appVersion = /^[vV]/.test(raw) ? `v${raw.slice(1)}` : `v${raw}`;
+  const envVer = (process.env.VITE_APP_VERSION || '').trim();
+  if (envVer) {
+    const cleaned = envVer.replace(/^onlyin-/i, '');
+    appVersion = /^[vV]/.test(cleaned) ? `v${cleaned.slice(1)}` : `v${cleaned}`;
+  } else {
+    try {
+      const pkgPath = path.join(rootDir, 'package.json');
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+        version?: string;
+      };
+      const raw = (pkg.version || '').trim();
+      if (raw) {
+        appVersion = /^[vV]/.test(raw) ? `v${raw.slice(1)}` : `v${raw}`;
+      }
+    } catch {
+      // 忽略读取异常，交由运行时接口兜底
     }
-  } catch {
-    // 忽略读取异常，交由运行时接口兜底
   }
 
   const releaseVersions: string[] = [];
@@ -43,10 +49,15 @@ function readBuildVersionMeta(): {
   }
 
   try {
-    const changelogPath = path.resolve(rootDir, '../CHANGELOG.md');
+    const onlyinChangelogPath = path.resolve(rootDir, '../CHANGELOG.onlyin.md');
+    const defaultChangelogPath = path.resolve(rootDir, '../CHANGELOG.md');
+    const changelogPath =
+      isLite && fs.existsSync(onlyinChangelogPath)
+        ? onlyinChangelogPath
+        : defaultChangelogPath;
     if (fs.existsSync(changelogPath)) {
       const md = fs.readFileSync(changelogPath, 'utf8');
-      const regex = /^##\s+\[(v[0-9][^\]]*)\]/gm;
+      const regex = /^##\s+\[(?:onlyin-)?(v[0-9][^\]]*)\]/gim;
       let match: RegExpExecArray | null;
       while ((match = regex.exec(md)) !== null) {
         addVer(match[1]);
@@ -114,7 +125,7 @@ function mailliteEditionHtmlPlugin(isLite: boolean, outDir: string): Plugin {
 
 export default defineConfig(() => {
   const isLite = process.env.VITE_EDITION === 'lite';
-  const buildVersionMeta = readBuildVersionMeta();
+  const buildVersionMeta = readBuildVersionMeta(isLite);
   const outDir = path.resolve(
     rootDir,
     isLite ? '../internal/server/dist_lite' : '../internal/server/dist'

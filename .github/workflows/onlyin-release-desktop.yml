@@ -1,0 +1,224 @@
+name: OnlyIn Release Desktop (Wails v3)
+
+on:
+  push:
+    tags:
+      - 'onlyin-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing OnlyIn release tag (e.g. onlyin-v1.4.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onlyin-desktop-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build-macos:
+    name: macOS OnlyIn (arm64 + x64)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+      - name: Install frontend dependencies & build Lite web bundle
+        working-directory: web
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^onlyin-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "ERROR: Invalid OnlyIn release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          export VITE_APP_VERSION="v${BASH_REMATCH[1]}"
+          npm ci --no-audit --no-fund
+          npm run build:lite
+      - name: Build macOS MailLite OnlyIn .app bundles and .dmg installers
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^onlyin-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "ERROR: Invalid OnlyIn release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          SEMVER="v${BASH_REMATCH[1]}"
+          for arch in arm64 amd64; do
+            SKIP_WEB_BUILD=1 sh ./scripts/build-desktop-macos.sh lite "${arch}" "${SEMVER}" --dmg
+          done
+          ls -lh desktop/dist/MailLite-OnlyIn-*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-onlyin
+          path: desktop/dist/MailLite-OnlyIn-*.dmg
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows OnlyIn (x64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") -and -not (Test-Path "C:\Program Files\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed" }
+          }
+          foreach ($dir in @("C:\Program Files (x86)\NSIS", "C:\Program Files\NSIS")) {
+            if (Test-Path "$dir\makensis.exe") {
+              "$dir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              & "$dir\makensis.exe" /VERSION
+              break
+            }
+          }
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Install wails3 CLI for Windows icon resource embedding
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+      - name: Build Windows MailLite OnlyIn NSIS Setup & Portable ZIP
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^onlyin-(v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$') {
+            Write-Error "ERROR: Invalid OnlyIn release tag: $($env:RELEASE_TAG)"
+            exit 1
+          }
+          $semver = $Matches[1]
+          $env:VITE_APP_VERSION = $semver
+          ./scripts/package-desktop-windows.ps1 -Edition lite -Version $semver
+          $setups = @(Get-ChildItem -Path "desktop/dist/MailLite-OnlyIn-*-windows-x64-setup.exe" -ErrorAction SilentlyContinue)
+          if ($setups.Count -ne 1) {
+            Write-Error "ERROR: Expected 1 Windows NSIS installer, found $($setups.Count)"
+            exit 1
+          }
+          $portables = @(Get-ChildItem -Path "desktop/dist/MailLite-OnlyIn-*-windows-x64-portable.zip" -ErrorAction SilentlyContinue)
+          if ($portables.Count -ne 1) {
+            Write-Error "ERROR: Expected 1 Windows portable archive, found $($portables.Count)"
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-onlyin
+          path: |
+            desktop/dist/MailLite-OnlyIn-*-windows-x64-setup.exe
+            desktop/dist/MailLite-OnlyIn-*-windows-x64-portable.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux OnlyIn (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+      - name: Install GTK4 & WebKitGTK 6.0 system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev pkg-config
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+      - name: Build Linux MailLite OnlyIn .deb and Portable Tarball
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^onlyin-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "ERROR: Invalid OnlyIn release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          SEMVER="v${BASH_REMATCH[1]}"
+          VITE_APP_VERSION="${SEMVER}" sh ./scripts/package-desktop-linux.sh lite "${SEMVER}"
+          ls -lh desktop/dist/MailLite-OnlyIn-*.deb desktop/dist/MailLite-OnlyIn-*-portable.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-onlyin
+          path: |
+            desktop/dist/MailLite-OnlyIn-*.deb
+            desktop/dist/MailLite-OnlyIn-*-portable.tar.gz
+          if-no-files-found: error
+
+  publish-desktop-release:
+    name: Publish OnlyIn Desktop Artifacts & Checksums
+    needs: [build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: desktop-artifacts
+          merge-multiple: true
+      - name: Generate Desktop SHA-256 Checksums
+        working-directory: desktop-artifacts
+        run: |
+          sha256sum * > SHA256SUMS-desktop.txt
+          cat SHA256SUMS-desktop.txt
+      - name: Attach OnlyIn Desktop Packages to GitHub Release (latest=false)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          SEMVER="${RELEASE_TAG#onlyin-}"
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if ! gh release create "$RELEASE_TAG" \
+              --verify-tag \
+              --latest=false \
+              --title "MailLite OnlyIn ${SEMVER}" \
+              --notes ""; then
+              gh release view "$RELEASE_TAG" >/dev/null 2>&1
+            fi
+          fi
+          gh release upload "$RELEASE_TAG" \
+            desktop-artifacts/*.dmg \
+            desktop-artifacts/*.exe \
+            desktop-artifacts/*.zip \
+            desktop-artifacts/*.deb \
+            desktop-artifacts/*.tar.gz \
+            desktop-artifacts/SHA256SUMS-desktop.txt \
+            --clobber

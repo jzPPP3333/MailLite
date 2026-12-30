@@ -1177,10 +1177,6 @@ func (s *Server) registerRoutes() {
 
 	s.registerFullEditionRoutes()
 
-	s.mux.HandleFunc("POST /api/outbox", s.handleEnqueueOutbox)
-	s.mux.HandleFunc("GET /api/outbox", s.handleListOutbox)
-	s.mux.HandleFunc("POST /api/outbox/{id}/cancel", s.handleCancelOutbox)
-
 	s.mux.HandleFunc("GET /api/v1/otp/latest", s.handleAutomationLatestOTP)
 	s.mux.HandleFunc("GET /api/v1/messages", s.handleAutomationListMessages)
 	s.mux.HandleFunc("POST /api/v1/inbound/cf-email", s.handleCFInboundEmail)

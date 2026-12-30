@@ -51,9 +51,12 @@ func TestLiteEditionPhysicalStrippingAndReadonlyTelegram(t *testing.T) {
 	strippedRoutes := []string{
 		"/api/tg/send",
 		"/api/messages/send",
+		"/api/outbox",
 		"/api/messages/1/translate",
 		"/api/notify/test-bark",
 		"/api/notify/test-tg",
+		"/api/notify/test-ntfy",
+		"/api/notify/test-webhook",
 		"/api/system/update/check",
 		"/api/system/update/apply",
 		"/api/settings/totp/setup",

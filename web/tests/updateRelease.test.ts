@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {
   checkGitHubReleaseFromBrowser,
+  extractSemVerFromReleaseTag,
   getLocalizedUpdateSourceName,
+  isReleaseTagForEdition,
   isTrustedOfficialGitHubUrl,
   OFFICIAL_RELEASES_URL,
   resolveUpdateChecksumNotice,
@@ -106,7 +108,7 @@ import {
   assert.ok(!mirrorFallbackNotice.includes('官方源交叉'));
 }
 
-// 3. OnlyIn 纯收件版浏览器直查：独立仓库白名单、超时拦截与远端恶意链接清洗
+// 3. OnlyIn 纯收件版浏览器直查：同仓双轨 onlyin-v* 前缀隔离、白名单清洗与超时拦截
 const runtime: UpdateRuntimeInfo = {
   current_version: 'v1.3.4',
   edition: 'lite',
@@ -118,13 +120,27 @@ const runtime: UpdateRuntimeInfo = {
 };
 
 {
+  assert.equal(isReleaseTagForEdition('onlyin-v1.4.0', 'lite'), true);
+  assert.equal(isReleaseTagForEdition('v1.3.23', 'lite'), false);
+  assert.equal(isReleaseTagForEdition('v1.3.23', 'full'), true);
+  assert.equal(isReleaseTagForEdition('onlyin-v1.4.0', 'full'), false);
+  assert.equal(extractSemVerFromReleaseTag('onlyin-v1.4.0', 'lite'), 'v1.4.0');
+
   const result = await checkGitHubReleaseFromBrowser(runtime, {
     locale: 'en',
     fetchImpl: (async () =>
       new Response(
         JSON.stringify([
           {
-            tag_name: 'v1.3.5',
+            tag_name: 'v1.3.23',
+            name: 'MailLite v1.3.23',
+            body: 'Full release should be ignored by OnlyIn track',
+            html_url: 'https://github.com/jzPPP3333/MailLite/releases/tag/v1.3.23',
+            published_at: '2026-12-28T11:21:31Z',
+            assets: [],
+          },
+          {
+            tag_name: 'onlyin-v1.3.5',
             name: 'MailLite OnlyIn v1.3.5',
             body: 'Release notes',
             html_url: 'https://evil.example.com/phishing',
@@ -140,7 +156,7 @@ const runtime: UpdateRuntimeInfo = {
                 name: 'maillite-onlyin-v1.3.5-darwin-arm64.tar.gz',
                 size: 512,
                 browser_download_url:
-                  'https://github.com/jzPPP3333/maillite-onlyin/releases/download/v1.3.5/maillite-onlyin-v1.3.5-darwin-arm64.tar.gz',
+                  'https://github.com/jzPPP3333/MailLite/releases/download/onlyin-v1.3.5/maillite-onlyin-v1.3.5-darwin-arm64.tar.gz',
               },
             ],
           },
@@ -150,10 +166,12 @@ const runtime: UpdateRuntimeInfo = {
   });
 
   assert.equal(result.has_update, true);
+  assert.equal(result.latest_version, 'v1.3.5');
+  assert.equal(result.releases?.length, 1);
   assert.equal(
     result.release_url,
-    'https://github.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5',
-    '非法 html_url 必须回退至官方纯收件仓固定 tag 页'
+    'https://github.com/jzPPP3333/MailLite/releases/tag/onlyin-v1.3.5',
+    '非法 html_url 必须回退至主仓 onlyin-v* 固定 tag 页'
   );
   assert.equal(
     result.desktop_asset_url,
@@ -162,12 +180,12 @@ const runtime: UpdateRuntimeInfo = {
   );
   assert.equal(
     result.direct_download_url,
-    'https://github.com/jzPPP3333/maillite-onlyin/releases/tag/v1.3.5',
+    'https://github.com/jzPPP3333/MailLite/releases/tag/onlyin-v1.3.5',
     '桌面端缺失桌面安装包时，直链必须回退到 Release 页面而不能错指 CLI 压缩包'
   );
   assert.equal(
     result.asset_url,
-    'https://github.com/jzPPP3333/maillite-onlyin/releases/download/v1.3.5/maillite-onlyin-v1.3.5-darwin-arm64.tar.gz'
+    'https://github.com/jzPPP3333/MailLite/releases/download/onlyin-v1.3.5/maillite-onlyin-v1.3.5-darwin-arm64.tar.gz'
   );
   assert.equal(result.source_id, 'github');
   assert.equal(result.checksum_source, 'official');

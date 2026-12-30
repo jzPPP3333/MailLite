@@ -36,6 +36,7 @@ const (
 	maxArchiveBytes       = 96 * 1024 * 1024
 	maxDesktopBundleBytes = 180 * 1024 * 1024
 	maxReleasesListed     = 12
+	maxReleasesFetched    = 30
 )
 
 // ReleaseItem 表示单个官方正式版本的元信息与各形态下载地址
@@ -345,7 +346,7 @@ func fetchReleasesViaSelectedSource(
 	src UpdateSource,
 	opts CheckOptions,
 ) ([]githubReleaseResp, error) {
-	listEndpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", apiBase, repo, maxReleasesListed)
+	listEndpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", apiBase, repo, maxReleasesFetched)
 	latestEndpoint := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repo)
 
 	// 1. 优先请求 Releases 列表接口（均经由所选源）

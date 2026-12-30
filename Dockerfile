@@ -27,7 +27,10 @@ COPY --from=web-builder /src/internal/server/dist_lite ./internal/server/dist_li
 RUN BUILD_OS="${TARGETOS:-linux}" && \
     BUILD_ARCH="${TARGETARCH:-$(go env GOARCH)}" && \
     if [ "$EDITION" = "lite" ]; then \
-      GOOS="$BUILD_OS" GOARCH="$BUILD_ARCH" go build -tags lite -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/mailbox-hub ./cmd/mailbox-hub; \
+      GOOS="$BUILD_OS" GOARCH="$BUILD_ARCH" go build -tags lite -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/mailbox-hub ./cmd/mailbox-hub && \
+      if grep -aEq "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" /out/mailbox-hub; then \
+        echo "ERROR: unexpected outbound module symbol in lite binary" >&2; exit 1; \
+      fi; \
     else \
       GOOS="$BUILD_OS" GOARCH="$BUILD_ARCH" go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/mailbox-hub ./cmd/mailbox-hub; \
     fi
@@ -44,7 +47,8 @@ RUN apk add --no-cache ca-certificates tzdata su-exec && \
 COPY --from=go-builder /out/mailbox-hub /usr/local/bin/mailbox-hub
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh && \
-    ln -s /usr/local/bin/mailbox-hub /usr/local/bin/maillite
+    ln -s /usr/local/bin/mailbox-hub /usr/local/bin/maillite && \
+    ln -s /usr/local/bin/mailbox-hub /usr/local/bin/maillite-onlyin
 VOLUME ["/data"]
 EXPOSE 18888
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
