@@ -47,7 +47,7 @@
 
 MailLite is a self-hosted multi-mailbox client and OTP aggregator that runs on your machine. The server compiles into a single pure-Go executable (embedding the pre-compressed React UI and SQLite FTS5, with no external runtime dependencies) supporting `IMAP`, `Microsoft Graph`, and `Cloudflare Email Routing` inbound, paired with Wails v3 desktop apps and Docker images. All credentials and mail stay encrypted on local disk.
 
-This repository also maintains the read-only **`MailLite OnlyIn`** track (`onlyin-v*` tags; see [Read-Only Track](#read-only-track-maillite-onlyin) and [EDITIONS.md](EDITIONS.md)), stripping all outbound mail, translation, and external push modules at compile time while keeping official-GitHub SHA-256 self-update.
+This repository also maintains the read-only **`MailLite OnlyIn`** track (`onlyin-v*` tags; see [Read-Only Track](#read-only-track-maillite-onlyin) and [EDITIONS.md](EDITIONS.md)). Both tracks **release independently with separate version numbers**: Full uses `v*` tags as GitHub `Latest`, while OnlyIn strips outbound mail, translation, and external push at compile time and retains only official-GitHub SHA-256 self-update.
 
 ---
 
@@ -62,6 +62,8 @@ This repository also maintains the read-only **`MailLite OnlyIn`** track (`onlyi
 ---
 
 ## Quick Start
+
+> The commands and downloads below are for the **Full edition (`v*` tags / GitHub `Latest`)**. The read-only edition releases on its own schedule and version numbers; see [Read-Only Track (MailLite OnlyIn)](#read-only-track-maillite-onlyin) below instead of downloading `Latest`.
 
 ### Desktop
 
@@ -143,7 +145,9 @@ make desktop-dmg                                      # macOS .app & .dmg
 
 ## Read-Only Track (MailLite OnlyIn)
 
-The standalone `maillite-onlyin` repository has been merged back into this repository under independent `onlyin-v*` release tags (`--latest=false`, keeping Full `v*` as GitHub Latest). Both editions share core `IMAP IDLE`, SQLite indexing, and UI improvements while keeping independent release schedules.
+The standalone `maillite-onlyin` repository has been merged back into this repository under `onlyin-v*` tags (`--latest=false`). Full (`v*`) and OnlyIn (`onlyin-v*`) **release independently with separate version numbers**, sharing core `IMAP IDLE`, SQLite indexing, and UI updates while keeping separate release cadences.
+
+> **Migration notice**: Until the first unified `onlyin-v*` release (`onlyin-v1.3.20`) is published here, `install-onlyin.sh`, Homebrew `maillite-onlyin`, and the `:onlyin` Docker tag are not yet live. In the meantime, download `v1.3.19` from the legacy [jzPPP3333/maillite-onlyin](https://github.com/jzPPP3333/maillite-onlyin/releases/latest) repository or build locally via `make build-lite`; once `onlyin-v1.3.20` is out, existing `v1.3.19` users can upgrade directly via in-app self-update.
 
 - **Compile-Time Stripping**: Built with `-tags lite` and `VITE_EDITION=lite` to exclude SMTP/Graph sending, outbox queues, online translation, external push, and TOTP, retaining only official-GitHub SHA-256 self-update (off by default, no third-party mirrors).
 - **Automated Zero-Outbound Audit**: CI runs `strings` checks on every `maillite-onlyin-*` binary and attaches `maillite-onlyin-*-source.tar.gz` with all `!lite` Go files removed for direct offline auditing.
@@ -151,7 +155,7 @@ The standalone `maillite-onlyin` repository has been merged back into this repos
 
 | Channel | Command or Package |
 | --- | --- |
-| **Desktop** | Download `MailLite-OnlyIn-*` packages from an `onlyin-v*` release on [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) |
+| **Desktop** | Download `MailLite-OnlyIn-*` packages from an `onlyin-v*` release on [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) (do not click `Latest`, which points to Full) |
 | **One-Line Installer (macOS / Linux)** | `curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh \| sh` |
 | **Homebrew** | `brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite && brew install maillite-onlyin` |
 | **Docker / GHCR** | `ghcr.io/jzppp3333/maillite:onlyin` (multi-arch, mirrored to `ghcr.io/jzppp3333/maillite-onlyin:latest`) |

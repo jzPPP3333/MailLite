@@ -47,7 +47,7 @@
 
 MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务端编译为单个纯 Go 可执行文件（内嵌预压缩 React 前端与 SQLite FTS5 索引，无需额外运行时依赖），支持 `IMAP`、`Microsoft Graph` 增量同步与 `Cloudflare Email Routing` 实时入站，另提供 Wails v3 三端桌面客户端与 Docker 镜像，所有凭据与邮件均加密保存在本地。
 
-本仓库同时维护只收不发的 **`MailLite OnlyIn`** 纯收件轨道（标签 `onlyin-v*`，详见 [纯收件版说明](#纯收件版-maillite-onlyin) 与 [EDITIONS.md](EDITIONS.md)），在编译期物理剔除全部发信、在线翻译与外部推送模块，仅保留 GitHub 官方源验签自动更新。
+本仓库同时维护只收不发的 **`MailLite OnlyIn`** 纯收件轨道（标签 `onlyin-v*`，详见 [纯收件版说明](#纯收件版-maillite-onlyin) 与 [EDITIONS.md](EDITIONS.md)）。两条轨道**分开发版、版本号独立递增**：完整版使用 `v*` 标签并固定为 GitHub `Latest`，纯收件版在编译期剔除发信、在线翻译与外部推送，仅保留 GitHub 官方源验签自动更新。
 
 ---
 
@@ -62,6 +62,8 @@ MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务�
 ---
 
 ## 快速开始
+
+> 以下安装方式均对应**完整版（`v*` 标签 / GitHub `Latest`）**。纯收件版与完整版分开发版、版本号互不绑定，下载纯收件版请看下方 [纯收件版（MailLite OnlyIn）](#纯收件版-maillite-onlyin)，勿直接点 `Latest`。
 
 ### 桌面端
 
@@ -143,7 +145,9 @@ make desktop-dmg                                      # macOS .app 与 .dmg
 
 ## 纯收件版（MailLite OnlyIn）
 
-原独立仓库 `maillite-onlyin` 已迁回本仓库，通过独立前缀标签 `onlyin-v*`（`--latest=false`，不覆盖完整版 `Latest`）同仓双轨发布，既共享底层 `IMAP IDLE`、SQLite 检索与界面改进，又保持独立发版节奏。
+原独立仓库 `maillite-onlyin` 已迁回本仓库，通过 `onlyin-v*` 前缀标签（`--latest=false`）与完整版 `v*` **分开发版、版本号各自递增**，既共享底层 `IMAP IDLE`、SQLite 检索与界面改进，又保持独立发版节奏。
+
+> **迁回过渡期提示**：本仓库首个 `onlyin-v*` 同仓版本（`onlyin-v1.3.20`）发布前，下方 `install-onlyin.sh`、Homebrew `maillite-onlyin` 与 `:onlyin` 镜像尚未就绪。当前可暂从旧仓库 [jzPPP3333/maillite-onlyin](https://github.com/jzPPP3333/maillite-onlyin/releases/latest) 获取 `v1.3.19`，或在本仓库执行 `make build-lite` 本地编译；`onlyin-v1.3.20` 发布后旧版用户可直接通过应用内自动更新迁移至主仓轨道。
 
 - **编译期物理剔除**：通过 `-tags lite` 与 `VITE_EDITION=lite` 剔除发信、待发队列、在线翻译、外部推送与 TOTP，仅保留 GitHub 官方源验签自动更新（默认关闭，不接第三方镜像）。
 - **自动零外联审计**：CI 对每个 `maillite-onlyin-*` 二进制执行 `strings` 符号校验，并随 Release 附带已物理移除全部 `!lite` 源码文件的归档 `maillite-onlyin-*-source.tar.gz`。
@@ -151,7 +155,7 @@ make desktop-dmg                                      # macOS .app 与 .dmg
 
 | 获取方式 | 命令或安装包 |
 | --- | --- |
-| **桌面端** | 前往 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) 选取 `onlyin-v*` 标签下的 `MailLite-OnlyIn-*` 安装包 |
+| **桌面端** | 前往 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) 选取 `onlyin-v*` 标签下的 `MailLite-OnlyIn-*` 安装包（勿点 `Latest`，`Latest` 为完整版） |
 | **一键安装（macOS / Linux）** | `curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh \| sh` |
 | **Homebrew** | `brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite && brew install maillite-onlyin` |
 | **Docker / GHCR** | `ghcr.io/jzppp3333/maillite:onlyin`（多架构，同步镜像至 `ghcr.io/jzppp3333/maillite-onlyin:latest`） |
