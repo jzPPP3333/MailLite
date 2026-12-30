@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Archive, ArrowDown, ArrowUp, Ban, BellOff, Bug, Check, CheckSquare, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Folder, FolderPlus, HelpCircle,
   CalendarPlus, Clock, KeyRound, Lightbulb, ListTodo, Loader2, Mail, MailOpen, MoreHorizontal, Paperclip,
-  ShieldCheck, Sparkles, Square, Star, Trash2, X,
+  Search, ShieldCheck, Sparkles, Square, Star, Trash2, X,
 } from 'lucide-react';
 import {
   api, copyText, type Account, type Attachment, type BotInlineButton, type ChatBubbleMessage,
@@ -93,6 +93,8 @@ import {
   TelegramMessageBody,
   resolveMessageBodyState,
 } from './stream/TelegramMessageBody';
+import { SearchHighlightText } from '../components/SearchHighlightText';
+import { extractSearchHighlightTerms } from '../utils/searchQuery';
 import {
   TelegramMessageContextMenu,
   type BubbleContextMenuState,
@@ -302,6 +304,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   } = props;
 
   const { tr, lang } = useI18n();
+  const chatHighlightTerms = useMemo(
+    () => extractSearchHighlightTerms(chatSearch),
+    [chatSearch]
+  );
 
   const [actionSnoozeMsg, setActionSnoozeMsg] = useState<ChatBubbleMessage | null>(null);
   const notifyActionsChanged = useCallback(() => {
@@ -3315,6 +3321,34 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         </AnimatedFloatingPresence>
       </div>
 
+      {chatSearch.trim() !== '' && (
+        <div
+          data-tg-chat-search-banner="1"
+          className="relative shrink-0 z-25 px-3.5 sm:px-6 lg:px-8 pt-1.5 pb-0.5 desktop-no-drag"
+        >
+          <div className="tg-stream-content-col flex items-center justify-between gap-2 px-3 py-1.5 rounded-[12px] bg-amber-50/90 dark:bg-amber-500/12 border border-amber-300/60 dark:border-amber-400/25 text-[12px]">
+            <div className="flex items-center gap-2 min-w-0 text-amber-950 dark:text-amber-100">
+              <Search className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+              <span className="truncate">
+                {loading
+                  ? tr(`正在检索「${chatSearch.trim()}」...`, `Searching "${chatSearch.trim()}"...`)
+                  : tr(
+                      `当前对话搜索「${chatSearch.trim()}」· 命中 ${total} 封`,
+                      `Search "${chatSearch.trim()}" · ${total} matches`
+                    )}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChatSearchChange('')}
+              className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/85 hover:bg-white dark:bg-white/12 dark:hover:bg-white/20 text-amber-900 dark:text-amber-100 transition-colors cursor-pointer"
+            >
+              {tr('查看全部往来', 'Show all')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 对话正序滚动主视口（纯净无壁纸画布，禁用原生 overflow-anchor 由 DOM 锚点精确接管零跳动历史拼接） */}
       <div
         ref={scrollRef}
@@ -3843,9 +3877,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                               data-privacy="content"
                               className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text break-words leading-snug"
                             >
-                              {isTranslatedOpen && msg.translated_subject
-                                ? msg.translated_subject
-                                : msg.subject || tr('（无主题）', '(No subject)')}
+                              <SearchHighlightText
+                                text={
+                                  isTranslatedOpen && msg.translated_subject
+                                    ? msg.translated_subject
+                                    : msg.subject || tr('（无主题）', '(No subject)')
+                                }
+                                terms={chatHighlightTerms}
+                              />
                             </div>
                             <div
                               data-privacy="identity"
@@ -3912,6 +3951,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                         loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                         resolvedTheme={resolvedTheme}
                         allowRemoteImages={allowRemoteImages}
+                        highlightTerms={chatHighlightTerms}
                         accountProxyMode={
                           msg.account_proxy_mode ||
                           accounts.find((a) => a.id === msg.account_id)?.proxy_mode
@@ -3979,9 +4019,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                       data-privacy="content"
                                       className="text-[14.5px] font-semibold text-[#14263b] dark:text-white leading-snug break-words"
                                     >
-                                      {isTranslatedOpen && msg.translated_subject
-                                        ? msg.translated_subject
-                                        : msg.subject}
+                                      <SearchHighlightText
+                                        text={
+                                          (isTranslatedOpen && msg.translated_subject
+                                            ? msg.translated_subject
+                                            : msg.subject) || ''
+                                        }
+                                        terms={chatHighlightTerms}
+                                      />
                                     </span>
                                   </div>
                                 </div>
@@ -4007,6 +4052,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                highlightTerms={chatHighlightTerms}
                                 accountProxyMode={
                                   msg.account_proxy_mode ||
                                   accounts.find((a) => a.id === msg.account_id)?.proxy_mode
@@ -4251,9 +4297,14 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                       data-privacy="content"
                                       className="text-[15px] font-bold text-[#1d1d1f] dark:text-tg-text leading-snug break-words"
                                     >
-                                      {isTranslatedOpen && msg.translated_subject
-                                        ? msg.translated_subject
-                                        : msg.subject || tr('（无主题）', '(No subject)')}
+                                      <SearchHighlightText
+                                        text={
+                                          isTranslatedOpen && msg.translated_subject
+                                            ? msg.translated_subject
+                                            : msg.subject || tr('（无主题）', '(No subject)')
+                                        }
+                                        terms={chatHighlightTerms}
+                                      />
                                     </span>
                                   </div>
                                 </div>
@@ -4279,6 +4330,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
                                 allowRemoteImages={allowRemoteImages}
+                                highlightTerms={chatHighlightTerms}
                                 accountProxyMode={
                                   msg.account_proxy_mode ||
                                   accounts.find((a) => a.id === msg.account_id)?.proxy_mode

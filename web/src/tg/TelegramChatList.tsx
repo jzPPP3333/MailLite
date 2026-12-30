@@ -57,6 +57,7 @@ import {
   shouldHideFeedbackBotForOfficialSelf,
 } from '../utils/officialFeedback';
 import { shouldAutoLoadNextOnScroll } from '../utils/pagination';
+import { extractSearchHighlightTerms } from '../utils/searchQuery';
 import {
   invertThreadSelectionKeys,
   pruneSelectedThreadKeys,
@@ -162,6 +163,7 @@ interface TelegramChatListProps {
   triageBadgeCount: number;
   activeChat: TelegramActiveChatTarget | null;
   searchQuery: string;
+  searchError?: string | null;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   loading: boolean;
   syncingAll: boolean;
@@ -252,6 +254,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   triageBadgeCount,
   activeChat,
   searchQuery,
+  searchError = null,
   searchInputRef,
   loading,
   syncingAll,
@@ -1201,6 +1204,11 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     folder === 'all' &&
     archived.thread_count > 0;
 
+  const searchHighlightTerms = useMemo(
+    () => extractSearchHighlightTerms(searchQuery),
+    [searchQuery]
+  );
+
   const folderMap = useMemo(() => {
     const m = new Map<number, TGCustomFolder>();
     for (const f of customFolders) {
@@ -2090,6 +2098,8 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         selectionMode={threadSelectionMode && viewMode === 'sender'}
         checked={selectedThreadKeys.has(item.sender_key.trim().toLowerCase())}
         onToggleSelect={handleToggleThreadSelect}
+        highlightTerms={searchHighlightTerms}
+        isSearching={Boolean(searchQuery.trim())}
       />
     );
   };
@@ -2229,6 +2239,9 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         counts={counts}
         triageBadgeCount={triageBadgeCount}
         searchQuery={searchQuery}
+        searchError={searchError}
+        searchTotal={viewMode === 'sender' ? (totalSenders ?? senders.length) : channels.length}
+        searchLoading={loading}
         searchInputRef={searchInputRef}
         syncingAll={syncingAll}
         sseConnected={sseConnected}

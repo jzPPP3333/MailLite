@@ -343,6 +343,8 @@ export interface MessageSummary {
   snoozed_until?: number;
   snooze_note?: string;
   snoozed_back_at?: number;
+  search_snippet?: string;
+  search_matches?: string[];
 }
 
 export interface MessageDetail extends MessageSummary {
@@ -449,6 +451,8 @@ export interface SenderThread {
   last_is_read: boolean;
   last_is_starred: boolean;
   last_has_attachments: boolean;
+  search_snippet?: string;
+  search_matches?: string[];
 }
 
 export interface ChannelThread {
@@ -475,6 +479,8 @@ export interface ChannelThread {
   last_is_read: boolean;
   last_is_starred: boolean;
   last_has_attachments: boolean;
+  search_snippet?: string;
+  search_matches?: string[];
 }
 
 export interface OTPBotSummary {
@@ -932,6 +938,7 @@ export const api = {
     sender_key?: string;
     filter?: MailFilter | string;
     search?: string;
+    sort?: 'date' | 'relevance' | string;
     limit?: number;
     offset?: number;
   }) => {
@@ -943,6 +950,7 @@ export const api = {
     if (params.sender_key) q.set('sender_key', params.sender_key);
     if (params.filter) q.set('filter', params.filter);
     if (params.search) q.set('search', params.search);
+    if (params.sort && params.sort !== 'date') q.set('sort', params.sort);
     if (params.limit) q.set('limit', String(params.limit));
     if (params.offset) q.set('offset', String(params.offset));
     return request<{ items: MessageSummary[]; total: number }>(
@@ -952,6 +960,7 @@ export const api = {
         (!params.account_id || params.account_id === 0) &&
         (!params.folder_id || params.folder_id === 0) &&
         !params.sender_key &&
+        (!params.sort || params.sort === 'date') &&
         (!params.filter || params.filter === 'all') &&
         !params.search &&
         (!params.offset || params.offset === 0) &&

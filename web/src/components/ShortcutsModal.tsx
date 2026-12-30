@@ -21,6 +21,11 @@ interface OperatorRow {
 
 const SHORTCUT_ROWS: ShortcutRow[] = [
   {
+    keys: ['/'],
+    zh: '快速展开并聚焦邮件列表搜索框',
+    en: 'Open and focus the mail list search bar',
+  },
+  {
     keys: ['⌘K', 'Ctrl+K'],
     zh: '打开或关闭聚光灯搜索与快捷指令面板',
     en: 'Open or close the spotlight search & command palette',
@@ -84,49 +89,49 @@ const SHORTCUT_ROWS: ShortcutRow[] = [
 
 const OPERATOR_ROWS: OperatorRow[] = [
   {
-    syntax: 'from:billing@stripe.com',
-    zh: '按发件人地址或名称筛选（引号可包短语）',
-    en: 'Filter by sender address or name (quotes support phrases)',
+    syntax: 'from:stripe  from：备注名',
+    zh: '按发件人地址、名称或自定义备注名筛选（兼容中文冒号）',
+    en: 'Filter by sender address, name or custom alias',
   },
   {
-    syntax: 'to:finance@example.com',
-    zh: '按收件人 / 抄送 / 实际投递地址筛选',
-    en: 'Filter by To / Cc / Delivered-To address',
+    syntax: 'to:finance@example.com  account:gmail',
+    zh: '按收件人 / 抄送 / 投递地址或所属邮箱账号筛选',
+    en: 'Filter by To / Cc / Delivered-To or mailbox account',
   },
   {
-    syntax: 'subject:"monthly invoice"',
-    zh: '按邮件主题筛选，支持引号短语',
-    en: 'Filter by subject, with quoted phrase support',
+    syntax: 'subject:"monthly invoice"  body:账单',
+    zh: '按主题或正文筛选（自动覆盖中文译文主题与译文正文）',
+    en: 'Filter by subject or body (includes translated text)',
   },
   {
-    syntax: 'has:attachment  has:otp',
-    zh: '筛选带附件或含验证码的邮件',
-    en: 'Find emails with attachments or verification codes',
+    syntax: 'has:attachment  has:otp  has:verify',
+    zh: '筛选带附件、含验证码或含确认链接的邮件',
+    en: 'Find emails with attachments, OTP codes or verify links',
   },
   {
-    syntax: 'is:unread  is:read  is:starred',
-    zh: '按未读 / 已读 / 星标状态筛选；前缀 - 可取反',
-    en: 'Filter by unread / read / starred; prefix with - to negate',
+    syntax: 'is:unread  is:starred  in:sent  in:spam',
+    zh: '按状态或文件夹筛选（支持 is:read / is:snoozed / in:inbox）',
+    en: 'Filter by status or folder (is:read / is:snoozed / in:inbox)',
   },
   {
-    syntax: 'after:2026-01-01  before:2026-02-01',
-    zh: '按收件时间范围筛选（since / until 同义）',
-    en: 'Filter by received date (since / until aliases)',
+    syntax: 'newer_than:7d  older_than:30d  after:today',
+    zh: '支持相对时间（7d/2w/3m/today）与绝对日期（YYYY-MM-DD）',
+    en: 'Relative time (7d/2w/3m/today) or absolute dates (YYYY-MM-DD)',
   },
   {
     syntax: 'filename:invoice  att:发票',
-    zh: '按附件文件名搜索，排除内联图片附件',
+    zh: '按附件文件名搜索，自动排除内联图片',
     en: 'Search attachment filenames, excluding inline images',
   },
   {
-    syntax: 're:(?i)order-[0-9]{4}  regex:合同',
-    zh: 'RE2 线性安全正则匹配主题、正文、发件人与附件名',
-    en: 'RE2 linear-safe regex over subject, body, sender & attachment names',
+    syntax: 'stripe OR paypal  -广告  -is:read',
+    zh: '支持 OR 并集、-关键词 排除普通词或算子、引号短语精确匹配',
+    en: 'Supports OR union, -keyword / -operator exclusion & quoted phrases',
   },
   {
-    syntax: '"monthly invoice" -is:read',
-    zh: '多个条件按 AND 组合，引号短语按整体匹配',
-    en: 'Conditions combine with AND; quoted phrases match as a whole',
+    syntax: 're:(?i)order-[0-9]{4}  regex:合同',
+    zh: 'RE2 线性安全正则匹配主题、正文、译文、发件人与附件名',
+    en: 'RE2 linear-safe regex over subject, body, translation & attachments',
   },
 ];
 

@@ -16,6 +16,8 @@ import { parseAccountConnectionError } from '../../utils/accountError';
 import type { ActiveChatTarget, TelegramActiveChatTarget } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { SenderAvatar } from '../../components/SenderAvatar';
+import { SearchHighlightText } from '../../components/SearchHighlightText';
+import { formatSearchMatchBadge } from '../../utils/searchQuery';
 import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
@@ -82,12 +84,15 @@ interface TelegramSenderRowProps {
   selectionMode?: boolean;
   checked?: boolean;
   onToggleSelect?: (senderKey: string, shiftKey: boolean) => void;
+  highlightTerms?: readonly string[];
+  isSearching?: boolean;
 }
 
 export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
   item, selected, isSwiped, primaryFolder, groupSortMode, accounts = [], accountsCount,
   accountScopeId, onSelectChat, onPrefetchChat, onSwipeChange, onOpenContextMenu,
   onMarkSenderRead, onPrefAction, selectionMode = false, checked = false, onToggleSelect,
+  highlightTerms = [], isSearching = false,
 }) => {
   const { tr } = useI18n();
   const touchStartRef = useRef<{ x: number; y: number; key: string } | null>(null);
@@ -396,7 +401,10 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                   item.unread_count > 0 ? 'font-bold' : 'font-semibold'
                 }`}
               >
-                {displaySenderName}
+                <SearchHighlightText
+                  text={displaySenderName}
+                  terms={highlightTerms}
+                />
               </span>
               {isFeedbackBot && (
                 <span className="shrink-0 px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
@@ -429,6 +437,8 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                 className={`text-[11px] tabular-nums ${
                   isPeopleUnread
                     ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
+                    : selected
+                    ? 'text-[#486581] dark:text-[#b4c8de]'
                     : 'text-[#86868b] dark:text-tg-subtle'
                 }`}
               >
@@ -489,11 +499,15 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
             </div>
           </div>
 
-          {/* 第二行：消息摘要 + 频次徽标 / 跨邮箱徽标 / 未读角标 */}
+          {/* 第二行：消息摘要（搜索态优先展示后端精准上下文片段 + 命中来源微标 + 清晰选中态对比度） */}
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <div
               className={`text-[12.5px] truncate flex items-center gap-1 min-w-0 ${
-                item.unread_count > 0
+                selected
+                  ? item.unread_count > 0
+                    ? 'text-[#1c2b3a] dark:text-[#eef5fc]'
+                    : 'text-[#3a526a] dark:text-[#c7d8ea]'
+                  : item.unread_count > 0
                   ? 'text-[#3a3a3c] dark:text-[#d1d1d6]'
                   : 'text-[#86868b] dark:text-tg-subtle'
               }`}
@@ -501,11 +515,38 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
               {item.last_direction === 'outbound' && (
                 <span
                   title={tr('你是最后写信的人', 'You sent the last message')}
-                  className="inline-flex items-center shrink-0 text-[#86868b] dark:text-tg-subtle"
+                  className={`inline-flex items-center shrink-0 ${
+                    selected
+                      ? 'text-[#486581] dark:text-[#b4c8de]'
+                      : 'text-[#86868b] dark:text-tg-subtle'
+                  }`}
                 >
                   <ArrowUp className="w-3 h-3 stroke-[2.2]" />
                 </span>
               )}
+              {(() => {
+                const badgeField =
+                  isSearching &&
+                  highlightTerms.length > 0 &&
+                  Array.isArray(item.search_matches)
+                    ? item.search_matches.find(
+                        (f) =>
+                          f === 'attachment' ||
+                          f === 'translated' ||
+                          f === 'alias' ||
+                          (f === 'body' &&
+                            !item.search_matches?.includes('subject'))
+                      )
+                    : undefined;
+                const badgeText = badgeField
+                  ? formatSearchMatchBadge(badgeField, tr)
+                  : '';
+                return badgeText ? (
+                  <span className="shrink-0 px-1.5 py-[0.5px] rounded bg-amber-500/16 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200 text-[9.5px] font-medium">
+                    {badgeText}
+                  </span>
+                ) : null;
+              })()}
               {item.last_otp_code && (
                 <span
                   data-privacy="otp"
@@ -519,12 +560,34 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
               )}
               {item.last_has_attachments && <Paperclip className="w-3 h-3 shrink-0 opacity-75" />}
               <span data-privacy="content" className="truncate">
-                {cleanPreviewText(item.last_subject) || cleanPreviewText(item.last_snippet) || tr('（无主题）', '(No subject)')}
+                <SearchHighlightText
+                  text={
+                    (isSearching && highlightTerms.length > 0 && item.search_snippet
+                      ? cleanPreviewText(item.search_snippet)
+                      : '') ||
+                    cleanPreviewText(item.last_subject) ||
+                    cleanPreviewText(item.last_snippet) ||
+                    tr('（无主题）', '(No subject)')
+                  }
+                  terms={highlightTerms}
+                />
               </span>
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {groupSortMode === 'volume' && (
+              {isSearching && (
+                <span
+                  title={tr(`当前搜索命中 ${item.total_count} 封邮件`, `${item.total_count} matching messages`)}
+                  className={`shrink-0 text-[10px] px-1.5 py-[1px] rounded-full font-semibold tabular-nums ${
+                    selected
+                      ? 'bg-tg-accent/18 text-tg-accent-ink dark:bg-tg-accent/35 dark:text-[#d6eaff]'
+                      : 'bg-amber-500/14 text-amber-800 dark:bg-amber-400/18 dark:text-amber-200'
+                  }`}
+                >
+                  {tr(`命中 ${item.total_count}`, `${item.total_count} hit`)}
+                </span>
+              )}
+              {!isSearching && groupSortMode === 'volume' && (
                 <span
                   title={tr(`历史往来邮件共 ${item.total_count} 封`, `${item.total_count} total messages`)}
                   className="shrink-0 text-[10px] px-1.5 py-[1px] rounded-full font-semibold tabular-nums bg-black/[0.06] dark:bg-white/[0.1] text-[#6e6e73] dark:text-tg-muted"
@@ -539,7 +602,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                     `此发件人横跨你的 ${item.account_count} 个收件邮箱 · 最近收件: ${item.last_account_email}`,
                     `Across ${item.account_count} of your mailboxes · Latest: ${item.last_account_email}`
                   )}
-                  className="shrink-0 text-[10px] px-1.5 py-[1px] rounded font-medium tabular-nums bg-tg-accent/10 dark:bg-white/[0.1] text-tg-accent-ink dark:text-tg-accent-soft"
+                  className="shrink-0 text-[10px] px-1.5 py-[1px] rounded font-medium tabular-nums bg-tg-accent/10 dark:bg-white/[0.12] text-tg-accent-ink dark:text-tg-accent-soft"
                 >
                   {tr(`跨 ${item.account_count} 邮箱`, `${item.account_count} boxes`)}
                 </span>
@@ -556,13 +619,18 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                   {item.unread_count > 99 ? '99+' : item.unread_count}
                 </span>
               ) : (
+                !isSearching &&
                 accountsCount > 1 &&
                 accountScopeId === 0 &&
                 (item.account_count || 0) <= 1 && (
                   <span
                     data-allhub-sender-account={item.last_account_email}
                     title={tr(`关联收件邮箱: ${item.last_account_email}`, `Received by: ${item.last_account_email}`)}
-                    className="shrink-0 inline-flex items-center text-[10px] px-1.5 py-[1px] rounded max-w-[152px] min-w-0 overflow-hidden bg-black/[0.05] dark:bg-white/[0.07] text-[#86868b] dark:text-tg-faint"
+                    className={`shrink-0 inline-flex items-center text-[10px] px-1.5 py-[1px] rounded max-w-[152px] min-w-0 overflow-hidden ${
+                      selected
+                        ? 'bg-[#1273de]/12 text-[#2d4a66] dark:bg-white/[0.14] dark:text-[#d2e3f5]'
+                        : 'bg-black/[0.05] text-[#6e6e73] dark:bg-white/[0.08] dark:text-[#a1a1aa]'
+                    }`}
                   >
                     <CompactAccountLabelText label={compactAccountLabel} />
                   </span>
@@ -591,7 +659,9 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
   prev.onPrefAction === next.onPrefAction &&
   prev.selectionMode === next.selectionMode &&
   prev.checked === next.checked &&
-  prev.onToggleSelect === next.onToggleSelect
+  prev.onToggleSelect === next.onToggleSelect &&
+  prev.highlightTerms === next.highlightTerms &&
+  prev.isSearching === next.isSearching
 );
 
 interface TelegramChannelRowProps {

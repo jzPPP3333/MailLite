@@ -275,6 +275,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     useState<ClassicContactDrillTarget | null>(null);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [searchSortMode, setSearchSortMode] = useState<'date' | 'relevance'>('date');
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<MessageSummary[]>(
     () => initialWarmMessages?.items ?? []
@@ -965,6 +967,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           offset,
         });
         if (seq !== contactsReqSeqRef.current) return;
+        setSearchError(null);
         const incoming = res.senders || [];
         mergeKnownSenders(incoming, {
           isGlobalSnapshot:
@@ -1031,8 +1034,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           );
           setContacts(appended);
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        if (seq === contactsReqSeqRef.current && debouncedSearch) {
+          if (err instanceof ApiRequestError) {
+            setSearchError(err.message);
+          }
+        }
       } finally {
         if (seq === contactsReqSeqRef.current) {
           if (resetOffset) {
@@ -1116,17 +1123,21 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         );
         const msgScopeKey = `${selectedAccountId}|${
           scopedContact ? 0 : activeFolderId
-        }|${scopedContact?.senderKey || ''}|${effectiveFilter}|${debouncedSearch}`;
+        }|${scopedContact?.senderKey || ''}|${effectiveFilter}|${debouncedSearch}|${
+          debouncedSearch ? searchSortMode : 'date'
+        }`;
         const res = await api.listMessages({
           account_id: selectedAccountId,
           folder_id: scopedContact ? undefined : activeFolderId,
           sender_key: scopedContact?.senderKey,
           filter: effectiveFilter,
           search: debouncedSearch,
+          sort: debouncedSearch ? searchSortMode : 'date',
           limit: requestLimit,
           offset,
         });
         if (seq !== listReqSeqRef.current) return;
+        setSearchError(null);
         hasWarmBootSnapshotRef.current = false;
         messagesLoadedScopeRef.current = msgScopeKey;
         setTotalMessages(res.total);
@@ -1199,6 +1210,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             setTotalMessages(0);
             setListExhausted(true);
             nextOffsetFloorRef.current = 0;
+          } else if (err instanceof ApiRequestError && debouncedSearch) {
+            setSearchError(err.message);
           } else if (!resetOffset) {
             setLoadMoreFailed(true);
           }
@@ -1222,6 +1235,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       activeContact,
       selectedFilter,
       debouncedSearch,
+      searchSortMode,
       prefetchMessageDetail,
     ]
   );
@@ -1276,11 +1290,23 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   }, [selectedAccountId, loadOverview, loadFolders]);
 
   useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (!trimmed) {
+      setDebouncedSearch('');
+      setSearchError(null);
+      return;
+    }
     const t = setTimeout(() => {
-      setDebouncedSearch(searchInput.trim());
-    }, 220);
+      setDebouncedSearch(trimmed);
+    }, 200);
     return () => clearTimeout(t);
   }, [searchInput]);
+
+  const handleCommitSearch = useCallback((raw: string) => {
+    const trimmed = raw.trim();
+    setSearchInput(raw);
+    setDebouncedSearch(trimmed);
+  }, []);
 
   useEffect(() => {
     if (listViewMode === 'contacts') {
@@ -1323,7 +1349,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       );
       const msgScopeKey = `${selectedAccountId}|${
         activeContact ? 0 : activeFolderId
-      }|${activeContact?.senderKey || ''}|${effectiveFilter}|${debouncedSearch}`;
+      }|${activeContact?.senderKey || ''}|${effectiveFilter}|${debouncedSearch}|${
+        debouncedSearch ? searchSortMode : 'date'
+      }`;
       const canReuseCached =
         messagesLoadedScopeRef.current === msgScopeKey &&
         messagesRef.current.length > 0;
@@ -1339,6 +1367,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     activeContact,
     selectedFilter,
     debouncedSearch,
+    searchSortMode,
   ]);
 
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -3865,6 +3894,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
         if (!ev.shiftKey) {
           const lowKey = ev.key.toLowerCase();
+          if (ev.key === '/') {
+            ev.preventDefault();
+            window.dispatchEvent(new CustomEvent('maillite:focus-search'));
+            return;
+          }
           if (lowKey === 'j') {
             ev.preventDefault();
             stepSelectMessage(1);
@@ -4623,6 +4657,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           selectedMessageId={selectedMessageId}
           highlightedMessageId={highlightedMessageId}
           searchQuery={searchInput}
+          searchSortMode={searchSortMode}
+          onChangeSearchSortMode={setSearchSortMode}
+          searchError={searchError}
+          savedSearches={savedSearches}
+          onSelectSavedSearch={handleSelectSavedSearch}
+          onCommitSearch={handleCommitSearch}
           title={currentListTitle}
           themeMode={themeMode}
           resolvedTheme={resolvedTheme}
@@ -4966,6 +5006,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         currentSearch={searchInput}
         savedSearches={savedSearches}
         onApplySavedSearch={handleSelectSavedSearch}
+        onApplySearchQuery={(q) => {
+          handleCommitSearch(q);
+          window.dispatchEvent(new CustomEvent('maillite:focus-search', { detail: { focus: false } }));
+        }}
         onSaveCurrentSearch={handleSaveCurrentSearch}
         onOpenShortcuts={() => setShortcutsOpen(true)}
       />

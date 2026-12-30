@@ -59,10 +59,27 @@ import {
   type MailFilter,
   type MessageSummary,
   type OverviewCounts,
+  type SavedSearch,
   type SenderThread,
   type TGCustomFolder,
   type TGPrefAction,
 } from '../api/client';
+import { SearchAssistPopover } from './SearchAssistPopover';
+import { SearchHighlightText } from './SearchHighlightText';
+import {
+  applySearchSuggestion,
+  buildSearchSuggestions,
+  clearRecentSearches,
+  extractSearchHighlightTerms,
+  formatSearchMatchBadge,
+  parseActiveSearchChips,
+  pushRecentSearch,
+  readRecentSearches,
+  removeRecentSearch,
+  removeSearchToken,
+  toggleSearchOperatorToken,
+  type SearchSuggestionItem,
+} from '../utils/searchQuery';
 import { IS_LITE_EDITION } from '../edition';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import {
@@ -163,6 +180,12 @@ interface MessageListProps {
   selectedMessageId: number | null;
   highlightedMessageId?: number | null;
   searchQuery: string;
+  searchSortMode?: 'date' | 'relevance';
+  onChangeSearchSortMode?: (mode: 'date' | 'relevance') => void;
+  searchError?: string | null;
+  savedSearches?: SavedSearch[];
+  onSelectSavedSearch?: (item: SavedSearch) => void;
+  onCommitSearch?: (q: string) => void;
   title: string;
   sidebarCollapsed?: boolean;
   themeMode: ThemeMode;
@@ -271,6 +294,12 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   selectedMessageId,
   highlightedMessageId,
   searchQuery,
+  searchSortMode = 'date',
+  onChangeSearchSortMode,
+  searchError = null,
+  savedSearches = [],
+  onSelectSavedSearch,
+  onCommitSearch,
   title,
   themeMode,
   resolvedTheme,
@@ -799,15 +828,199 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   } | null>(null);
   const activeMobileMorePos = useRetainedValue(mobileMorePos);
   const [searchExpanded, setSearchExpanded] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [localSearchInput, setLocalSearchInput] = useState(searchQuery);
+  const isSearchComposingRef = useRef(false);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() =>
+    readRecentSearches()
+  );
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileSearchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isSearchComposingRef.current) {
+      setLocalSearchInput(searchQuery);
+    }
+  }, [searchQuery]);
+
+  useEffect(() => {
+    const onFocusSearch = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ focus?: boolean }>).detail;
+      setSearchExpanded(true);
+      if (detail?.focus === false) return;
+      window.requestAnimationFrame(() => {
+        const target =
+          window.innerWidth < 768
+            ? mobileSearchInputRef.current
+            : searchInputRef.current;
+        target?.focus();
+        target?.select();
+      });
+    };
+    window.addEventListener('maillite:focus-search', onFocusSearch);
+    return () =>
+      window.removeEventListener('maillite:focus-search', onFocusSearch);
+  }, []);
+
   useEffect(() => {
     if (!searchExpanded) return;
     const id = window.requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-      searchInputRef.current?.select();
+      if (window.innerWidth >= 768) {
+        searchInputRef.current?.focus();
+      }
     });
     return () => window.cancelAnimationFrame(id);
   }, [searchExpanded]);
+
+  const searchHighlightTerms = React.useMemo(
+    () => extractSearchHighlightTerms(searchQuery),
+    [searchQuery]
+  );
+
+  const activeSearchChips = React.useMemo(
+    () => parseActiveSearchChips(searchQuery),
+    [searchQuery]
+  );
+
+  const suggestionSenders = React.useMemo(() => {
+    const seen = new Set<string>();
+    const out: Array<{ address: string; name?: string; customName?: string }> = [];
+    const pushSender = (address?: string, name?: string, customName?: string) => {
+      const addr = (address || '').trim();
+      if (!addr) return;
+      const key = addr.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ address: addr, name, customName });
+    };
+    if (senderThreadByKey) {
+      for (const th of senderThreadByKey.values()) {
+        pushSender(th.sender_address || th.sender_key, th.sender_name);
+        if (out.length >= 40) break;
+      }
+    }
+    for (const m of messages) {
+      pushSender(m.from_address, m.from_name);
+      if (out.length >= 60) break;
+    }
+    return out;
+  }, [senderThreadByKey, messages]);
+
+  const suggestionAccounts = React.useMemo(
+    () =>
+      accounts.map((a) => ({
+        email: a.email,
+        displayName: a.display_name,
+      })),
+    [accounts]
+  );
+
+  const searchSuggestions = React.useMemo(
+    () =>
+      buildSearchSuggestions(localSearchInput, {
+        senders: suggestionSenders,
+        accounts: suggestionAccounts,
+      }),
+    [localSearchInput, suggestionSenders, suggestionAccounts]
+  );
+
+  useEffect(() => {
+    setActiveSuggestionIdx(0);
+  }, [searchSuggestions.length, localSearchInput]);
+
+  const updateSearchValue = (next: string, immediate = false) => {
+    setLocalSearchInput(next);
+    if (immediate && onCommitSearch) {
+      onCommitSearch(next);
+    } else {
+      onSearchChange(next);
+    }
+  };
+
+  const commitSearchAndRecordHistory = (raw: string) => {
+    const trimmed = raw.trim();
+    if (trimmed) {
+      setRecentSearches(pushRecentSearch(trimmed));
+    }
+    if (onCommitSearch) {
+      onCommitSearch(raw);
+    } else {
+      onSearchChange(raw);
+    }
+  };
+
+  const handleApplySuggestion = (item: SearchSuggestionItem) => {
+    const next = applySearchSuggestion(localSearchInput, item);
+    updateSearchValue(next, item.appendSpace);
+    window.requestAnimationFrame(() => {
+      const target =
+        window.innerWidth < 768
+          ? mobileSearchInputRef.current
+          : searchInputRef.current;
+      target?.focus();
+    });
+  };
+
+  const handleToggleQuickChip = (token: string, group?: 'date') => {
+    const exclusive =
+      group === 'date' ? ['newer_than:7d', 'newer_than:30d'] : undefined;
+    const next = toggleSearchOperatorToken(localSearchInput, token, exclusive);
+    commitSearchAndRecordHistory(next);
+  };
+
+  const handleSearchInputKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
+    if (e.nativeEvent.isComposing || isSearchComposingRef.current || e.keyCode === 229) {
+      return;
+    }
+    if (searchFocused && searchSuggestions.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveSuggestionIdx((idx) => (idx + 1) % searchSuggestions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveSuggestionIdx(
+          (idx) =>
+            (idx - 1 + searchSuggestions.length) % searchSuggestions.length
+        );
+        return;
+      }
+      if (e.key === 'Tab' || e.key === 'Enter') {
+        e.preventDefault();
+        handleApplySuggestion(
+          searchSuggestions[activeSuggestionIdx] || searchSuggestions[0]
+        );
+        return;
+      }
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitSearchAndRecordHistory(localSearchInput);
+      setSearchFocused(false);
+      return;
+    }
+    if (e.key === 'ArrowDown' && !isContactListMode && messages.length > 0) {
+      e.preventDefault();
+      setSearchFocused(false);
+      onSelectMessage(messages[0]);
+      e.currentTarget.blur();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (localSearchInput) {
+        updateSearchValue('', true);
+      } else {
+        setSearchFocused(false);
+        setSearchExpanded(false);
+        e.currentTarget.blur();
+      }
+    }
+  };
 
   const orderedMailIds = React.useMemo(
     () => messages.map((m) => m.id),
@@ -1459,98 +1672,33 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {/* 紧凑搜索胶囊：点击原地平滑展开为输入框，宽度与内容同步过渡 */}
-            <div
-              className="classic-search-capsule relative flex items-center h-7 rounded-full"
-              data-open={showSearchField}
+            {/* 桌面端搜索开关按钮（点击平滑展开下方全宽智能搜索栏，支持 / 快捷键） */}
+            <button
+              type="button"
+              data-classic-search-toggle="1"
+              aria-expanded={showSearchField}
+              onClick={() => {
+                if (showSearchField && !searchQuery.trim()) {
+                  setSearchExpanded(false);
+                  setSearchFocused(false);
+                } else {
+                  setSearchExpanded(true);
+                  window.requestAnimationFrame(() => {
+                    searchInputRef.current?.focus();
+                    searchInputRef.current?.select();
+                  });
+                }
+              }}
+              title={tr('搜索邮件 (/ · 支持算子与译文)', 'Search mail (/ · operators & translations)')}
+              aria-label={tr('搜索邮件', 'Search mail')}
+              className={`inline-flex items-center justify-center w-7 h-7 rounded-full border transition-colors cursor-pointer shrink-0 ${
+                showSearchField
+                  ? 'bg-tg-accent/12 border-tg-accent/35 text-tg-accent-ink dark:bg-tg-accent/22 dark:border-tg-accent/45 dark:text-tg-accent-soft'
+                  : 'bg-white/78 hover:bg-white border-black/[0.08] text-[#6A6862] hover:text-[#1C1B19] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] dark:border-white/[0.1] dark:text-[#A4A39D] dark:hover:text-white'
+              }`}
             >
-              <button
-                type="button"
-                onClick={() => setSearchExpanded(true)}
-                title={tr('搜索主题、发件人或邮箱', 'Search subject, sender or mailbox')}
-                aria-label={tr('搜索邮件', 'Search mail')}
-                aria-hidden={showSearchField}
-                tabIndex={showSearchField ? -1 : 0}
-                className="classic-search-trigger inline-flex items-center justify-center w-full h-full text-[#6A6862] hover:text-[#1C1B19] dark:text-[#A4A39D] dark:hover:text-white cursor-pointer"
-              >
-                <Search className="w-3 h-3" />
-              </button>
-              <div className="classic-search-field relative flex items-center w-full h-full">
-                <Search className="w-3 h-3 text-[#8A8780] dark:text-[#7E7C76] absolute left-2.5 pointer-events-none" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                  onBlur={() => {
-                    if (!searchQuery.trim()) setSearchExpanded(false);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      onSearchChange('');
-                      setSearchExpanded(false);
-                    }
-                  }}
-                  placeholder={tr('搜索邮件', 'Search mail')}
-                  aria-label={tr('搜索邮件', 'Search mail')}
-                  aria-hidden={!showSearchField}
-                  tabIndex={showSearchField ? 0 : -1}
-                  className={`classic-list-search-input w-full min-w-0 h-7 pl-7 ${
-                    searchQuery.trim() && onToggleSaveCurrentSearch
-                      ? 'pr-11'
-                      : 'pr-6'
-                  } text-[11.5px] bg-transparent text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] rounded-full outline-none`}
-                />
-                <div className="absolute right-1.5 flex items-center gap-0.5">
-                  {Boolean(searchQuery.trim()) && onToggleSaveCurrentSearch && (
-                    <button
-                      type="button"
-                      data-classic-save-search-btn="1"
-                      aria-pressed={isCurrentSearchSaved}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => void onToggleSaveCurrentSearch()}
-                      title={
-                        isCurrentSearchSaved
-                          ? tr('取消保存此搜索', 'Remove saved search')
-                          : tr('快捷保存当前搜索', 'Save current search')
-                      }
-                      aria-label={
-                        isCurrentSearchSaved
-                          ? tr('取消保存此搜索', 'Remove saved search')
-                          : tr('快捷保存当前搜索', 'Save current search')
-                      }
-                      tabIndex={showSearchField ? 0 : -1}
-                      className={`p-0.5 rounded-full transition-colors cursor-pointer ${
-                        isCurrentSearchSaved
-                          ? 'text-amber-500 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-300'
-                          : 'text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white'
-                      }`}
-                    >
-                      <Bookmark
-                        className={`w-3 h-3 ${
-                          isCurrentSearchSaved ? 'fill-current' : ''
-                        }`}
-                      />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      if (searchQuery) onSearchChange('');
-                      else setSearchExpanded(false);
-                    }}
-                    title={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
-                    aria-label={searchQuery ? tr('清空搜索', 'Clear search') : tr('收起搜索', 'Collapse search')}
-                    tabIndex={showSearchField ? 0 : -1}
-                    className="p-0.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-            </div>
+              <Search className="w-3.5 h-3.5" />
+            </button>
 
             {canSwitchListView && (
               <button
@@ -1869,30 +2017,185 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
         </div>
       </div>
 
-      {/* 作用域主标题行 + Web 端手机窄屏融合搜索/视图条 + 异常告警 + 暖象牙新鲜验证码微卡（已彻底移除重复的四合一筛选按钮） */}
+      {/* 作用域主标题行 + 桌面端按需展开全宽智能搜索栏 + 手机端融合搜索条 + 搜索状态/报错条 */}
       <div className="classic-list-filterbar px-3 pt-0.5 pb-1.5 md:pb-1 space-y-2 shrink-0">
+        {/* 桌面端全宽智能搜索栏（点击搜索图标或按 / 展开，彻底告别窄胶囊截断，并承载自动补全/历史/快捷筛选浮层） */}
+        {showSearchField && (
+          <div className="hidden md:block relative z-30">
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#7E7C76] absolute left-3 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={localSearchInput}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => {
+                  setSearchFocused(false);
+                  if (!localSearchInput.trim()) setSearchExpanded(false);
+                }}
+                onCompositionStart={() => {
+                  isSearchComposingRef.current = true;
+                }}
+                onCompositionEnd={(e) => {
+                  isSearchComposingRef.current = false;
+                  const next = e.currentTarget.value;
+                  setLocalSearchInput(next);
+                  onSearchChange(next);
+                }}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setLocalSearchInput(next);
+                  if (!isSearchComposingRef.current) {
+                    onSearchChange(next);
+                  }
+                }}
+                onKeyDown={handleSearchInputKeyDown}
+                placeholder={
+                  isContactListMode
+                    ? tr(
+                        '搜索联系人、备注名、邮箱或正文...',
+                        'Search contacts, aliases, or content...'
+                      )
+                    : tr(
+                        '搜索主题、正文、译文、附件或 from: / has:...',
+                        'Search subject, body, attachments, or from: / has:...'
+                      )
+                }
+                aria-label={tr('搜索邮件', 'Search mail')}
+                className={`classic-list-search-input w-full min-w-0 h-8.5 pl-8.5 ${
+                  localSearchInput.trim() && onToggleSaveCurrentSearch
+                    ? 'pr-15'
+                    : 'pr-9'
+                } text-[12.5px] bg-white/95 dark:bg-[#1A1A1E] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.11] dark:border-white/[0.12] focus:border-tg-accent/65 dark:focus:border-tg-accent-soft/65 focus:ring-2 focus:ring-tg-accent/15 rounded-[11px] outline-none shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all`}
+              />
+              <div className="absolute right-1.5 flex items-center gap-0.5">
+                {Boolean(localSearchInput.trim()) && onToggleSaveCurrentSearch && (
+                  <button
+                    type="button"
+                    data-classic-save-search-btn="1"
+                    aria-pressed={isCurrentSearchSaved}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void onToggleSaveCurrentSearch()}
+                    title={
+                      isCurrentSearchSaved
+                        ? tr('取消保存此搜索', 'Remove saved search')
+                        : tr('快捷保存当前搜索', 'Save current search')
+                    }
+                    aria-label={
+                      isCurrentSearchSaved
+                        ? tr('取消保存此搜索', 'Remove saved search')
+                        : tr('快捷保存当前搜索', 'Save current search')
+                    }
+                    className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                      isCurrentSearchSaved
+                        ? 'text-amber-500 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-300'
+                        : 'text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white'
+                    }`}
+                  >
+                    <Bookmark
+                      className={`w-3.5 h-3.5 ${
+                        isCurrentSearchSaved ? 'fill-current' : ''
+                      }`}
+                    />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (localSearchInput) {
+                      updateSearchValue('', true);
+                      searchInputRef.current?.focus();
+                    } else {
+                      setSearchFocused(false);
+                      setSearchExpanded(false);
+                    }
+                  }}
+                  title={
+                    localSearchInput
+                      ? tr('清空搜索', 'Clear search')
+                      : tr('收起搜索', 'Collapse search')
+                  }
+                  aria-label={
+                    localSearchInput
+                      ? tr('清空搜索', 'Clear search')
+                      : tr('收起搜索', 'Collapse search')
+                  }
+                  className="p-1 rounded-lg text-[#8A8780] hover:text-[#1C1B19] hover:bg-black/[0.05] dark:text-[#7E7C76] dark:hover:text-white dark:hover:bg-white/[0.08] cursor-pointer transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <SearchAssistPopover
+              open={searchFocused}
+              query={localSearchInput}
+              suggestions={searchSuggestions}
+              activeSuggestionIndex={activeSuggestionIdx}
+              recentSearches={recentSearches}
+              savedSearches={savedSearches}
+              onApplySuggestion={handleApplySuggestion}
+              onToggleQuickChip={handleToggleQuickChip}
+              onSelectHistory={(q) => {
+                commitSearchAndRecordHistory(q);
+                setSearchFocused(false);
+              }}
+              onRemoveHistory={(q) => setRecentSearches(removeRecentSearch(q))}
+              onClearHistory={() => setRecentSearches(clearRecentSearches())}
+              onSelectSavedSearch={
+                onSelectSavedSearch
+                  ? (item) => {
+                      onSelectSavedSearch(item);
+                      setSearchFocused(false);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        )}
+
         {/* Web 端手机窄屏融合功能条：搜索框 + 联系人排序芯片 + 火漆信封⇄联系人切换胶囊 同行紧凑对齐 */}
-        <div className="flex md:hidden items-center gap-2">
+        <div className="flex md:hidden items-center gap-2 relative z-30">
           <div className="relative flex-1 min-w-0 flex items-center">
             <Search className="w-3.5 h-3.5 text-[#8A8780] dark:text-[#7E7C76] absolute left-3 pointer-events-none" />
             <input
+              ref={mobileSearchInputRef}
               type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
+              value={localSearchInput}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              onCompositionStart={() => {
+                isSearchComposingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                isSearchComposingRef.current = false;
+                const next = e.currentTarget.value;
+                setLocalSearchInput(next);
+                onSearchChange(next);
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setLocalSearchInput(next);
+                if (!isSearchComposingRef.current) {
+                  onSearchChange(next);
+                }
+              }}
+              onKeyDown={handleSearchInputKeyDown}
               placeholder={
                 isContactListMode
-                  ? tr('搜索联系人、邮箱...', 'Search contacts...')
-                  : tr('搜索主题、发件人...', 'Search subject, sender...')
+                  ? tr('搜索联系人、备注名、邮箱...', 'Search contacts...')
+                  : tr('搜索主题、正文、译文、附件...', 'Search mail...')
               }
               className={`classic-list-search-input w-full h-9 pl-8.5 ${
-                searchQuery.trim() && onToggleSaveCurrentSearch
+                localSearchInput.trim() && onToggleSaveCurrentSearch
                   ? 'pr-14'
                   : 'pr-8'
               } text-[13px] bg-white dark:bg-[#131315] text-[#1C1B19] dark:text-[#F2F1ED] placeholder:text-[#96938C] dark:placeholder:text-[#6E6C67] border border-black/[0.08] dark:border-white/[0.08] focus:border-black/[0.2] dark:focus:border-white/[0.2] rounded-[11px] outline-none transition-colors`}
             />
-            {searchQuery && (
+            {localSearchInput && (
               <div className="absolute right-2 flex items-center gap-1">
-                {Boolean(searchQuery.trim()) && onToggleSaveCurrentSearch && (
+                {Boolean(localSearchInput.trim()) && onToggleSaveCurrentSearch && (
                   <button
                     type="button"
                     aria-pressed={isCurrentSearchSaved}
@@ -1922,7 +2225,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 )}
                 <button
                   type="button"
-                  onClick={() => onSearchChange('')}
+                  onClick={() => updateSearchValue('', true)}
                   title={tr('清空搜索', 'Clear search')}
                   aria-label={tr('清空搜索', 'Clear search')}
                   className="p-0.5 text-[#8A8780] hover:text-[#1C1B19] dark:text-[#7E7C76] dark:hover:text-white cursor-pointer"
@@ -2104,6 +2407,125 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     ? tr('往来最多', 'Volume')
                     : tr('最近往来', 'Recent')}
                 </button>
+              </div>
+            )}
+
+            {/* 搜索结果状态栏：匹配数、排序切换（最新/最相关）、可删筛选芯片、跨全部邮箱快捷切换与错误提示 */}
+            {searchQuery.trim() !== '' && (
+              <div
+                data-search-status-bar="1"
+                className="space-y-1.5 pt-0.5"
+              >
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-[#73716A] dark:text-[#96948E]">
+                    {loading || (isContactListMode && contactsLoading) ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>{tr('正在检索...', 'Searching...')}</span>
+                      </span>
+                    ) : (
+                      <span className="tabular-nums truncate">
+                        {isContactListMode
+                          ? tr(
+                              `找到 ${contactsTotal} 位联系人`,
+                              `${contactsTotal} contacts`
+                            )
+                          : tr(`找到 ${total} 封邮件`, `${total} results`)}
+                      </span>
+                    )}
+                    {activeAccount && onSelectFilter && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSelectFilter(
+                            selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                            0,
+                            'clear_account'
+                          )
+                        }
+                        className="shrink-0 px-1.5 py-[1px] rounded-full text-[10.5px] font-medium bg-black/[0.045] hover:bg-black/[0.09] text-[#57554F] dark:bg-white/[0.07] dark:hover:bg-white/[0.13] dark:text-[#C8C6C0] transition-colors cursor-pointer"
+                      >
+                        {tr('搜全部邮箱', 'Search all')}
+                      </button>
+                    )}
+                  </div>
+
+                  {!isContactListMode && onChangeSearchSortMode && (
+                    <div
+                      role="group"
+                      aria-label={tr('搜索排序', 'Search sort')}
+                      className="inline-flex items-center rounded-full bg-black/[0.045] dark:bg-white/[0.07] p-0.5 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onChangeSearchSortMode('date')}
+                        className={`px-2 py-[1px] rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+                          searchSortMode === 'date'
+                            ? 'bg-white text-[#1C1B19] shadow-2xs dark:bg-[#2E2E33] dark:text-white'
+                            : 'text-[#73716A] hover:text-[#1C1B19] dark:text-[#96948E] dark:hover:text-white'
+                        }`}
+                      >
+                        {tr('最新', 'Newest')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeSearchSortMode('relevance')}
+                        className={`px-2 py-[1px] rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+                          searchSortMode === 'relevance'
+                            ? 'bg-white text-[#1C1B19] shadow-2xs dark:bg-[#2E2E33] dark:text-white'
+                            : 'text-[#73716A] hover:text-[#1C1B19] dark:text-[#96948E] dark:hover:text-white'
+                        }`}
+                      >
+                        {tr('最相关', 'Relevance')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {activeSearchChips.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 px-0.5">
+                    {activeSearchChips.map((chip) => (
+                      <span
+                        key={chip.rawToken}
+                        className={`inline-flex items-center gap-1 pl-2 pr-1 py-[1px] rounded-full text-[10.5px] font-medium border ${
+                          chip.kind === 'exclude'
+                            ? 'bg-rose-500/10 text-rose-700 border-rose-500/20 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400/25'
+                            : chip.kind === 'date'
+                            ? 'bg-amber-500/10 text-amber-800 border-amber-500/20 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-400/25'
+                            : 'bg-tg-accent/10 text-tg-accent-ink border-tg-accent/20 dark:bg-tg-accent/18 dark:text-tg-accent-soft dark:border-tg-accent/30'
+                        }`}
+                      >
+                        <span className="max-w-[140px] truncate">
+                          {tr(chip.labelZh, chip.labelEn)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = removeSearchToken(
+                              localSearchInput,
+                              chip.rawToken
+                            );
+                            updateSearchValue(next, true);
+                          }}
+                          aria-label={tr('移除条件', 'Remove filter')}
+                          className="p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/15 cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {searchError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-[9px] bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/85 dark:border-rose-500/30 text-[11.5px] text-rose-700 dark:text-rose-200"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                    <span className="min-w-0 break-words">{searchError}</span>
+                  </div>
+                )}
               </div>
             )}
         {/* 仅在官方反馈 Bot 视图下呈现极简快捷操作条 */}
@@ -3029,7 +3451,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                   : 'font-medium text-[#484641] dark:text-[#C5C3BD]'
                               }`}
                             >
-                              {displayName}
+                              <SearchHighlightText
+                                text={displayName}
+                                terms={searchHighlightTerms}
+                              />
                             </span>
                             {primaryFolder && (
                               <span
@@ -3162,9 +3587,14 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                               <Paperclip className="w-3 h-3 shrink-0 opacity-70" />
                             )}
                             <span data-privacy="content" className="truncate">
-                              {cleanPreviewText(thread.last_subject) ||
-                                cleanPreviewText(thread.last_snippet) ||
-                                tr('（无主题）', '(No subject)')}
+                              <SearchHighlightText
+                                text={
+                                  cleanPreviewText(thread.last_subject) ||
+                                  cleanPreviewText(thread.last_snippet) ||
+                                  tr('（无主题）', '(No subject)')
+                                }
+                                terms={searchHighlightTerms}
+                              />
                             </span>
                           </div>
 
@@ -3641,6 +4071,43 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                   )}
                 </div>
               </>
+            ) : searchQuery.trim() !== '' ? (
+              <>
+                <Search className="w-8 h-8 text-slate-300 dark:text-white/[0.18] mb-2 stroke-[1.5]" />
+                <p className="text-xs font-medium text-slate-500 dark:text-tg-muted">
+                  {tr('未找到匹配的邮件', 'No matching emails found')}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-400 dark:text-tg-faint max-w-[240px] leading-relaxed">
+                  {tr(
+                    '可尝试更短关键词、OR 组合，或切换至全部邮箱检索',
+                    'Try shorter keywords, OR terms, or search across all mailboxes'
+                  )}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  {activeAccount && onSelectFilter && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectFilter(
+                          selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                          0,
+                          'clear_account'
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-tg-accent/12 text-tg-accent-ink hover:bg-tg-accent/20 dark:bg-tg-elevated dark:text-tg-accent-soft dark:hover:bg-tg-hover transition-colors cursor-pointer"
+                    >
+                      {tr('在全部邮箱中搜索', 'Search all mailboxes')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => updateSearchValue('', true)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200/80 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    {tr('清空搜索', 'Clear search')}
+                  </button>
+                </div>
+              </>
             ) : (
               <>
                 <Inbox className="w-9 h-9 text-slate-300 dark:text-white/[0.18] mb-2 stroke-[1.5]" />
@@ -3942,7 +4409,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                     : 'font-medium text-[#57554F] dark:text-[#A4A39D]'
                                 }`}
                               >
-                                {sender}
+                                <SearchHighlightText
+                                  text={sender}
+                                  terms={searchHighlightTerms}
+                                />
                               </span>
                               {isPeerFeedbackBot && (
                                 <span className="shrink-0 px-1 py-[0.5px] rounded-[4px] bg-black/[0.06] text-[#484641] dark:bg-white/[0.1] dark:text-[#D4D2CC] text-[9px] font-bold tracking-wider uppercase">
@@ -4119,7 +4589,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                   : 'text-slate-500 dark:text-tg-muted'
                               }`}
                             >
-                              {msg.subject || tr('（无主题）', '(No subject)')}
+                              <SearchHighlightText
+                                text={msg.subject || tr('（无主题）', '(No subject)')}
+                                terms={searchHighlightTerms}
+                              />
                             </div>
 
                             <div
@@ -4162,15 +4635,49 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             </div>
                           </div>
 
-                          {/* 第三行：单行摘要 */}
-                          {msg.snippet && (
-                            <p
-                              data-privacy="content"
-                              className="mt-0.5 text-[11.2px] text-slate-400 dark:text-tg-subtle line-clamp-1"
-                            >
-                              {msg.snippet}
-                            </p>
-                          )}
+                          {/* 第三行：单行摘要（搜索态优先展示后端精准上下文命中片段 + 命中来源微徽标） */}
+                          {(() => {
+                            const displaySnippet =
+                              searchHighlightTerms.length > 0 && msg.search_snippet
+                                ? msg.search_snippet
+                                : msg.snippet;
+                            const secondaryBadgeField =
+                              searchHighlightTerms.length > 0 &&
+                              Array.isArray(msg.search_matches)
+                                ? msg.search_matches.find(
+                                    (f) =>
+                                      f === 'attachment' ||
+                                      f === 'translated' ||
+                                      f === 'alias' ||
+                                      (f === 'body' &&
+                                        !msg.search_matches?.includes('subject'))
+                                  )
+                                : undefined;
+                            const badgeLabel = secondaryBadgeField
+                              ? formatSearchMatchBadge(secondaryBadgeField, tr)
+                              : '';
+                            if (!displaySnippet && !badgeLabel) return null;
+                            return (
+                              <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                                {badgeLabel && (
+                                  <span className="shrink-0 px-1.5 py-[0.5px] rounded bg-amber-500/12 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300 text-[9.5px] font-medium">
+                                    {badgeLabel}
+                                  </span>
+                                )}
+                                {displaySnippet && (
+                                  <p
+                                    data-privacy="content"
+                                    className="text-[11.2px] text-slate-400 dark:text-tg-subtle line-clamp-1 min-w-0"
+                                  >
+                                    <SearchHighlightText
+                                      text={displaySnippet}
+                                      terms={searchHighlightTerms}
+                                    />
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
