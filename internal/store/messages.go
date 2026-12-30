@@ -230,6 +230,8 @@ type MessageSummary struct {
 	SnoozedBackAt             int64     `json:"snoozed_back_at,omitempty"`
 	AccountExcludeFromUnified bool      `json:"exclude_from_unified,omitempty"`
 	AccountProxyMode          string    `json:"account_proxy_mode,omitempty"`
+	SearchSnippet             string    `json:"search_snippet,omitempty"`
+	SearchMatches             []string  `json:"search_matches,omitempty"`
 }
 
 // MessageDetail 完整邮件详情（含正文与附件清单）
@@ -296,6 +298,7 @@ type MessageQuery struct {
 	SenderKey string // 非空时查询指定联系人的全部往来邮件（含收发）
 	Filter    string // all | unread | otp | starred | sent | spam | feedback
 	Search    string
+	SortBy    string // date (默认) | relevance
 	Limit     int
 	Offset    int
 }
@@ -1620,8 +1623,14 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 	}
 
 	orderBy := "m.received_at DESC, m.id DESC"
+	var orderArgs []any
 	if strings.EqualFold(strings.TrimSpace(q.Filter), "snoozed") {
 		orderBy = "m.snoozed_until ASC, m.id DESC"
+	} else if strings.EqualFold(strings.TrimSpace(q.SortBy), "relevance") && strings.TrimSpace(q.Search) != "" {
+		if scoreSQL, sArgs := buildRelevanceScoreSQL(parsedSearch); scoreSQL != "" {
+			orderBy = scoreSQL + " DESC, m.received_at DESC, m.id DESC"
+			orderArgs = sArgs
+		}
 	}
 	listSQL := fmt.Sprintf(`
 		SELECT %s
@@ -1632,7 +1641,10 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		LIMIT ? OFFSET ?
 	`, messageSummaryColumns("m", "a"), whereSQL, orderBy)
 
-	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
+	listArgs := make([]any, 0, len(args)+len(orderArgs)+2)
+	listArgs = append(listArgs, args...)
+	listArgs = append(listArgs, orderArgs...)
+	listArgs = append(listArgs, q.Limit, q.Offset)
 	rows, err := s.readDB.QueryContext(queryCtx, listSQL, listArgs...)
 	if err != nil {
 		return nil, 0, err
@@ -1647,7 +1659,196 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		}
 		list = append(list, item)
 	}
-	return list, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(list) > 0 && strings.TrimSpace(q.Search) != "" {
+		s.hydrateSearchMatchContexts(queryCtx, list, parsedSearch)
+	}
+	return list, total, nil
+}
+
+// hydrateSearchMatchContexts 针对当前页命中的少量邮件批量补全命中位置标记与精准上下文摘要窗口，零额外全表扫描。
+func (s *Store) hydrateSearchMatchContexts(ctx context.Context, list []MessageSummary, parsed ParsedSearchQuery) {
+	terms := parsed.collectSnippetTerms()
+	var compiledRegexps []*regexp.Regexp
+	for _, pat := range parsed.Regexps {
+		if re, err := compileCachedSQLiteRegexp(pat); err == nil {
+			compiledRegexps = append(compiledRegexps, re)
+		}
+	}
+	if len(terms) == 0 && len(parsed.From) == 0 && len(compiledRegexps) == 0 {
+		return
+	}
+
+	placeholders := make([]string, len(list))
+	idArgs := make([]any, len(list))
+	idxByID := make(map[int64]int, len(list))
+	senderKeySet := make(map[string]struct{}, len(list))
+	for i := range list {
+		placeholders[i] = "?"
+		idArgs[i] = list[i].ID
+		idxByID[list[i].ID] = i
+		sk := strings.ToLower(strings.TrimSpace(list[i].SenderKey))
+		if sk != "" {
+			senderKeySet[sk] = struct{}{}
+		}
+	}
+
+	type extraRow struct {
+		textBody          string
+		translatedSubject string
+		translatedBody    string
+	}
+	extras := make(map[int64]extraRow, len(list))
+	bodySQL := fmt.Sprintf(`
+		SELECT id, SUBSTR(text_body, 1, 65536), translated_subject, SUBSTR(translated_body, 1, 65536)
+		FROM messages
+		WHERE id IN (%s)
+	`, strings.Join(placeholders, ","))
+	if rows, err := s.readDB.QueryContext(ctx, bodySQL, idArgs...); err == nil {
+		for rows.Next() {
+			var id int64
+			var ex extraRow
+			if scanErr := rows.Scan(&id, &ex.textBody, &ex.translatedSubject, &ex.translatedBody); scanErr == nil {
+				extras[id] = ex
+			}
+		}
+		_ = rows.Close()
+	}
+
+	attsByMsg := make(map[int64][]string)
+	attSQL := fmt.Sprintf(`
+		SELECT message_id, filename
+		FROM attachments
+		WHERE is_inline = 0 AND message_id IN (%s)
+		ORDER BY id ASC
+	`, strings.Join(placeholders, ","))
+	if attRows, err := s.readDB.QueryContext(ctx, attSQL, idArgs...); err == nil {
+		for attRows.Next() {
+			var mid int64
+			var fn string
+			if scanErr := attRows.Scan(&mid, &fn); scanErr == nil && strings.TrimSpace(fn) != "" {
+				attsByMsg[mid] = append(attsByMsg[mid], fn)
+			}
+		}
+		_ = attRows.Close()
+	}
+
+	aliasByKey := make(map[string]string)
+	if len(senderKeySet) > 0 {
+		skPlaceholders := make([]string, 0, len(senderKeySet))
+		skArgs := make([]any, 0, len(senderKeySet))
+		for sk := range senderKeySet {
+			skPlaceholders = append(skPlaceholders, "?")
+			skArgs = append(skArgs, sk)
+		}
+		aliasSQL := fmt.Sprintf(`
+			SELECT sender_key, custom_name
+			FROM sender_prefs
+			WHERE custom_name != '' AND sender_key IN (%s)
+		`, strings.Join(skPlaceholders, ","))
+		if aRows, err := s.readDB.QueryContext(ctx, aliasSQL, skArgs...); err == nil {
+			for aRows.Next() {
+				var sk, name string
+				if scanErr := aRows.Scan(&sk, &name); scanErr == nil {
+					aliasByKey[strings.ToLower(strings.TrimSpace(sk))] = name
+				}
+			}
+			_ = aRows.Close()
+		}
+	}
+
+	matchesAny := func(haystack string, checkTerms []string) bool {
+		if strings.TrimSpace(haystack) == "" {
+			return false
+		}
+		low := strings.ToLower(haystack)
+		for _, t := range checkTerms {
+			lt := strings.ToLower(strings.TrimSpace(t))
+			if lt != "" && strings.Contains(low, lt) {
+				return true
+			}
+		}
+		for _, re := range compiledRegexps {
+			if re.MatchString(haystack) {
+				return true
+			}
+		}
+		return false
+	}
+
+	fromCheckTerms := append(append([]string{}, terms...), parsed.From...)
+
+	for i := range list {
+		item := &list[i]
+		ex := extras[item.ID]
+		var fields []string
+		addField := func(f string) {
+			for _, existing := range fields {
+				if existing == f {
+					return
+				}
+			}
+			fields = append(fields, f)
+		}
+
+		if matchesAny(item.OTPCode, terms) {
+			addField("otp")
+		}
+		if matchesAny(item.Subject, terms) {
+			addField("subject")
+		}
+		if matchesAny(item.FromName, fromCheckTerms) || matchesAny(item.FromAddress, fromCheckTerms) {
+			addField("from")
+		}
+		if alias := aliasByKey[strings.ToLower(strings.TrimSpace(item.SenderKey))]; alias != "" && matchesAny(alias, fromCheckTerms) {
+			addField("alias")
+		}
+
+		var matchedAtt string
+		for _, fn := range attsByMsg[item.ID] {
+			if matchesAny(fn, terms) {
+				matchedAtt = fn
+				addField("attachment")
+				break
+			}
+		}
+
+		var translatedSnippet string
+		if ex.translatedSubject != "" && matchesAny(ex.translatedSubject, terms) {
+			addField("translated")
+			translatedSnippet = ex.translatedSubject
+		}
+		if ex.translatedBody != "" {
+			if snip, ok := extractSearchContextSnippet(ex.translatedBody, terms, compiledRegexps, 132); ok {
+				addField("translated")
+				if translatedSnippet == "" {
+					translatedSnippet = snip
+				}
+			}
+		}
+
+		var bodySnippet string
+		if ex.textBody != "" {
+			if snip, ok := extractSearchContextSnippet(ex.textBody, terms, compiledRegexps, 132); ok {
+				addField("body")
+				bodySnippet = snip
+			}
+		}
+
+		if bodySnippet != "" {
+			item.SearchSnippet = bodySnippet
+		} else if translatedSnippet != "" {
+			item.SearchSnippet = translatedSnippet
+		} else if matchedAtt != "" {
+			item.SearchSnippet = matchedAtt
+		}
+
+		if len(fields) > 0 {
+			item.SearchMatches = fields
+		}
+	}
 }
 
 // GetMessage 获取单封邮件完整详情与附件清单
