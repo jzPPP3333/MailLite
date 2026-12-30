@@ -55,7 +55,7 @@ MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务�
 
 - **双视图、行动中心与发信控制**：`/` 三栏与 `/tg` 对话视图随时切换，内置稍后处理、邮件转待办、`.ics` 日程与 `/tg` 行动助手 Bot，并支持多发件别名、独立 SMTP、5 秒撤回与定时发送。
 - **多协议、Cloudflare 入站与百号治理**：支持 `IMAP`、`Microsoft Graph`、Google / Microsoft OAuth2 与 Cloudflare Email Routing 实时入站，提供多元组粘贴拆列、错峰验活与无痕快查。
-- **全文、算子与正则检索**：内置邮件与附件名 FTS5 检索，支持 `from:` / `to:` / `has:` / `is:` / `filename:` 等搜索算子、RE2 正则匹配、常用搜索保存与 `?` 速查面板。
+- **全文、算子与正则检索**：内置邮件与附件名 FTS5 检索，支持 `from:` / `to:` / `has:` / `is:` / `filename:` / `newer_than:` 等搜索算子、搜索建议浮层与上下文高亮、RE2 正则匹配、常用搜索保存与 `?` 速查面板。
 - **本地隐私与反追踪**：纯本地正则提取 4～8 位验证码与确认链接，不接入大模型 SDK；HTML 隔离清洗、单账号代理拉取外链图并剥离追踪参数，支持 DKIM 校验一键退订、`/s#token` 免密只读分享与 `.mlbak` 加密备份。
 - **桌面端与多渠道通知**：桌面端支持 `Local`、`Attach` 与 `Remote`（连接 NAS/Docker）实时切换及托盘拷码；支持扫码 PWA、NTFY、HMAC Webhook、Bark、Telegram Bot、免打扰时段与脱敏接码 API。
 
@@ -213,6 +213,7 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 | 按键 | 适用范围 | 作用 |
 | --- | --- | --- |
 | `⌘K` / `Ctrl + K` | `/` & `/tg` | 打开搜索与命令面板 |
+| `/` | `/` & `/tg` | 聚焦搜索框 |
 | `?` | `/` & `/tg` | 打开快捷键与搜索算子速查面板 |
 | `Alt + C` / `Option + C` | `/` & `/tg` | 复制当前或最新一封邮件的验证码 |
 | `Alt + F` / `Option + F` | `/` & `/tg` | 折叠或展开侧栏（宽屏阅读） |
@@ -221,7 +222,7 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 | `S` / `U` / `#` | `/` | 星标 / 已读未读 / 删除（5 秒撤销） |
 | `Alt + I` / `Alt + B` | `/tg` | 切换右侧抽屉 / 切换左侧会话栏 |
 
-常用搜索算子：`from:`、`to:`、`subject:"..."`、`has:attachment`、`has:otp`、`is:unread`、`-is:read`、`after:2026-01-01`、`filename:invoice`、`re:(?i)order-[0-9]{4}`。
+常用搜索算子：`from:`、`to:`、`subject:"..."`、`has:attachment`、`has:otp`、`is:unread`、`-is:read`、`newer_than:7d`、`after:2026-01-01`、`filename:invoice`、`re:(?i)order-[0-9]{4}`。
 
 </details>
 
@@ -232,7 +233,7 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 
 | 默认策略 | 内置预设 |
 | --- | --- |
-| **默认走代理** | `Gmail`（密码或原生 OAuth2）、`Outlook / Hotmail / Microsoft 365`（OAuth2 + `IMAP` / `Microsoft Graph`）、`iCloud Mail`、`Fastmail`、`Yahoo Mail`、`Yandex Mail`、`Zoho Mail` |
+| **默认走代理** | `Gmail`（密码或原生 OAuth2）、`Outlook / Hotmail / Microsoft 365`（OAuth2 + `IMAP` / `Microsoft Graph`）、`LINUX DO 邮箱`（`@linux.do`）、`iCloud Mail`、`Fastmail`、`Yahoo Mail`、`Yandex Mail`、`Zoho Mail` |
 | **默认直连** | `QQ 邮箱 / Foxmail`、`网易 163 / 126 / yeah.net / 188.com / vip`、`Zoho 中国区`、`腾讯企业邮`、`阿里企业邮`、`飞书企业邮` |
 | **自定义服务** | 支持任意 `SSL/TLS` IMAP 与独立外部事务型 SMTP，可按账号单独指定代理 |
 
