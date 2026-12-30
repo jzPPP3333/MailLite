@@ -150,3 +150,85 @@ func TestUpdateConfigPersistenceAndSettingsPreservation(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateProgressEndpointAndConfigPayload(t *testing.T) {
+	tmp := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(tmp, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(tmp, "test.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	hub := notify.NewHub()
+	mgr := mail.NewManager(st, hub, filepath.Join(tmp, "atts"))
+	cfg := &config.Config{Host: "127.0.0.1", Port: 18892, DataDir: tmp}
+	srv := New(cfg, st, mgr, hub)
+
+	// 1. 默认进度应为 idle
+	getReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892/api/system/update/progress", nil)
+	getReq.RemoteAddr = "127.0.0.1:51101"
+	getRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/system/update/progress failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+	var initial updater.UpdateProgress
+	if err := json.Unmarshal(getRec.Body.Bytes(), &initial); err != nil {
+		t.Fatal(err)
+	}
+	if initial.Phase != "idle" || initial.Active {
+		t.Fatalf("expected default idle inactive progress, got %+v", initial)
+	}
+
+	// 2. 发布实时进度后应能从 progress API 与 config payload 中读取完整字段
+	srv.publishUpdateProgress(updater.UpdateProgress{
+		Active:           true,
+		Mode:             "apply",
+		Phase:            "downloading",
+		Version:          "v1.4.0",
+		AssetName:        "maillite-v1.4.0-linux-amd64.tar.gz",
+		DownloadedBytes:  1024,
+		TotalBytes:       4096,
+		Percent:          25,
+		SpeedBytesPerSec: 512,
+		ETASeconds:       6,
+		Message:          "downloading",
+	})
+	getReq2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892/api/system/update/progress", nil)
+	getReq2.RemoteAddr = "127.0.0.1:51102"
+	getRec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getRec2, getReq2)
+	if getRec2.Code != http.StatusOK {
+		t.Fatalf("GET /api/system/update/progress after publish failed: %d %s", getRec2.Code, getRec2.Body.String())
+	}
+	var live updater.UpdateProgress
+	if err := json.Unmarshal(getRec2.Body.Bytes(), &live); err != nil {
+		t.Fatal(err)
+	}
+	if !live.Active || live.Mode != "apply" || live.Phase != "downloading" || live.Version != "v1.4.0" ||
+		live.AssetName != "maillite-v1.4.0-linux-amd64.tar.gz" || live.DownloadedBytes != 1024 || live.TotalBytes != 4096 ||
+		live.Percent != 25 || live.SpeedBytesPerSec != 512 || live.ETASeconds != 6 || live.UpdatedAt == "" {
+		t.Fatalf("unexpected live progress payload: %+v", live)
+	}
+
+	cfgReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892/api/system/update/config", nil)
+	cfgReq.RemoteAddr = "127.0.0.1:51103"
+	cfgRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(cfgRec, cfgReq)
+	if cfgRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/system/update/config failed: %d %s", cfgRec.Code, cfgRec.Body.String())
+	}
+	var cfgResp struct {
+		Progress *updater.UpdateProgress `json:"progress"`
+	}
+	if err := json.Unmarshal(cfgRec.Body.Bytes(), &cfgResp); err != nil {
+		t.Fatal(err)
+	}
+	if cfgResp.Progress == nil || cfgResp.Progress.Phase != "downloading" || cfgResp.Progress.Percent != 25 || !cfgResp.Progress.Active {
+		t.Fatalf("expected update config payload to include live progress, got %+v", cfgResp.Progress)
+	}
+}

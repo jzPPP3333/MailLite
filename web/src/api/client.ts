@@ -1860,6 +1860,8 @@ export const api = {
 
   getUpdateConfig: () => request<UpdateConfigInfo>('/api/system/update/config'),
 
+  getUpdateProgress: () => request<UpdateProgressInfo>('/api/system/update/progress'),
+
   saveUpdateConfig: (payload: {
     source_id?: string;
     custom_sources?: UpdateSource[];
@@ -2090,6 +2092,34 @@ export interface StagedUpdateInfo {
   ready: boolean;
 }
 
+export type UpdateProgressPhase =
+  | 'idle'
+  | 'checking'
+  | 'checksum'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'applying'
+  | 'restarting'
+  | 'done'
+  | 'error';
+
+export interface UpdateProgressInfo {
+  active: boolean;
+  mode?: string;
+  phase: UpdateProgressPhase;
+  version?: string;
+  asset_name?: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  speed_bytes_per_sec: number;
+  eta_seconds: number;
+  message?: string;
+  error?: string;
+  updated_at?: string;
+}
+
 export interface UpdateConfigInfo {
   runtime: SystemVersionInfo;
   source_id: string;
@@ -2097,6 +2127,7 @@ export interface UpdateConfigInfo {
   auto_update: boolean;
   can_auto_update: boolean;
   staged_update?: StagedUpdateInfo | null;
+  progress?: UpdateProgressInfo;
 }
 
 export interface ReleaseItem {

@@ -70,6 +70,14 @@ func (s *Server) handleCheckUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) makeProgressCallback(mode string) func(updater.UpdateProgress) {
+	return func(p updater.UpdateProgress) {
+		p.Mode = mode
+		p.Active = true
+		s.publishUpdateProgress(p)
+	}
+}
+
 func (s *Server) handleStageUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.isAdminAuthorizedRequest(r) {
 		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止下载更新包")
@@ -80,16 +88,20 @@ func (s *Server) handleStageUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.updating.Store(false)
+	const mode = "stage"
+	s.publishUpdateProgress(updater.UpdateProgress{Phase: "checking", Active: true, Mode: mode, Percent: -1})
 
 	var body struct {
 		Version  string `json:"version,omitempty"`
 		SourceID string `json:"source_id,omitempty"`
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &body, true, "无效的预下载参数") {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: "无效的预下载参数"})
 		return
 	}
 	if strings.TrimSpace(body.Version) != "" {
 		writeError(w, http.StatusBadRequest, "已移除版本回退与指定版本安装，仅支持升级至最新正式版")
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: "已移除版本回退与指定版本安装，仅支持升级至最新正式版"})
 		return
 	}
 	proxyURL, src, dataDir, _ := s.resolveUpdaterContext(body.SourceID)
@@ -99,10 +111,17 @@ func (s *Server) handleStageUpdate(w http.ResponseWriter, r *http.Request) {
 			Source:   src,
 			DataDir:  dataDir,
 		},
+		OnProgress: s.makeProgressCallback(mode),
 	})
 	if err != nil {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: err.Error()})
 		writeUpstreamError(w, r, err.Error(), err)
 		return
+	}
+	if staged != nil {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "done", Active: false, Mode: mode, Version: staged.Version, Percent: 100})
+	} else {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "idle", Active: false, Mode: mode})
 	}
 	if staged != nil && s.hub != nil {
 		pubStaged := *staged
@@ -137,16 +156,20 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.updating.Store(false)
+	const mode = "apply"
+	s.publishUpdateProgress(updater.UpdateProgress{Phase: "checking", Active: true, Mode: mode, Percent: -1})
 
 	var body struct {
 		Version  string `json:"version,omitempty"`
 		SourceID string `json:"source_id,omitempty"`
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &body, true, "无效的升级参数") {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: "无效的升级参数"})
 		return
 	}
 	if strings.TrimSpace(body.Version) != "" {
 		writeError(w, http.StatusBadRequest, "已移除版本回退与指定版本安装，仅支持升级至最新正式版")
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: "已移除版本回退与指定版本安装，仅支持升级至最新正式版"})
 		return
 	}
 	proxyURL, src, dataDir, _ := s.resolveUpdaterContext(body.SourceID)
@@ -157,13 +180,20 @@ func (s *Server) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 			Source:   src,
 			DataDir:  dataDir,
 		},
+		OnProgress: s.makeProgressCallback(mode),
 	})
 	if err != nil {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: err.Error()})
 		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 
 	restarting := res.HasUpdate && s.restartFn != nil
+	if restarting {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "restarting", Active: true, Mode: mode, Version: res.LatestVersion, Percent: 100})
+	} else {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "done", Active: false, Mode: mode, Version: res.LatestVersion, Percent: 100})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"updated":        res.HasUpdate,
@@ -268,6 +298,8 @@ func (s *Server) runAutoUpdateCycle(ctx context.Context) bool {
 		return true
 	}
 	defer s.updating.Store(false)
+	const mode = "auto"
+	s.publishUpdateProgress(updater.UpdateProgress{Phase: "checking", Active: true, Mode: mode, Percent: -1})
 
 	staged, checkRes, err := updater.StageUpdate(ctx, updater.ApplyOptions{
 		CheckOptions: updater.CheckOptions{
@@ -275,18 +307,23 @@ func (s *Server) runAutoUpdateCycle(ctx context.Context) bool {
 			Source:   src,
 			DataDir:  dataDir,
 		},
+		OnProgress: s.makeProgressCallback(mode),
 	})
 	if err != nil {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "error", Active: false, Mode: mode, Error: err.Error()})
 		log.Printf("[updater] 后台自动检查/预下载更新失败（源: %s），%v 后重试: %v", src.Name, autoUpdateRetryInterval, err)
 		return false
 	}
 	if staged != nil && checkRes != nil && checkRes.HasUpdate {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "done", Active: false, Mode: mode, Version: staged.Version, Percent: 100})
 		log.Printf("[updater] 已后台下载并验签新版本 %s（源: %s），将在下次启动时自动安装", staged.Version, src.Name)
 		if s.hub != nil {
 			pubStaged := *staged
 			pubStaged.AssetPath = ""
 			s.hub.Broadcast("update_staged", &pubStaged)
 		}
+	} else {
+		s.publishUpdateProgress(updater.UpdateProgress{Phase: "idle", Active: false, Mode: mode})
 	}
 	return true
 }
