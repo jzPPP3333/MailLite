@@ -47,6 +47,7 @@ export interface SecurityAndApiSectionProps {
   highlightedAnchor?: string;
   onAccountsChanged?: () => void;
   onPatchSettings: (patch: Partial<SystemSettings>) => void;
+  onSyncPersistedSettings?: (patch: Partial<SystemSettings>) => void;
   onLockedAuthIpsChange: (count: number) => void;
   onApiTokenMaskedChange: (masked: string) => void;
   onError: (msg: string) => void;
@@ -62,6 +63,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
   highlightedAnchor,
   onAccountsChanged,
   onPatchSettings,
+  onSyncPersistedSettings,
   onLockedAuthIpsChange,
   onApiTokenMaskedChange,
   onError,
@@ -188,7 +190,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
     onError('');
     try {
       await api.enableTOTP(totpSetup.secret, totpVerifyCode.trim());
-      onPatchSettings({ totp_enabled: true });
+      (onSyncPersistedSettings ?? onPatchSettings)({ totp_enabled: true });
       setTotpSetup(null);
       setTotpVerifyCode('');
     } catch (e: unknown) {
@@ -208,7 +210,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
     onError('');
     try {
       await api.disableTOTP();
-      onPatchSettings({ totp_enabled: false });
+      (onSyncPersistedSettings ?? onPatchSettings)({ totp_enabled: false });
       setTotpSetup(null);
     } catch (e: unknown) {
       onError(
@@ -247,7 +249,9 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
       const res = await api.rotateCalendarFeedToken();
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       setFeedUrl(`${origin}${res.feed_path || ''}`);
-      onPatchSettings({ has_calendar_feed_token: true });
+      (onSyncPersistedSettings ?? onPatchSettings)({
+        has_calendar_feed_token: true,
+      });
     } catch (e: unknown) {
       onError(
         e instanceof Error
@@ -270,7 +274,9 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
         email,
         cfDisplayName.trim() || undefined
       );
-      onPatchSettings({ cf_inbound_account_id: res.cf_inbound_account_id });
+      (onSyncPersistedSettings ?? onPatchSettings)({
+        cf_inbound_account_id: res.cf_inbound_account_id,
+      });
       onAccountsChanged?.();
       setCfNotice(
         tr(
@@ -296,7 +302,9 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
     try {
       const res = await api.rotateCFInboundSecret();
       setCfSecret(res.secret || '');
-      onPatchSettings({ has_cf_inbound_secret: true });
+      (onSyncPersistedSettings ?? onPatchSettings)({
+        has_cf_inbound_secret: true,
+      });
       setCfNotice(
         tr(
           'HMAC 密钥已轮换，旧密钥立即失效，请同步更新 Cloudflare Worker 配置',

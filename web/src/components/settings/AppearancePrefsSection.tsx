@@ -378,6 +378,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                       }}
                       onBlur={commitThumbHeightDraft}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           commitThumbHeightDraft();
@@ -654,6 +655,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                       }}
                       onBlur={commitBubbleHeightDraft}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           commitBubbleHeightDraft();

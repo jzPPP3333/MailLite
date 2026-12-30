@@ -112,7 +112,7 @@ func InferSMTPTarget(provider, email, imapHost string) (host string, port int, i
 	case p == "icloud" || domain == "icloud.com" || domain == "me.com" || domain == "mac.com" || strings.Contains(ih, "mail.me.com"):
 		return "smtp.mail.me.com", 587, false
 
-	case p == "linuxdo" || domain == "linux.do" || ih == "mail.linux.do" || strings.Contains(ih, "linux.do") || strings.Contains(ih, "linuxdo.org"):
+	case p == "linuxdo" || domain == "linux.do" || ih == "mail.linux.do" || strings.HasSuffix(ih, ".linux.do") || ih == "mail.linuxdo.org" || strings.HasSuffix(ih, ".linuxdo.org"):
 		return "mail.linux.do", 465, true
 
 	// 微软世纪互联中国版 -> 微软全球个人号 (含多国后缀) -> Microsoft 365 组织号
