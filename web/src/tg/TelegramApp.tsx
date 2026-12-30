@@ -84,7 +84,7 @@ import type { ComposeMode } from '../utils/mailReply';
 import type { ComposeUndoSnapshot } from './TelegramComposeModal';
 import type { OTPBotSubFilter } from './stream/TelegramBotComposer';
 import {
-  TelegramChatList, type ActiveChatTarget, type TGFolderFilter, type TGViewMode,
+  TelegramChatList, type ActiveChatTarget, type TelegramActiveChatTarget, type TGFolderFilter, type TGViewMode,
 } from './TelegramChatList';
 import { TelegramActionBotView } from './TelegramActionBotView';
 import { subscribeActionsChanged } from '../utils/actionsHelpers';
@@ -127,14 +127,19 @@ import {
   shouldFallbackEmptyScopedRoom,
 } from '../utils/tgViewSwitchState';
 import {
+  TG_ACTION_BOT_PINNED_KEY,
   TG_OTP_BOT_PINNED_KEY,
   TG_PINNED_STRIP_COLLAPSED_KEY,
   findOTPBotTimeInsertIndex,
+  parseActionBotPinned,
   parseOTPBotPinned,
   parsePinnedStripCollapsed,
+  resolveActionBotListPlacement,
   resolveOTPBotListPlacement,
+  serializeActionBotPinned,
   serializeOTPBotPinned,
   serializePinnedStripCollapsed,
+  shouldShowActionBotInPinnedStrip,
   shouldShowOTPBotInPinnedStrip,
   shouldShowPinnedStripRail,
 } from '../utils/tgPinnedStripState';
@@ -373,6 +378,11 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     TG_OTP_BOT_PINNED_KEY,
     parseOTPBotPinned,
     serializeOTPBotPinned
+  );
+  const [actionBotPinned, setActionBotPinned] = usePersistedState<boolean>(
+    TG_ACTION_BOT_PINNED_KEY,
+    parseActionBotPinned,
+    serializeActionBotPinned
   );
 
   const [searchInput, setSearchInput] = useState('');
@@ -1570,7 +1580,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const handleSelectChat = useCallback(
-    (target: ActiveChatTarget | { kind: 'action_bot' }) => {
+    (target: TelegramActiveChatTarget) => {
       if (target.kind === 'action_bot') {
         setActionBotOpen(true);
         setFocusedMessageTarget(null);
@@ -1887,7 +1897,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     }
   });
 
-  const senderNavTargets = useMemo<ActiveChatTarget[]>(() => {
+  const senderNavTargets = useMemo<TelegramActiveChatTarget[]>(() => {
     const toSenderTarget = (s: SenderThread): ActiveChatTarget => ({
       kind: 'sender',
       senderKey: s.sender_key,
@@ -1895,8 +1905,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       senderAddress: s.sender_address,
     });
 
-    const pinnedTargets: ActiveChatTarget[] = [];
-    const unpinnedTargets: ActiveChatTarget[] = [];
+    const pinnedTargets: TelegramActiveChatTarget[] = [];
+    const unpinnedTargets: TelegramActiveChatTarget[] = [];
     const unpinnedTimestamps: (string | undefined)[] = [];
     for (const s of senders) {
       const target = toSenderTarget(s);
@@ -1911,12 +1921,27 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     const showFeedbackBot =
       accounts.length > 0 &&
       !shouldHideFeedbackBotForOfficialSelf(accounts, accountScopeId);
+    const actionTotalCount =
+      (counts.tasks_open ?? 0) +
+      Math.max(
+        counts.upcoming_events ?? 0,
+        counts.upcoming_meetings ?? 0
+      ) +
+      (counts.snoozed ?? 0);
+    const showActionQuickBot = shouldShowActionBotInPinnedStrip({
+      viewingArchived,
+      activeFolderId,
+      folder,
+      actionTotalCount,
+      accountsCount: accounts.length,
+    });
     const canShowRail = shouldShowPinnedStripRail({
       viewingArchived,
       searchQuery: searchInput,
       activeFolderId,
       accountsCount: accounts.length,
       otpTotalCount: otpBot.total_count,
+      showActionBot: showActionQuickBot,
       showFeedbackBot,
       viewMode,
       pinnedSendersCount: pinnedSenders.length,
@@ -1930,6 +1955,22 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         folder,
         otpUnreadCount: otpBot.unread_count,
       });
+    const manualStripShowingActionBot =
+      canShowRail && !pinnedStripCollapsed && showActionQuickBot;
+    const actionPlacement = resolveActionBotListPlacement({
+      viewMode,
+      viewingArchived,
+      activeFolderId,
+      folder,
+      groupSortMode,
+      searchQuery: searchInput,
+      manualStripShowingActionBot,
+      desktopCollapsed: sidebarCollapsed,
+      accountsCount: accounts.length,
+      actionBotPinned,
+      actionTotalCount,
+    });
+    const actionTarget: TelegramActiveChatTarget = { kind: 'action_bot' };
     const placement = resolveOTPBotListPlacement({
       viewMode,
       viewingArchived,
@@ -1959,7 +2000,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       for (const s of senders) {
         buckets.get(resolveThreadScene(s))?.push(s);
       }
-      const out: ActiveChatTarget[] = [];
+      const out: TelegramActiveChatTarget[] = [];
+      if (actionPlacement.showInMainList) out.push(actionTarget);
       for (const sc of TG_SCENE_ORDER) {
         const items = buckets.get(sc) || [];
         const includeOtpBot = sc === 'security' && placement.showInMainList;
@@ -2011,15 +2053,21 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         );
         targetList.splice(idx, 0, { target: { kind: 'otp_bot' } });
       }
-      return [
+      const mergedTargets: TelegramActiveChatTarget[] = [
         ...grouped.unread.map((e) => e.target),
         ...grouped.starred.map((e) => e.target),
         ...grouped.read.map((e) => e.target),
       ];
+      return actionPlacement.showInMainList
+        ? [actionTarget, ...mergedTargets]
+        : mergedTargets;
     }
 
     if (groupSortMode === 'volume') {
-      const volumeTargets = senders.map(toSenderTarget);
+      const volumeTargets: TelegramActiveChatTarget[] = senders.map(toSenderTarget);
+      if (actionPlacement.showInMainList) {
+        volumeTargets.unshift(actionTarget);
+      }
       if (!placement.showInMainList) {
         return volumeTargets;
       }
@@ -2039,21 +2087,67 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       return volumeTargets;
     }
 
-    if (placement.showInPinnedDock) {
-      return [{ kind: 'otp_bot' }, ...pinnedTargets, ...unpinnedTargets];
+    if (placement.showInPinnedDock || actionPlacement.showInPinnedDock) {
+      const dockTargets: TelegramActiveChatTarget[] = [];
+      if (placement.showInPinnedDock) dockTargets.push({ kind: 'otp_bot' });
+      if (actionPlacement.showInPinnedDock) dockTargets.push(actionTarget);
+
+      const mainTargets: TelegramActiveChatTarget[] = [...unpinnedTargets];
+      if (placement.showInMainList) {
+        const otpIdx =
+          placement.insertBeforeIndex < 0
+            ? mainTargets.length
+            : Math.max(0, Math.min(mainTargets.length, placement.insertBeforeIndex));
+        mainTargets.splice(otpIdx, 0, { kind: 'otp_bot' });
+      }
+      if (actionPlacement.showInMainList) {
+        mainTargets.unshift(actionTarget);
+      }
+      return [...dockTargets, ...pinnedTargets, ...mainTargets];
     }
-    const baseTargets = [...pinnedTargets, ...unpinnedTargets];
+    const baseTargets: TelegramActiveChatTarget[] = [
+      ...pinnedTargets,
+      ...unpinnedTargets,
+    ];
+    const hasPinnedDock =
+      viewMode === 'sender' &&
+      !viewingArchived &&
+      searchInput.trim().length === 0 &&
+      !(loadingThreads && senders.length === 0) &&
+      pinnedTargets.length + (placement.showInPinnedDock ? 1 : 0) > 0;
+    const actionMainIdx = actionPlacement.showInMainList
+      ? hasPinnedDock
+        ? pinnedTargets.length
+        : 0
+      : -1;
     if (!placement.showInMainList) {
+      if (actionMainIdx >= 0) {
+        baseTargets.splice(
+          Math.max(0, Math.min(baseTargets.length, actionMainIdx)),
+          0,
+          actionTarget
+        );
+      }
       return baseTargets;
     }
-    const idx =
+    const rawOtpIdx =
       placement.insertBeforeIndex < 0
         ? baseTargets.length
         : searchInput.trim().length > 0
         ? placement.insertBeforeIndex
         : pinnedTargets.length + placement.insertBeforeIndex;
-    const clamped = Math.max(0, Math.min(baseTargets.length, idx));
-    baseTargets.splice(clamped, 0, { kind: 'otp_bot' });
+    const clampedActionIdx =
+      actionMainIdx >= 0
+        ? Math.max(0, Math.min(baseTargets.length, actionMainIdx))
+        : -1;
+    let clampedOtpIdx = Math.max(0, Math.min(baseTargets.length, rawOtpIdx));
+    if (clampedActionIdx >= 0 && clampedActionIdx <= clampedOtpIdx) {
+      clampedOtpIdx = Math.min(baseTargets.length, clampedOtpIdx + 1);
+    }
+    baseTargets.splice(clampedOtpIdx, 0, { kind: 'otp_bot' });
+    if (clampedActionIdx >= 0) {
+      baseTargets.splice(clampedActionIdx, 0, actionTarget);
+    }
     return baseTargets;
   }, [
     senders,
@@ -2075,6 +2169,12 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     groupSortMode,
     sidebarCollapsed,
     otpBotPinned,
+    actionBotPinned,
+    counts.tasks_open,
+    counts.upcoming_events,
+    counts.upcoming_meetings,
+    counts.snoozed,
+    loadingThreads,
   ]);
 
   const handleCopyOTPForShortcut = useStableCallback(async () => {
@@ -2213,7 +2313,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const { handleOpenHTMLModal, handleCloseHTMLModal, handleBackMobileRoom } = useTelegramShortcuts({
-    viewMode, senders, senderNavTargets, channels, activeChat, paletteOpen, triageOpen,
+    viewMode, senders, senderNavTargets: senderNavTargets as unknown as ActiveChatTarget[], channels, activeChat, paletteOpen, triageOpen,
     htmlModalMessage, composeOpen, accountModalOpen, settingsOpen,
     folderModalOpen, shortcutsOpen, shareLinksOpen,
     chatSearchInput, inspectorOpen, sidebarCollapsed,
@@ -3560,6 +3660,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const handleToggleOTPBotPinned = useStableCallback(() => {
     setOtpBotPinned(!otpBotPinned);
   });
+  const handleToggleActionBotPinned = useStableCallback(() => {
+    setActionBotPinned(!actionBotPinned);
+  });
   const handleCollapseSidebar = useCallback(() => setSidebarCollapsed(true), [setSidebarCollapsed]);
   const handleExpandSidebar = useCallback(() => setSidebarCollapsed(false), [setSidebarCollapsed]);
   const handleChangeViewMode = useCallback((m: 'sender' | 'channel') => {
@@ -3625,6 +3728,8 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onTogglePinnedStrip={handleTogglePinnedStrip}
           otpBotPinned={otpBotPinned}
           onToggleOTPBotPinned={handleToggleOTPBotPinned}
+          actionBotPinned={actionBotPinned}
+          onToggleActionBotPinned={handleToggleActionBotPinned}
           onToggleSidebar={handleCollapseSidebar}
           onExpandSidebar={handleExpandSidebar}
           onChangeViewMode={handleChangeViewMode}
