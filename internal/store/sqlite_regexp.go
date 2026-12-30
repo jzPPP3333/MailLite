@@ -5,7 +5,6 @@ package store
 import (
 	"database/sql/driver"
 	"fmt"
-	"regexp"
 	"sync"
 	"unicode/utf8"
 
@@ -13,16 +12,10 @@ import (
 )
 
 const (
-	sqliteRegexpMaxPatternBytes = 256
-	sqliteRegexpMaxTextBytes    = 64 * 1024
-	sqliteRegexpCacheLimit      = 128
+	sqliteRegexpMaxTextBytes = 64 * 1024
 )
 
-var (
-	sqliteRegexpOnce  sync.Once
-	sqliteRegexpMu    sync.RWMutex
-	sqliteRegexpCache = make(map[string]*regexp.Regexp)
-)
+var sqliteRegexpOnce sync.Once
 
 func init() {
 	ensureSQLiteRegexpRegistered()
@@ -77,32 +70,6 @@ func sqliteValueToString(v driver.Value) string {
 	default:
 		return fmt.Sprint(typed)
 	}
-}
-
-func compileCachedSQLiteRegexp(pattern string) (*regexp.Regexp, error) {
-	sqliteRegexpMu.RLock()
-	re, ok := sqliteRegexpCache[pattern]
-	sqliteRegexpMu.RUnlock()
-	if ok {
-		return re, nil
-	}
-
-	compiled, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, err
-	}
-
-	sqliteRegexpMu.Lock()
-	if existing, exists := sqliteRegexpCache[pattern]; exists {
-		sqliteRegexpMu.Unlock()
-		return existing, nil
-	}
-	if len(sqliteRegexpCache) >= sqliteRegexpCacheLimit {
-		sqliteRegexpCache = make(map[string]*regexp.Regexp)
-	}
-	sqliteRegexpCache[pattern] = compiled
-	sqliteRegexpMu.Unlock()
-	return compiled, nil
 }
 
 func truncateUTF8AtBoundary(text string, maxBytes int) string {

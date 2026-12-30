@@ -475,3 +475,59 @@ func TestSearchEnhancedOperatorsRelevanceAndSnippets(t *testing.T) {
 		t.Fatalf("深层正文命中应截取含关键词的上下文摘要，实际: %q", relList[1].SearchSnippet)
 	}
 }
+
+func TestSearchSecurityAndEdgeCases(t *testing.T) {
+	st, acc := newSearchTestStore(t)
+	now := time.Now().UTC()
+
+	// 1. 嵌套有界重复量词 RE2 必须被 NFA 指令上限拦截返回 ErrInvalidSearchQuery，避免内存膨胀 DoS
+	for _, evil := range []string{
+		`re:(a{50}){50}`,
+		`re:((a{20}){20}){20}`,
+		`re:a{1000}{10}`,
+	} {
+		if _, _, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: evil}); !errors.Is(err, ErrInvalidSearchQuery) {
+			t.Fatalf("嵌套量词正则 %q 应返回 ErrInvalidSearchQuery，实际: %v", evil, err)
+		}
+	}
+
+	// 2. 否定正则 -re: 计入 3 条正则配额，但不应写入正向 ParsedSearchQuery.Regexps 泄露到摘录高亮
+	parsedNegRe, err := ParseSearchQuery(`from:alice -re:promo`)
+	if err != nil {
+		t.Fatalf("解析 -re: 失败: %v", err)
+	}
+	if !parsedNegRe.HasRegex || len(parsedNegRe.Regexps) != 0 {
+		t.Fatalf("-re: 不应进入正向 Regexps，实际: HasRegex=%v Regexps=%+v", parsedNegRe.HasRegex, parsedNegRe.Regexps)
+	}
+	if _, _, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: `-re:a -re:b -re:c -re:d`}); !errors.Is(err, ErrInvalidSearchQuery) {
+		t.Fatalf("超过 3 条否定正则也应受配额拦截，实际: %v", err)
+	}
+
+	// 3. 否定引号短语 -"from:alice" 必须视为排除字面短语而非 -from:alice 算子
+	parsedNegQuoted, err := ParseSearchQuery(`-"from:alice"`)
+	if err != nil {
+		t.Fatalf("解析 -\"from:alice\" 失败: %v", err)
+	}
+	if len(parsedNegQuoted.ExcludedTerms) != 1 || parsedNegQuoted.ExcludedTerms[0] != "from:alice" {
+		t.Fatalf("-\"from:alice\" 应进入 ExcludedTerms，实际: %+v", parsedNegQuoted)
+	}
+
+	// 4. 非 ASCII 大写字符精确搜索必须与 SQLite ASCII LOWER() 同口径，不能因 Go Unicode ToLower 失配
+	nonASCIIID := mustSaveSearchMessage(t, st, MessageInsert{
+		AccountID:   acc.ID,
+		UID:         910,
+		FromName:    "Élodie Müller",
+		FromAddress: "elodie@example.org",
+		ToAddress:   acc.Email,
+		Subject:     "Überweisung МОСКВА 2026",
+		Snippet:     "Überweisung details",
+		TextBody:    "Überweisung confirmed",
+		ReceivedAt:  now.Add(-1 * time.Hour),
+	})
+	for _, q := range []string{`subject:Überweisung`, `from:Élodie`, `subject:МОСКВА`} {
+		list, total, err := st.ListMessages(MessageQuery{AccountID: acc.ID, Search: q, Limit: 20})
+		if err != nil || total != 1 || list[0].ID != nonASCIIID {
+			t.Fatalf("非 ASCII 大写搜索 %q 应命中 #%d: total=%d err=%v", q, nonASCIIID, total, err)
+		}
+	}
+}

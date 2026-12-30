@@ -1614,6 +1614,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 type="text"
                 tabIndex={showInlineSearch ? 0 : -1}
                 value={tgLocalSearch}
+                data-privacy="content"
                 onCompositionStart={() => {
                   tgSearchComposingRef.current = true;
                 }}
@@ -1639,6 +1640,8 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                     }
                     onSearchEnterFirst();
                   } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setTgLocalSearch('');
                     onSearchChange('');
                     setSearchOpen(false);
@@ -1738,9 +1741,9 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
                 {activeTGSearchChips.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1">
-                    {activeTGSearchChips.map((chip) => (
+                    {activeTGSearchChips.map((chip, idx) => (
                       <span
-                        key={chip.rawToken}
+                        key={`${chip.rawToken}-${idx}`}
                         className={`inline-flex items-center gap-1 pl-2 pr-1 py-[1px] rounded-full text-[10.5px] font-medium border ${
                           chip.kind === 'exclude'
                             ? 'bg-rose-500/10 text-rose-700 border-rose-500/20 dark:bg-rose-500/18 dark:text-rose-200 dark:border-rose-400/30'
@@ -1749,7 +1752,10 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                             : 'bg-tg-accent/12 text-tg-accent-ink border-tg-accent/25 dark:bg-tg-accent/22 dark:text-[#b6daff] dark:border-tg-accent/35'
                         }`}
                       >
-                        <span className="max-w-[132px] truncate">
+                        <span
+                          data-privacy={chip.kind === 'scope' ? 'identity' : 'content'}
+                          className="max-w-[132px] truncate"
+                        >
                           {tr(chip.labelZh, chip.labelEn)}
                         </span>
                         <button

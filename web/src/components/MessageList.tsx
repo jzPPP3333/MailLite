@@ -834,7 +834,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   const [recentSearches, setRecentSearches] = useState<string[]>(() =>
     readRecentSearches()
   );
-  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -926,7 +926,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
   );
 
   useEffect(() => {
-    setActiveSuggestionIdx(0);
+    setActiveSuggestionIdx(-1);
   }, [searchSuggestions.length, localSearchInput]);
 
   const updateSearchValue = (next: string, immediate = false) => {
@@ -975,21 +975,35 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     if (e.nativeEvent.isComposing || isSearchComposingRef.current || e.keyCode === 229) {
       return;
     }
-    if (searchFocused && searchSuggestions.length > 0) {
+    const assistPopoverVisible =
+      searchFocused &&
+      searchSuggestions.length > 0 &&
+      (typeof window === 'undefined' || window.innerWidth >= 768);
+    if (assistPopoverVisible) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setActiveSuggestionIdx((idx) => (idx + 1) % searchSuggestions.length);
+        setActiveSuggestionIdx((idx) =>
+          idx < 0 ? 0 : (idx + 1) % searchSuggestions.length
+        );
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setActiveSuggestionIdx(
-          (idx) =>
-            (idx - 1 + searchSuggestions.length) % searchSuggestions.length
+        setActiveSuggestionIdx((idx) =>
+          idx < 0
+            ? searchSuggestions.length - 1
+            : (idx - 1 + searchSuggestions.length) % searchSuggestions.length
         );
         return;
       }
-      if (e.key === 'Tab' || e.key === 'Enter') {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        handleApplySuggestion(
+          searchSuggestions[activeSuggestionIdx >= 0 ? activeSuggestionIdx : 0]
+        );
+        return;
+      }
+      if (e.key === 'Enter' && activeSuggestionIdx >= 0) {
         e.preventDefault();
         handleApplySuggestion(
           searchSuggestions[activeSuggestionIdx] || searchSuggestions[0]
@@ -1012,6 +1026,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
     }
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       if (localSearchInput) {
         updateSearchValue('', true);
       } else {
@@ -2028,6 +2043,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                 ref={searchInputRef}
                 type="text"
                 value={localSearchInput}
+                data-privacy="content"
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => {
                   setSearchFocused(false);
@@ -2163,6 +2179,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
               ref={mobileSearchInputRef}
               type="text"
               value={localSearchInput}
+              data-privacy="content"
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setSearchFocused(false)}
               onCompositionStart={() => {
@@ -2484,9 +2501,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
 
                 {activeSearchChips.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1 px-0.5">
-                    {activeSearchChips.map((chip) => (
+                    {activeSearchChips.map((chip, idx) => (
                       <span
-                        key={chip.rawToken}
+                        key={`${chip.rawToken}-${idx}`}
                         className={`inline-flex items-center gap-1 pl-2 pr-1 py-[1px] rounded-full text-[10.5px] font-medium border ${
                           chip.kind === 'exclude'
                             ? 'bg-rose-500/10 text-rose-700 border-rose-500/20 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400/25'
@@ -2495,7 +2512,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                             : 'bg-tg-accent/10 text-tg-accent-ink border-tg-accent/20 dark:bg-tg-accent/18 dark:text-tg-accent-soft dark:border-tg-accent/30'
                         }`}
                       >
-                        <span className="max-w-[140px] truncate">
+                        <span
+                          data-privacy={chip.kind === 'scope' ? 'identity' : 'content'}
+                          className="max-w-[140px] truncate"
+                        >
                           {tr(chip.labelZh, chip.labelEn)}
                         </span>
                         <button

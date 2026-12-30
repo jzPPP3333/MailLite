@@ -7,6 +7,7 @@ import {
 } from '../api/client';
 import { getCurrentLocale, trStatic } from '../i18n';
 import { extractDistinctRecipientTarget } from '../utils/mailRouteDisplay';
+import { splitHighlightSegments } from '../utils/searchQuery';
 import {
   formatBubbleDateTime,
   formatCompactChatTime,
@@ -836,8 +837,33 @@ export function estimateBubbleVisualLength(text: string): number {
   ).length;
 }
 
-// 将纯文本安全拆分为普通文本与可点击外链节点
-export function renderLinkedText(text: string): React.ReactNode {
+const SEARCH_MARK_CLS =
+  'mh-search-mark bg-amber-300/60 dark:bg-amber-400/30 text-inherit rounded-[3px] px-[1.5px]';
+
+function renderHighlightedChunk(
+  chunk: string,
+  highlightTerms: readonly string[] | undefined,
+  keyPrefix: string
+): React.ReactNode {
+  if (!highlightTerms || highlightTerms.length === 0) return chunk;
+  const segs = splitHighlightSegments(chunk, highlightTerms);
+  if (segs.length === 1 && !segs[0].match) return chunk;
+  return segs.map((seg, i) =>
+    seg.match
+      ? React.createElement(
+          'mark',
+          { key: `${keyPrefix}-m-${i}`, className: SEARCH_MARK_CLS },
+          seg.text
+        )
+      : React.createElement(React.Fragment, { key: `${keyPrefix}-t-${i}` }, seg.text)
+  );
+}
+
+// 将纯文本安全拆分为普通文本与可点击外链节点（搜索态下在普通文本与链接文本内部组合高亮，不破坏超链接点击）
+export function renderLinkedText(
+  text: string,
+  highlightTerms?: readonly string[]
+): React.ReactNode {
   if (!text) return null;
   const parts = text.split(URL_REGEX);
   return parts.map((part, idx) => {
@@ -853,10 +879,14 @@ export function renderLinkedText(text: string): React.ReactNode {
           className:
             'text-tg-accent-ink dark:text-tg-accent-soft hover:underline break-all',
         },
-        part
+        renderHighlightedChunk(part, highlightTerms, `u-${idx}`)
       );
     }
-    return React.createElement(React.Fragment, { key: idx }, part);
+    return React.createElement(
+      React.Fragment,
+      { key: idx },
+      renderHighlightedChunk(part, highlightTerms, `p-${idx}`)
+    );
   });
 }
 

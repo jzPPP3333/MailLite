@@ -76,4 +76,25 @@ assert.equal(
 const opSugs = buildSearchSuggestions('new');
 assert.ok(opSugs.some((s) => s.insertText === 'newer_than:'));
 
+// 7. 原型链键名（constructor / __proto__ / toString）不得被 parseActiveSearchChips 误命中
+{
+  const protoChips = parseActiveSearchChips(
+    'is:constructor is:__proto__ in:toString in:constructor'
+  );
+  assert.equal(protoChips.length, 0, '原型链属性名不应生成异常芯片');
+}
+
+// 8. 超长文本单字高亮必须受最大命中次数上限保护且不丢尾部原文
+{
+  const longText = 'a'.repeat(500);
+  const segsCapped = splitHighlightSegments(longText, ['a']);
+  const matchCount = segsCapped.filter((s) => s.match).length;
+  assert.ok(matchCount <= 160, `单段高亮命中数应受上限控制，实际: ${matchCount}`);
+  assert.equal(
+    segsCapped.map((s) => s.text).join(''),
+    longText,
+    '受上限截断高亮后仍必须完整保留原始文本'
+  );
+}
+
 console.log('searchQuery tests passed');

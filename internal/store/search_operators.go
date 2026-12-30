@@ -44,8 +44,9 @@ type searchClause struct {
 }
 
 type searchToken struct {
-	value  string
-	quoted bool
+	value         string
+	quoted        bool
+	negatedQuoted bool
 }
 
 type searchTermBuilder func(term string) (string, []any)
@@ -85,14 +86,20 @@ func splitSearchTokensDetailed(raw string) ([]searchToken, error) {
 	var cur strings.Builder
 	inToken := false
 	tokenQuoted := false
+	tokenNegatedQuoted := false
 	var closeQuote rune
 
 	flush := func() {
 		if inToken {
-			tokens = append(tokens, searchToken{value: cur.String(), quoted: tokenQuoted})
+			tokens = append(tokens, searchToken{
+				value:         cur.String(),
+				quoted:        tokenQuoted,
+				negatedQuoted: tokenNegatedQuoted,
+			})
 			cur.Reset()
 			inToken = false
 			tokenQuoted = false
+			tokenNegatedQuoted = false
 		}
 	}
 
@@ -110,6 +117,8 @@ func splitSearchTokensDetailed(raw string) ([]searchToken, error) {
 				inToken = true
 				if cur.Len() == 0 {
 					tokenQuoted = true
+				} else if cur.String() == "-" {
+					tokenNegatedQuoted = true
 				}
 				continue
 			}
@@ -192,7 +201,11 @@ func parseSearchQueryAt(raw string, termBuilder searchTermBuilder, now time.Time
 			}
 			continue
 		}
-		curGroup = append(curGroup, searchToken{value: v, quoted: tk.quoted})
+		curGroup = append(curGroup, searchToken{
+			value:         v,
+			quoted:        tk.quoted,
+			negatedQuoted: tk.negatedQuoted,
+		})
 	}
 	if len(curGroup) > 0 {
 		groups = append(groups, curGroup)
@@ -201,6 +214,7 @@ func parseSearchQueryAt(raw string, termBuilder searchTermBuilder, now time.Time
 		return parsed, nil, nil
 	}
 
+	regexClauseCount := 0
 	buildGroupClauses := func(group []searchToken) ([]searchClause, error) {
 		var groupClauses []searchClause
 		for _, tk := range group {
@@ -210,21 +224,15 @@ func parseSearchQueryAt(raw string, termBuilder searchTermBuilder, now time.Time
 			if !tk.quoted && strings.HasPrefix(body, "-") && len(body) > 1 {
 				rest := strings.TrimSpace(body[1:])
 				if rest != "" && !isAllDashes(rest) {
-					if _, _, ok := splitKnownSearchOperator(rest); ok {
-						negated = true
-						body = rest
-					} else {
-						// 普通关键词排除，例如 -stripe / -广告
-						negated = true
-						body = rest
-					}
+					negated = true
+					body = rest
 				}
 			}
 
-			if !tk.quoted {
+			if !tk.quoted && !tk.negatedQuoted {
 				op, val, ok := splitKnownSearchOperator(body)
 				if ok {
-					cond, condArgs, hasCond, opErr := buildSearchOperatorClause(op, val, negated, &parsed, now)
+					cond, condArgs, hasCond, opErr := buildSearchOperatorClause(op, val, negated, &parsed, &regexClauseCount, now)
 					if opErr != nil {
 						return nil, opErr
 					}
@@ -421,15 +429,39 @@ func parseSearchDateExpr(val string, now time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// asciiToLower 仅将 ASCII A-Z 转为小写，与 SQLite 内置 LOWER() 保持严格一致，
+// 避免非 ASCII 大写字母（如 Überweisung、Élodie、МОСКВА）经 Go Unicode ToLower 后与 SQLite LOWER() 失配。
+func asciiToLower(s string) string {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	buf := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return string(buf)
+}
+
 func likePatternLower(val string) string {
-	return "%" + escapeSQLLike(strings.ToLower(val)) + "%"
+	return "%" + escapeSQLLike(asciiToLower(val)) + "%"
 }
 
 func likePatternRaw(val string) string {
 	return "%" + escapeSQLLike(val) + "%"
 }
 
-func buildSearchOperatorClause(op, val string, negated bool, parsed *ParsedSearchQuery, now time.Time) (string, []any, bool, error) {
+func buildSearchOperatorClause(op, val string, negated bool, parsed *ParsedSearchQuery, regexClauseCount *int, now time.Time) (string, []any, bool, error) {
 	val = strings.TrimSpace(val)
 	switch op {
 	case "from":
@@ -596,17 +628,20 @@ func buildSearchOperatorClause(op, val string, negated bool, parsed *ParsedSearc
 		if len(val) == 0 {
 			return "", nil, false, fmt.Errorf("%w: 正则表达式不能为空", ErrInvalidSearchQuery)
 		}
-		if len(val) > 256 {
-			return "", nil, false, fmt.Errorf("%w: 正则表达式长度超出 256 字符上限", ErrInvalidSearchQuery)
+		if len(val) > sqliteRegexpMaxPatternBytes {
+			return "", nil, false, fmt.Errorf("%w: 正则表达式长度超出 %d 字符上限", ErrInvalidSearchQuery, sqliteRegexpMaxPatternBytes)
 		}
-		if len(parsed.Regexps) >= maxSearchRegexClauses {
+		if *regexClauseCount >= maxSearchRegexClauses {
 			return "", nil, false, fmt.Errorf("%w: 单次查询最多允许 %d 个正则算子", ErrInvalidSearchQuery, maxSearchRegexClauses)
 		}
-		if _, compileErr := regexp.Compile(val); compileErr != nil {
-			return "", nil, false, fmt.Errorf("%w: 无效的正则表达式: %v", ErrInvalidSearchQuery, compileErr)
+		if _, compileErr := compileCachedSQLiteRegexp(val); compileErr != nil {
+			return "", nil, false, compileErr
 		}
+		*regexClauseCount++
 		parsed.HasRegex = true
-		parsed.Regexps = append(parsed.Regexps, val)
+		if !negated {
+			parsed.Regexps = append(parsed.Regexps, val)
+		}
 		return "(regexp(?, m.subject) = 1 OR regexp(?, SUBSTR(m.text_body, 1, 65536)) = 1 OR (m.translated_subject != '' AND regexp(?, m.translated_subject) = 1) OR (m.translated_body != '' AND regexp(?, SUBSTR(m.translated_body, 1, 65536)) = 1) OR regexp(?, m.from_address) = 1 OR EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.is_inline = 0 AND regexp(?, att.filename) = 1))",
 			[]any{val, val, val, val, val, val}, true, nil
 	default:
@@ -643,7 +678,7 @@ func buildRelevanceScoreSQL(parsed ParsedSearchQuery) (string, []any) {
 
 	// 自由词权重：验证码精确(120) > 主题/译文主题(85) > 发件人/备注(70) > 摘要/正文(30) > 附件名(45)
 	for _, t := range parsed.Terms {
-		norm := strings.ToLower(strings.TrimSpace(t))
+		norm := asciiToLower(strings.TrimSpace(t))
 		if norm == "" {
 			continue
 		}
@@ -671,20 +706,38 @@ func buildRelevanceScoreSQL(parsed ParsedSearchQuery) (string, []any) {
 		scoreArgs = append(scoreArgs, like)
 	}
 
+	subjectScored := 0
 	for _, s := range parsed.Subject {
-		norm := strings.ToLower(strings.TrimSpace(s))
+		norm := asciiToLower(strings.TrimSpace(s))
 		if norm == "" {
 			continue
+		}
+		if _, dup := seen["subject:"+norm]; dup {
+			continue
+		}
+		seen["subject:"+norm] = struct{}{}
+		subjectScored++
+		if subjectScored > 6 {
+			break
 		}
 		like := likePatternLower(norm)
 		addWeighted(norm, 90, "LOWER(m.subject) LIKE ? ESCAPE '\\' OR (m.translated_subject != '' AND LOWER(m.translated_subject) LIKE ? ESCAPE '\\')")
 		scoreArgs = append(scoreArgs, like, like)
 	}
 
+	fromScored := 0
 	for _, f := range parsed.From {
-		norm := strings.ToLower(strings.TrimSpace(f))
+		norm := asciiToLower(strings.TrimSpace(f))
 		if norm == "" {
 			continue
+		}
+		if _, dup := seen["from:"+norm]; dup {
+			continue
+		}
+		seen["from:"+norm] = struct{}{}
+		fromScored++
+		if fromScored > 6 {
+			break
 		}
 		like := likePatternLower(norm)
 		addWeighted(norm, 80, "LOWER(m.from_address) LIKE ? ESCAPE '\\' OR LOWER(m.from_name) LIKE ? ESCAPE '\\'")

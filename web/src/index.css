@@ -5628,6 +5628,13 @@ html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="
   border-color: transparent !important;
 }
 
+html[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="identity"] .mh-search-mark,
+html[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="otp"] .mh-search-mark,
+html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
+  [data-privacy="content"] .mh-search-mark {
+  background-color: transparent !important;
+}
+
 html[data-mh-privacy="on"][data-mh-privacy-style="redact"] [data-privacy="identity"] img,
 html[data-mh-privacy="on"][data-mh-privacy-scope="full"][data-mh-privacy-style="redact"]
   [data-privacy="content"] img {

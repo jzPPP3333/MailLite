@@ -5,7 +5,6 @@ import {
 import { type Attachment, type ChatBubbleMessage } from '../../api/client';
 import { MessageAttachmentTray } from '../../components/MessageAttachmentTray';
 import { CompactAccountLabelText } from '../../components/CompactAccountLabelText';
-import { SearchHighlightText } from '../../components/SearchHighlightText';
 import { getProviderDotColor } from '../../components/ProviderBadge';
 import { useI18n } from '../../i18n';
 import {
@@ -720,14 +719,7 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
                     : 'text-[#1d1d1f] dark:text-tg-text'
                 } text-[15px] leading-[1.6] whitespace-pre-wrap break-words`}
               >
-                {highlightTerms && highlightTerms.length > 0 ? (
-                  <SearchHighlightText
-                    text={visiblePlainText}
-                    terms={highlightTerms}
-                  />
-                ) : (
-                  renderLinkedText(visiblePlainText)
-                )}
+                {renderLinkedText(visiblePlainText, highlightTerms)}
               </div>
             </div>
           )}

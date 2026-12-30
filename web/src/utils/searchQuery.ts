@@ -263,8 +263,11 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const MAX_HIGHLIGHT_MATCHES = 160;
+
 /**
- * 将纯文本按命中词安全切分为普通段与高亮段，零 HTML 拼接。
+ * 将纯文本按命中词安全切分为普通段与高亮段，零 HTML 拼接；
+ * 设置单段最大高亮次数上限，防止超长纯文本搜索单字时生成数千个 <mark> 节点。
  */
 export function splitHighlightSegments(
   text: string,
@@ -286,6 +289,7 @@ export function splitHighlightSegments(
   const re = new RegExp(`(${pattern})`, 'gi');
   const segments: HighlightSegment[] = [];
   let lastIndex = 0;
+  let matchCount = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     if (m[0].length === 0) {
@@ -297,6 +301,10 @@ export function splitHighlightSegments(
     }
     segments.push({ text: m[0], match: true });
     lastIndex = m.index + m[0].length;
+    matchCount++;
+    if (matchCount >= MAX_HIGHLIGHT_MATCHES) {
+      break;
+    }
   }
   if (lastIndex < text.length) {
     segments.push({ text: text.slice(lastIndex), match: false });
@@ -363,7 +371,7 @@ export function parseActiveSearchChips(rawQuery: string): ActiveSearchChip[] {
         snoozed: ['稍后处理', 'Snoozed'],
         稍后: ['稍后处理', 'Snoozed'],
       };
-      const pair = map[lowVal];
+      const pair = Object.hasOwn(map, lowVal) ? map[lowVal] : undefined;
       if (pair) {
         chips.push({
           rawToken: tk.raw,
@@ -385,7 +393,7 @@ export function parseActiveSearchChips(rawQuery: string): ActiveSearchChip[] {
         snoozed: ['稍后处理', 'Snoozed'],
         all: ['全部邮件', 'All mail'],
       };
-      const pair = map[lowVal];
+      const pair = Object.hasOwn(map, lowVal) ? map[lowVal] : undefined;
       if (pair) {
         chips.push({
           rawToken: tk.raw,
@@ -707,9 +715,18 @@ export function readRecentSearches(): string[] {
   }
 }
 
+const MAX_RECENT_SEARCH_LENGTH = 256;
+
 export function pushRecentSearch(query: string): string[] {
-  const clean = query.trim();
+  const clean = query.trim().slice(0, MAX_RECENT_SEARCH_LENGTH);
   if (!clean) return readRecentSearches();
+  // 隐私屏蔽激活时不向 localStorage 落盘搜索历史，避免敏感词留痕
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement?.dataset?.mhPrivacy === 'on'
+  ) {
+    return readRecentSearches();
+  }
   const existing = readRecentSearches();
   const next = [
     clean,
