@@ -275,10 +275,275 @@ export function evaluateStickyBottomOnScroll(
 }
 
 export const TG_STREAM_LOADING_DELAY_MS = 180;
+export const TG_CROSS_CHAT_HOLD_MS = 140;
+export const TG_STREAM_CACHE_FRESH_MS = 12_000;
+export const TG_PRIORITIZE_TAIL_COUNT = 5;
+export const TG_PRIORITIZE_FOCUS_RADIUS = 1;
+export const TG_SYNC_HYDRATE_MAX_RICH_COUNT = 2;
+export const TG_SYNC_HYDRATE_HTML_CHAR_BUDGET = 48_000;
+
+/**
+ * 计算 TeleMail 当前 DOM 实际正在渲染的正文所属作用域标识：
+ * - 跨会话保帧过渡期间（尚未切换为目标会话消息），保留旧 messagesChatIdentity，避免误杀保帧画面；
+ * - 其余场景（尤其是命中缓存 0ms 渲染目标会话时），优先采用 activeChatIdentity，
+ *   彻底杜绝 messagesChatIdentity 晚一帧更新导致 setRenderScope 误把刚挂载的新会话主卡片 Shadow DOM 抽空闪烁。
+ */
+export function resolveTGRenderScopeIdentity(params: {
+  isCrossChatHolding: boolean;
+  activeChatIdentity: string;
+  messagesChatIdentity: string;
+}): string {
+  if (params.isCrossChatHolding) {
+    return params.messagesChatIdentity || params.activeChatIdentity || 'idle';
+  }
+  return params.activeChatIdentity || params.messagesChatIdentity || 'idle';
+}
+
+export interface ChatSnapshotComparableMessage {
+  id: number;
+  is_read?: boolean;
+  is_starred?: boolean;
+  subject?: string;
+  html_body?: string | null;
+  text_body?: string | null;
+  translated_body?: string | null;
+  translated_html?: string | null;
+}
+
+/**
+ * 判断后台静默刷新返回的消息列表是否与当前渲染快照完全一致：
+ * 一致时保持原数组引用不触发多余 React 重绘，消除切完会话 15ms 后不必要的二次刷新抖动。
+ */
+export function areTGStreamMessageSnapshotsEqual<
+  T extends ChatSnapshotComparableMessage
+>(prev: readonly T[], next: readonly T[]): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.is_read !== b.is_read ||
+      a.is_starred !== b.is_starred ||
+      a.subject !== b.subject ||
+      (a.html_body?.length || 0) !== (b.html_body?.length || 0) ||
+      (a.text_body?.length || 0) !== (b.text_body?.length || 0) ||
+      (a.translated_body?.length || 0) !== (b.translated_body?.length || 0) ||
+      (a.translated_html?.length || 0) !== (b.translated_html?.length || 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface TGStreamPresentationInput<T> {
+  targetStreamKey: string;
+  activeChatIdentity: string;
+  loadedStreamKey: string;
+  messagesChatIdentity: string;
+  messagesDesc: T[];
+  totalChatMessages: number;
+  cachedSnapshot?: { items: T[]; total: number };
+  fallbackTotal: number;
+  loadingChat: boolean;
+  crossChatHoldExpired: boolean;
+}
+
+export interface TGStreamPresentation<T> {
+  isLiveStreamSynced: boolean;
+  isSameChatScopePending: boolean;
+  isCrossChatHolding: boolean;
+  effectiveMessagesDesc: T[];
+  effectiveTotalMessages: number;
+  inspectorMessagesDesc: T[];
+  effectiveStreamReady: boolean;
+  effectiveLoadingChat: boolean;
+}
+
+const EMPTY_STREAM_ITEMS: never[] = [];
+
+/**
+ * 统一决策 TeleMail 切换会话 / 筛选作用域时的消息流展示与短窗保帧策略：
+ * - 命中实时同步或 LRU 缓存：0ms 呈现目标会话消息；
+ * - 跨会话切换且尚未命中缓存：在 TG_CROSS_CHAT_HOLD_MS（140ms）宽限期内保留上一会话消息用于柔和淡降过渡
+ *   （isCrossChatHolding = true），消除切会话瞬间的整屏黑空闪断；超时未返回才清空等待加载胶囊；
+ * - inspectorMessagesDesc 绝不泄露旧会话消息，避免右侧详情栏或底栏路由短暂串台。
+ */
+export function resolveTGStreamPresentation<T>(
+  input: TGStreamPresentationInput<T>
+): TGStreamPresentation<T> {
+  const {
+    targetStreamKey,
+    activeChatIdentity,
+    loadedStreamKey,
+    messagesChatIdentity,
+    messagesDesc,
+    totalChatMessages,
+    cachedSnapshot,
+    fallbackTotal,
+    loadingChat,
+    crossChatHoldExpired,
+  } = input;
+
+  const isLiveStreamSynced = Boolean(
+    targetStreamKey && loadedStreamKey === targetStreamKey
+  );
+  const isSameChatScopePending = Boolean(
+    !isLiveStreamSynced &&
+      !cachedSnapshot &&
+      activeChatIdentity &&
+      messagesChatIdentity === activeChatIdentity
+  );
+  const isCrossChatPending = Boolean(
+    targetStreamKey &&
+      !isLiveStreamSynced &&
+      !cachedSnapshot &&
+      activeChatIdentity &&
+      messagesChatIdentity &&
+      messagesChatIdentity !== activeChatIdentity &&
+      messagesDesc.length > 0
+  );
+  const isCrossChatHolding = isCrossChatPending && !crossChatHoldExpired;
+
+  const effectiveMessagesDesc = isLiveStreamSynced
+    ? messagesDesc
+    : cachedSnapshot
+    ? cachedSnapshot.items
+    : isSameChatScopePending || isCrossChatHolding
+    ? messagesDesc
+    : (EMPTY_STREAM_ITEMS as T[]);
+
+  const inspectorMessagesDesc = isLiveStreamSynced
+    ? messagesDesc
+    : cachedSnapshot
+    ? cachedSnapshot.items
+    : isSameChatScopePending
+    ? messagesDesc
+    : (EMPTY_STREAM_ITEMS as T[]);
+
+  const effectiveTotalMessages = isLiveStreamSynced
+    ? totalChatMessages
+    : cachedSnapshot
+    ? cachedSnapshot.total
+    : isSameChatScopePending
+    ? totalChatMessages
+    : fallbackTotal;
+
+  const effectiveStreamReady = Boolean(
+    targetStreamKey && (isLiveStreamSynced || cachedSnapshot !== undefined)
+  );
+  const effectiveLoadingChat = Boolean(
+    targetStreamKey &&
+      !effectiveStreamReady &&
+      (loadingChat || loadedStreamKey !== targetStreamKey)
+  );
+
+  return {
+    isLiveStreamSynced,
+    isSameChatScopePending,
+    isCrossChatHolding,
+    effectiveMessagesDesc,
+    effectiveTotalMessages,
+    inspectorMessagesDesc,
+    effectiveStreamReady,
+    effectiveLoadingChat,
+  };
+}
+
+export interface HydrationBudgetMessageLike {
+  has_html?: boolean;
+  html_body?: string | null;
+}
+
+/**
+ * 按 HTML 字符预算计算首屏应立即同步水合的消息下标集合：
+ * - 纯文本消息（无 Shadow DOM 开销）不占富文本预算，确保底部短验证码/短回复气泡上方的首张富文本大卡片首帧同步就位；
+ * - 最新 1 封（或聚焦目标）富文本邮件无条件首帧同步水合；
+ * - 继续向上扫描至多 TG_PRIORITIZE_TAIL_COUNT 条：仅当累计富文本封数 <= 2 且累计 HTML 字符数 <= 48KB 时才同步水合，
+ *   防止 16~40 封重型 HTML 会话（250KB+）在首帧同步水合多封大邮件导致主线程百毫秒级卡顿。
+ */
+export function computeBudgetedRichHydrationSet(
+  messages: readonly HydrationBudgetMessageLike[],
+  focusedIndex = -1
+): Set<number> {
+  const result = new Set<number>();
+  const len = messages.length;
+  if (len <= 0) return result;
+
+  let richCount = 0;
+  let htmlChars = 0;
+
+  const tryInclude = (idx: number, forceFirstRich: boolean): boolean => {
+    if (idx < 0 || idx >= len || result.has(idx)) return true;
+    const msg = messages[idx];
+    const bodyLen = msg?.has_html && msg.html_body ? msg.html_body.length : 0;
+    if (bodyLen <= 0) {
+      result.add(idx);
+      return true;
+    }
+    if (forceFirstRich && richCount === 0) {
+      result.add(idx);
+      richCount += 1;
+      htmlChars += bodyLen;
+      return true;
+    }
+    if (
+      richCount < TG_SYNC_HYDRATE_MAX_RICH_COUNT &&
+      htmlChars + bodyLen <= TG_SYNC_HYDRATE_HTML_CHAR_BUDGET
+    ) {
+      result.add(idx);
+      richCount += 1;
+      htmlChars += bodyLen;
+      return true;
+    }
+    return false;
+  };
+
+  if (focusedIndex >= 0 && focusedIndex < len) {
+    tryInclude(focusedIndex, true);
+    for (let d = 1; d <= TG_PRIORITIZE_FOCUS_RADIUS; d++) {
+      tryInclude(focusedIndex + d, false);
+      tryInclude(focusedIndex - d, false);
+    }
+  }
+
+  const minTailIdx = Math.max(0, len - TG_PRIORITIZE_TAIL_COUNT);
+  for (let i = len - 1; i >= minTailIdx; i--) {
+    const ok = tryInclude(i, focusedIndex < 0);
+    if (!ok && richCount >= TG_SYNC_HYDRATE_MAX_RICH_COUNT) {
+      break;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 轻量下标级兜底判定（无消息体信息时按尾部窗口与聚焦半径判定）。
+ */
+export function shouldPrioritizeTGMessageHydration(params: {
+  idx: number;
+  totalCount: number;
+  focusedIndex?: number;
+}): boolean {
+  const { idx, totalCount, focusedIndex = -1 } = params;
+  if (totalCount <= 0 || idx < 0 || idx >= totalCount) return false;
+  if (idx >= totalCount - TG_PRIORITIZE_TAIL_COUNT) return true;
+  if (
+    focusedIndex >= 0 &&
+    Math.abs(idx - focusedIndex) <= TG_PRIORITIZE_FOCUS_RADIUS
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export interface TGStreamSnapshot<T extends { id: number }> {
   items: T[];
   total: number;
+  fetchedAt?: number;
 }
 
 export interface TGStreamSnapshotCache<T extends { id: number }> {

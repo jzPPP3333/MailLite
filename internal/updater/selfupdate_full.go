@@ -1,5 +1,3 @@
-//go:build !lite
-
 package updater
 
 import (
@@ -25,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/httputil"
 )
 
@@ -36,6 +35,7 @@ const (
 	maxArchiveBytes       = 96 * 1024 * 1024
 	maxDesktopBundleBytes = 180 * 1024 * 1024
 	maxReleasesListed     = 12
+	maxReleasesFetched    = 30
 )
 
 // ReleaseItem 表示单个官方正式版本的元信息与各形态下载地址
@@ -147,7 +147,7 @@ func CheckLatestRelease(ctx context.Context, opts CheckOptions) (*ReleaseCheckRe
 		repo = DefaultRepo
 	}
 
-	rawReleases, err := fetchReleasesViaSelectedSource(ctx, apiBase, webBase, repo, src, opts)
+	rawReleases, err := fetchReleasesViaSelectedSource(ctx, apiBase, webBase, repo, rt.Edition, src, opts)
 	if err != nil {
 		return nil, fmt.Errorf("通过「%s」检查更新失败: %w", src.Name, err)
 	}
@@ -246,7 +246,12 @@ func buildReleaseItem(
 	allowCustomOrigin bool,
 	isLatest bool,
 ) ReleaseItem {
-	tag := NormalizeTag(rel.TagName)
+	rawTag := strings.TrimSpace(rel.TagName)
+	tag := NormalizeTag(rawTag)
+	urlTag := rawTag
+	if urlTag == "" {
+		urlTag = tag
+	}
 	expectedBinAsset := ExpectedAssetName(rt.Edition, tag, rt.OS, rt.Arch)
 	expectedDesktopAsset := ExpectedDesktopAssetName(rt.Edition, tag, rt.OS, rt.Arch, rt.DesktopPortable)
 	binCandidates := CandidateAssetNames(rt.Edition, tag, rt.OS, rt.Arch)
@@ -254,10 +259,10 @@ func buildReleaseItem(
 
 	safeReleaseURL := strings.TrimSpace(rel.HTMLURL)
 	if safeReleaseURL == "" {
-		safeReleaseURL = fmt.Sprintf("%s/%s/releases/tag/%s", webBase, repo, tag)
+		safeReleaseURL = fmt.Sprintf("%s/%s/releases/tag/%s", webBase, repo, urlTag)
 	}
 	if !allowCustomOrigin && !isAllowedOfficialRepoURL(safeReleaseURL, repo, false) {
-		safeReleaseURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, tag)
+		safeReleaseURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, urlTag)
 	}
 
 	item := ReleaseItem{
@@ -272,7 +277,11 @@ func buildReleaseItem(
 		IsLatest:         isLatest,
 	}
 	if item.Name == "" {
-		item.Name = "MailLite " + tag
+		if strings.EqualFold(rt.Edition, "lite") {
+			item.Name = "MailLite OnlyIn " + tag
+		} else {
+			item.Name = "MailLite " + tag
+		}
 	}
 
 	for _, a := range rel.Assets {
@@ -303,7 +312,7 @@ func buildReleaseItem(
 
 	// 当镜像源通过 releases/latest JSON 或 Atom 降级解析（不含 assets 数组）时，按官方固定发布文件名规则拼装同源直链
 	if len(rel.Assets) == 0 {
-		dlPrefix := fmt.Sprintf("%s/%s/releases/download/%s", webBase, repo, tag)
+		dlPrefix := fmt.Sprintf("%s/%s/releases/download/%s", webBase, repo, urlTag)
 		item.AssetURL = rewriteDownloadForSource(dlPrefix+"/"+expectedBinAsset, src)
 		item.ChecksumsURL = rewriteDownloadForSource(dlPrefix+"/SHA256SUMS.txt", src)
 		item.DesktopAssetURL = rewriteDownloadForSource(dlPrefix+"/"+expectedDesktopAsset, src)
@@ -339,13 +348,28 @@ func rewriteDownloadForSource(rawURL string, src UpdateSource) string {
 	return rewritten
 }
 
+func isReleaseTagForEdition(rawTag, edition string) bool {
+	s := strings.TrimSpace(rawTag)
+	if s == "" || len(s) > 64 || strings.Contains(s, "..") || strings.ContainsAny(s, "/\\ \t\r\n") {
+		return false
+	}
+	if strings.EqualFold(edition, "lite") {
+		if len(s) <= len("onlyin-") || !strings.EqualFold(s[:len("onlyin-")], "onlyin-") {
+			return false
+		}
+		return IsValidSemVerTag(s[len("onlyin-"):])
+	}
+	return IsValidSemVerTag(s)
+}
+
 func fetchReleasesViaSelectedSource(
 	ctx context.Context,
-	apiBase, webBase, repo string,
+	apiBase, webBase, repo, edition string,
 	src UpdateSource,
 	opts CheckOptions,
 ) ([]githubReleaseResp, error) {
-	listEndpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", apiBase, repo, maxReleasesListed)
+	isLite := strings.EqualFold(edition, "lite")
+	listEndpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", apiBase, repo, maxReleasesFetched)
 	latestEndpoint := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repo)
 
 	// 1. 优先请求 Releases 列表接口（均经由所选源）
@@ -357,14 +381,28 @@ func fetchReleasesViaSelectedSource(
 		return nil, err
 	}
 
-	if body, listErr := doGETWithProxyFallback(ctx, targetListURL, opts.ProxyURL, 4*1024*1024, 15*time.Second, src, opts.AllowCustomOrigin, "application/vnd.github+json"); listErr == nil {
+	var listErr error
+	if body, gErr := doGETWithProxyFallback(ctx, targetListURL, opts.ProxyURL, 4*1024*1024, 15*time.Second, src, opts.AllowCustomOrigin, "application/vnd.github+json"); gErr == nil {
 		var list []githubReleaseResp
 		if jErr := json.Unmarshal(body, &list); jErr == nil {
-			stable := filterStableReleases(list)
+			stable := filterStableReleasesForEdition(list, edition)
 			if len(stable) > 0 {
 				return stable, nil
 			}
+			if isLite {
+				return nil, errors.New("未获取到有效的 OnlyIn 正式版本记录 (onlyin-v*)")
+			}
 		}
+	} else {
+		listErr = gErr
+	}
+
+	// OnlyIn 轨道使用 --latest=false，不可回退查询 /releases/latest（该接口仅返回 Full 最新版）
+	if isLite {
+		if listErr != nil {
+			return nil, listErr
+		}
+		return nil, errors.New("无法解析 OnlyIn 更新源返回的版本信息")
 	}
 
 	// 2. 兼容仅 mock /releases/latest 或列表受限的场景（仍在同一所选源内）
@@ -379,7 +417,7 @@ func fetchReleasesViaSelectedSource(
 	body, latestErr := doGETWithProxyFallback(ctx, targetLatestURL, opts.ProxyURL, 2*1024*1024, 15*time.Second, src, opts.AllowCustomOrigin, "application/vnd.github+json")
 	if latestErr == nil {
 		var single githubReleaseResp
-		if jErr := json.Unmarshal(body, &single); jErr == nil && !single.Draft && !single.Prerelease && IsValidSemVerTag(single.TagName) {
+		if jErr := json.Unmarshal(body, &single); jErr == nil && !single.Draft && !single.Prerelease && isReleaseTagForEdition(single.TagName, edition) {
 			return []githubReleaseResp{single}, nil
 		}
 	}
@@ -398,9 +436,13 @@ func fetchReleasesViaSelectedSource(
 }
 
 func filterStableReleases(list []githubReleaseResp) []githubReleaseResp {
+	return filterStableReleasesForEdition(list, config.Edition)
+}
+
+func filterStableReleasesForEdition(list []githubReleaseResp, edition string) []githubReleaseResp {
 	out := make([]githubReleaseResp, 0, len(list))
 	for _, r := range list {
-		if r.Draft || r.Prerelease || !IsValidSemVerTag(r.TagName) {
+		if r.Draft || r.Prerelease || !isReleaseTagForEdition(r.TagName, edition) {
 			continue
 		}
 		out = append(out, r)

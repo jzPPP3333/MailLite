@@ -225,6 +225,9 @@ type MessageSummary struct {
 	Transport                 string    `json:"transport,omitempty"`
 	RemoteID                  string    `json:"remote_id,omitempty"`
 	DeliveredTo               string    `json:"delivered_to,omitempty"`
+	SnoozedUntil              int64     `json:"snoozed_until,omitempty"`
+	SnoozeNote                string    `json:"snooze_note,omitempty"`
+	SnoozedBackAt             int64     `json:"snoozed_back_at,omitempty"`
 	AccountExcludeFromUnified bool      `json:"exclude_from_unified,omitempty"`
 	AccountProxyMode          string    `json:"account_proxy_mode,omitempty"`
 }
@@ -283,6 +286,7 @@ type MessageInsert struct {
 	ListUnsubscribe     string
 	ListUnsubscribePost string
 	DKIMStatus          string
+	CalendarEvents      []CalendarEventInput
 }
 
 // MessageQuery 邮件筛选与全文搜索条件
@@ -298,15 +302,19 @@ type MessageQuery struct {
 
 // OverviewCounts 顶部聚合文件夹统计数
 type OverviewCounts struct {
-	Total          int `json:"total"`           // 主收件箱邮件数（不含垃圾箱与已发送）
-	Unread         int `json:"unread"`          // 主收件箱未读数（不含垃圾箱与已发送）
-	OTP            int `json:"otp"`             // 全库（含垃圾箱兜底）验证码邮件数
-	Starred        int `json:"starred"`         // 星标总数
-	Sent           int `json:"sent"`            // 已发送邮件数
-	Spam           int `json:"spam"`            // 垃圾邮件总数
-	SpamUnread     int `json:"spam_unread"`     // 垃圾邮件未读数
-	Feedback       int `json:"feedback"`        // 与 MailLite 官方反馈邮箱的往来邮件数
-	FeedbackUnread int `json:"feedback_unread"` // 来自 MailLite 官方反馈邮箱的未读回信数
+	Total            int `json:"total"`             // 主收件箱邮件数（不含垃圾箱与已发送）
+	Unread           int `json:"unread"`            // 主收件箱未读数（不含垃圾箱与已发送）
+	OTP              int `json:"otp"`               // 全库（含垃圾箱兜底）验证码邮件数
+	Starred          int `json:"starred"`           // 星标总数
+	Sent             int `json:"sent"`              // 已发送邮件数
+	Spam             int `json:"spam"`              // 垃圾邮件总数
+	SpamUnread       int `json:"spam_unread"`       // 垃圾邮件未读数
+	Feedback         int `json:"feedback"`          // 与 MailLite 官方反馈邮箱的往来邮件数
+	FeedbackUnread   int `json:"feedback_unread"`   // 来自 MailLite 官方反馈邮箱的未读回信数
+	TasksOpen        int `json:"tasks_open"`        // 未完成待办数
+	Snoozed          int `json:"snoozed"`           // 稍后处理挂起中的邮件数
+	UpcomingEvents   int `json:"upcoming_events"`   // 未来 7 天非取消日程数
+	UpcomingMeetings int `json:"upcoming_meetings"` // 未来 7 天非取消会议数
 }
 
 func sqlOfficialFeedbackCondition(msgAlias, accAlias string) string {
@@ -658,6 +666,17 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 		} else {
 			storageUID = computeStorageUID(mbox, in.UID)
 		}
+	} else if transport == CFInboundProvider && remoteID != "" {
+		// Cloudflare Email Routing 实时入站按 128 位 remote_id 精确去重，避免 32 位哈希截断碰撞
+		var existingID int64
+		if err := tx.QueryRow(`SELECT id FROM messages WHERE account_id = ? AND remote_id = ?`, in.AccountID, remoteID).Scan(&existingID); err == nil {
+			return existingID, false, nil
+		} else if err != sql.ErrNoRows {
+			return 0, false, err
+		}
+		if err := tx.QueryRow(`SELECT COALESCE(MIN(uid), 0) - 1 FROM messages WHERE account_id = ? AND uid < 0`, in.AccountID).Scan(&storageUID); err != nil {
+			return 0, false, fmt.Errorf("分配 Cloudflare 入站负数 UID 失败: %w", err)
+		}
 	} else {
 		storageUID = computeStorageUID(mbox, in.UID)
 	}
@@ -892,6 +911,20 @@ func (s *Store) saveMessageTx(tx *sql.Tx, in MessageInsert) (int64, bool, error)
 		)
 		if err != nil {
 			return 0, false, fmt.Errorf("插入附件元数据失败: %w", err)
+		}
+	}
+
+	if len(in.CalendarEvents) > 0 {
+		for idx, ev := range in.CalendarEvents {
+			ev.MessageID = msgID
+			ev.AccountID = in.AccountID
+			ev.SenderKey = senderKey
+			if strings.TrimSpace(ev.Source) == "" {
+				ev.Source = "ics"
+			}
+			if _, cErr := upsertParsedCalendarEventTx(tx, ev, idx); cErr != nil {
+				return 0, false, fmt.Errorf("写入邮件关联日程失败: %w", cErr)
+			}
 		}
 	}
 
@@ -1304,7 +1337,8 @@ func messageSummaryColumns(msgAlias, accAlias string) string {
 			"%[1]s.otp_ttl_sec, %[1]s.otp_platform, %[1]s.otp_consumed_at, %[1]s.otp_consumed_by, %[1]s.direction, "+
 			"%[1]s.sender_key, CASE WHEN EXISTS (SELECT 1 FROM sender_prefs sp_blk WHERE sp_blk.sender_key = %[1]s.sender_key AND sp_blk.is_blocked = 1) THEN 1 ELSE 0 END, "+
 			"%[1]s.is_read, %[1]s.is_starred, %[1]s.has_attachments, %[1]s.raw_size, "+
-			"COALESCE(%[1]s.transport, 'imap'), COALESCE(%[1]s.remote_id, ''), COALESCE(%[1]s.delivered_to, ''), COALESCE(%[2]s.exclude_from_unified, 0)",
+			"COALESCE(%[1]s.transport, 'imap'), COALESCE(%[1]s.remote_id, ''), COALESCE(%[1]s.delivered_to, ''), "+
+			"COALESCE(%[1]s.snoozed_until, 0), COALESCE(%[1]s.snooze_note, ''), COALESCE(%[1]s.snoozed_back_at, 0), COALESCE(%[2]s.exclude_from_unified, 0)",
 		msgAlias, accAlias,
 	)
 }
@@ -1313,7 +1347,7 @@ func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error)
 	var item MessageSummary
 	var uid, remoteUID int64
 	var isBlocked, isRead, isStarred, hasAtt, excludeFromUnified int
-	dest := make([]any, 0, 35+len(extraDest))
+	dest := make([]any, 0, 38+len(extraDest))
 	dest = append(dest,
 		&item.ID, &item.AccountID, &item.AccountEmail, &item.AccountName, &item.AccountProvider, &item.AccountProxyMode,
 		&item.Mailbox, &uid, &remoteUID, &item.MessageID, &item.Subject, &item.FromName, &item.FromAddress,
@@ -1321,7 +1355,8 @@ func scanMessageSummary(sc rowScanner, extraDest ...any) (MessageSummary, error)
 		&item.OTPTTLSec, &item.OTPPlatform, &item.OTPConsumedAt, &item.OTPConsumedBy, &item.Direction,
 		&item.SenderKey, &isBlocked,
 		&isRead, &isStarred, &hasAtt, &item.RawSize,
-		&item.Transport, &item.RemoteID, &item.DeliveredTo, &excludeFromUnified,
+		&item.Transport, &item.RemoteID, &item.DeliveredTo,
+		&item.SnoozedUntil, &item.SnoozeNote, &item.SnoozedBackAt, &excludeFromUnified,
 	)
 	dest = append(dest, extraDest...)
 	if err := sc.Scan(dest...); err != nil {
@@ -1406,7 +1441,11 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 		hasSearch = len(conds) > 0
 	}
 	filterNorm := strings.ToLower(strings.TrimSpace(q.Filter))
-	if senderKeyNorm != "" {
+	nowUnix := time.Now().Unix()
+	if filterNorm == "snoozed" {
+		where = append(where, "m.snoozed_until > ?")
+		args = append(args, nowUnix)
+	} else if senderKeyNorm != "" {
 		// 指定联系人钻取视图默认包含与该联系人的全部收发往来，仅按轻量子筛过滤
 		switch filterNorm {
 		case "sent":
@@ -1445,11 +1484,16 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 			where = append(where, "m.is_starred = 1")
 		case "unread":
 			where = append(where, "m.is_read = 0", sqlInboxCondition("m"))
+			if !hasSearch {
+				where = append(where, "COALESCE(m.snoozed_until, 0) <= ?")
+				args = append(args, nowUnix)
+			}
 		case "feedback":
 			where = append(where, sqlOfficialFeedbackCondition("m", "a"))
 		default:
 			if !hasSearch {
-				where = append(where, sqlInboxCondition("m"))
+				where = append(where, sqlInboxCondition("m"), "COALESCE(m.snoozed_until, 0) <= ?")
+				args = append(args, nowUnix)
 			}
 		}
 	}
@@ -1575,14 +1619,18 @@ func (s *Store) ListMessages(q MessageQuery) ([]MessageSummary, int, error) {
 		return nil, 0, err
 	}
 
+	orderBy := "m.received_at DESC, m.id DESC"
+	if strings.EqualFold(strings.TrimSpace(q.Filter), "snoozed") {
+		orderBy = "m.snoozed_until ASC, m.id DESC"
+	}
 	listSQL := fmt.Sprintf(`
 		SELECT %s
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
 		WHERE %s
-		ORDER BY m.received_at DESC, m.id DESC
+		ORDER BY %s
 		LIMIT ? OFFSET ?
-	`, messageSummaryColumns("m", "a"), whereSQL)
+	`, messageSummaryColumns("m", "a"), whereSQL, orderBy)
 
 	listArgs := append(append([]any{}, args...), q.Limit, q.Offset)
 	rows, err := s.readDB.QueryContext(queryCtx, listSQL, listArgs...)
@@ -2057,7 +2105,77 @@ func (s *Store) GetOverviewCountsByAccount(accountID int64) (OverviewCounts, err
 		&c.Total, &c.Unread, &c.OTP, &c.Starred, &c.Sent, &c.Spam, &c.SpamUnread,
 		&c.Feedback, &c.FeedbackUnread,
 	)
-	return c, err
+	if err != nil {
+		return c, err
+	}
+	nowUnix := time.Now().Unix()
+	// 主收件箱 total/unread 需排除挂起中的稍后处理邮件（单独扣除，保持统计主查询命中覆盖索引）
+	if snoozedTotal, snoozedUnread, sErr := s.countSnoozedInbox(accountID, nowUnix); sErr == nil {
+		c.Total -= snoozedTotal
+		if c.Total < 0 {
+			c.Total = 0
+		}
+		c.Unread -= snoozedUnread
+		if c.Unread < 0 {
+			c.Unread = 0
+		}
+	} else {
+		return c, sErr
+	}
+	actionSQL, actionArgs := buildActionOverviewCountsSQL(accountID, nowUnix)
+	if err := s.readDB.QueryRow(actionSQL, actionArgs...).Scan(
+		&c.TasksOpen, &c.Snoozed, &c.UpcomingEvents, &c.UpcomingMeetings,
+	); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+// countSnoozedInbox 统计当前仍处于挂起状态且属于主收件箱的邮件总数与未读数
+func (s *Store) countSnoozedInbox(accountID, nowUnix int64) (int, int, error) {
+	query := fmt.Sprintf(`
+		SELECT
+			COALESCE(SUM(CASE WHEN (%[1]s) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0)
+		FROM messages m
+		JOIN accounts a ON a.id = m.account_id
+		WHERE m.is_deleted = 0 AND COALESCE(m.snoozed_until, 0) > ?`, sqlInboxCondition("m"))
+	var args []any
+	args = append(args, nowUnix)
+	if accountID > 0 {
+		query += " AND m.account_id = ?"
+		args = append(args, accountID)
+	} else {
+		query += " AND a.exclude_from_unified = 0"
+	}
+	var total, unread int
+	if err := s.readDB.QueryRow(query, args...).Scan(&total, &unread); err != nil {
+		return 0, 0, err
+	}
+	return total, unread, nil
+}
+
+// buildActionOverviewCountsSQL 构造行动中心聚合计数查询：未完成待办、稍后处理挂起中邮件、未来 7 天日程与会议。
+func buildActionOverviewCountsSQL(accountID, nowUnix int64) (string, []any) {
+	var taskWhere, snoozeWhere, eventWhere string
+	var args []any
+	if accountID > 0 {
+		taskWhere = " AND account_id = ?"
+		snoozeWhere = " AND m.account_id = ?"
+		eventWhere = " AND account_id = ?"
+		args = []any{accountID, nowUnix, accountID, nowUnix, nowUnix + 7*86400, accountID, nowUnix, nowUnix + 7*86400, accountID}
+	} else {
+		snoozeWhere = " AND a.exclude_from_unified = 0"
+		args = []any{nowUnix, nowUnix, nowUnix + 7*86400, nowUnix, nowUnix + 7*86400}
+	}
+	query := fmt.Sprintf(`
+		SELECT
+			(SELECT COUNT(*) FROM tasks t WHERE t.status = 'open'%s),
+			(SELECT COUNT(*) FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.is_deleted = 0 AND m.snoozed_until > ?%s),
+			(SELECT COUNT(*) FROM calendar_events ce WHERE ce.start_at >= ? AND ce.start_at <= ? AND LOWER(COALESCE(ce.rsvp_status, '')) != 'cancelled' AND UPPER(COALESCE(ce.method, '')) != 'CANCEL'%s),
+			(SELECT COUNT(*) FROM calendar_events ce WHERE ce.start_at >= ? AND ce.start_at <= ? AND LOWER(COALESCE(ce.rsvp_status, '')) != 'cancelled' AND UPPER(COALESCE(ce.method, '')) != 'CANCEL' AND (ce.meeting_url != '' OR UPPER(COALESCE(ce.method, '')) = 'REQUEST')%s)
+	`, taskWhere, snoozeWhere, eventWhere, eventWhere)
+	return query, args
 }
 
 // MaxMessageID 返回当前数据库中最大的邮件主键 ID（用于跨进程共享数据库时的实时增量观测）

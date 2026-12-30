@@ -17,6 +17,7 @@ if [ $# -eq 0 ]; then
     README.en.md \
     EDITIONS.md \
     CHANGELOG.md \
+    CHANGELOG.onlyin.md \
     docs/local-agent-extension.md \
     scripts/extract-release-notes.sh
 fi

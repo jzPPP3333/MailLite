@@ -44,6 +44,7 @@ import {
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
   mergeClassicThreadMessagesDesc,
+  shouldAutoScrollClassicThreadOnNewMessage,
   type ClassicContactDrillTarget,
   type ClassicDetailViewMode,
   type ClassicThreadStyle,
@@ -129,6 +130,13 @@ export function pruneClassicThreadCacheExcept(
 ): number {
   return classicThreadCache.pruneExcept(keepScopeKey);
 }
+
+const NOOP = () => {};
+const FLASH_HIGHLIGHT_CLASSES = [
+  'ring-2',
+  'ring-[#DC6850]/70',
+  'dark:ring-[#E37A63]/75',
+];
 
 export interface ClassicContactThreadViewProps {
   contact: ClassicContactDrillTarget | null;
@@ -237,7 +245,6 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [highlightedId, setHighlightedId] = useState<number | null>(null);
   const [htmlModalMsg, setHtmlModalMsg] = useState<ChatBubbleMessage | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PreviewAttachmentTarget | null>(null);
   const [bubbleCtxMenu, setBubbleCtxMenu] = useState<BubbleContextMenuState | null>(null);
@@ -265,9 +272,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const loadingOlderRef = useRef(false);
   const loadingDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightedElRef = useRef<HTMLElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoFocusPageTriesRef = useRef(0);
   const lastHandledFocusRef = useRef<string>('');
+  const lastRefreshTokenRef = useRef<number>(refreshToken);
+  const prevLatestIdRef = useRef<number>(0);
+  const stickToBottomRef = useRef<boolean>(true);
   const pendingPrependScrollRef = useRef<{
     prevScrollHeight: number;
     prevScrollTop: number;
@@ -324,6 +335,11 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+      if (highlightedElRef.current) {
+        highlightedElRef.current.classList.remove(...FLASH_HIGHLIGHT_CLASSES);
+        highlightedElRef.current = null;
+      }
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (loadingDelayTimerRef.current) clearTimeout(loadingDelayTimerRef.current);
       // 卸载时仅保留当前联系人会话快照，释放其余联系人缓存
@@ -453,6 +469,9 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     setTranslateErrById({});
     autoFocusPageTriesRef.current = 0;
     lastHandledFocusRef.current = '';
+    prevLatestIdRef.current = 0;
+    stickToBottomRef.current = true;
+    lastRefreshTokenRef.current = refreshToken;
     if (!senderKey) {
       if (loadingDelayTimerRef.current) {
         clearTimeout(loadingDelayTimerRef.current);
@@ -483,13 +502,10 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     void loadThreadPage({ reset: true, offset: 0, silent: false });
   }, [scopeKey, senderKey, loadThreadPage]);
 
-  // 外部事件（SSE 新邮件、撤删恢复、写信弹窗发送等）触发静默刷新
-  const refreshMountedRef = useRef(false);
+  // 外部事件（SSE 新邮件、撤删恢复、同步完成、写信发送等）仅在 refreshToken 真正变化时静默刷新，杜绝切换联系人时双发请求
   useEffect(() => {
-    if (!refreshMountedRef.current) {
-      refreshMountedRef.current = true;
-      return;
-    }
+    if (lastRefreshTokenRef.current === refreshToken) return;
+    lastRefreshTokenRef.current = refreshToken;
     if (!senderKey) return;
     void loadThreadPage({ reset: true, offset: 0, silent: true });
   }, [refreshToken, senderKey, loadThreadPage]);
@@ -520,6 +536,15 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     return () => handle.cancel();
   }, [scopeKey, senderKey]);
 
+  const clearFlashHighlight = useCallback(() => {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = null;
+    if (highlightedElRef.current) {
+      highlightedElRef.current.classList.remove(...FLASH_HIGHLIGHT_CLASSES);
+      highlightedElRef.current = null;
+    }
+  }, []);
+
   const scrollToAndHighlightMessage = useCallback(
     (msgId: number, behavior: ScrollBehavior = 'smooth') => {
       const container = scrollRef.current;
@@ -529,22 +554,59 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       );
       if (!el) return false;
       el.scrollIntoView({ block: 'center', behavior });
-      setHighlightedId(msgId);
-      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      clearFlashHighlight();
+      el.classList.add(...FLASH_HIGHLIGHT_CLASSES);
+      highlightedElRef.current = el;
       highlightTimerRef.current = setTimeout(() => {
         highlightTimerRef.current = null;
-        setHighlightedId((prev) => (prev === msgId ? null : prev));
+        if (highlightedElRef.current === el) {
+          highlightedElRef.current = null;
+        }
+        el.classList.remove(...FLASH_HIGHLIGHT_CLASSES);
       }, 2200);
       return true;
     },
-    []
+    [clearFlashHighlight]
   );
 
   // 中栏目录切换同一联系人的不同邮件时，平滑定位并高亮对应气泡/卡片；不在首屏页时自动翻页补载
   useEffect(() => {
     if (!senderKey || orderedMessages.length === 0) return;
+    const latestMsg = orderedMessages[orderedMessages.length - 1];
+    const latestId = latestMsg?.id || 0;
     const focusKey = `${scopeKey}:${selectedMessageId ?? 0}:${focusNonce}`;
-    if (lastHandledFocusRef.current === focusKey) return;
+    if (lastHandledFocusRef.current === focusKey) {
+      // 同一会话停留期间收到新邮件（尤其是未点开特定单封时）：若贴底或为本人发信则平滑滚至最新消息
+      const prevLatest = prevLatestIdRef.current;
+      prevLatestIdRef.current = Math.max(prevLatest, latestId);
+      const sc = scrollRef.current;
+      if (sc && latestId > prevLatest) {
+        const distFromBottom = Math.max(
+          0,
+          sc.scrollHeight - sc.scrollTop - sc.clientHeight
+        );
+        if (
+          shouldAutoScrollClassicThreadOnNewMessage({
+            prevLatestId: prevLatest,
+            nextLatestId: latestId,
+            latestDirection: latestMsg?.direction,
+            selectedMessageId,
+            distFromBottom,
+            stickToBottom: stickToBottomRef.current,
+          })
+        ) {
+          stickToBottomRef.current = true;
+          const raf = requestAnimationFrame(() => {
+            const curSc = scrollRef.current;
+            if (curSc) {
+              curSc.scrollTo({ top: curSc.scrollHeight, behavior: 'smooth' });
+            }
+          });
+          return () => cancelAnimationFrame(raf);
+        }
+      }
+      return;
+    }
 
     if (selectedMessageId && selectedMessageId > 0) {
       const exists = orderedMessages.some((m) => m.id === selectedMessageId);
@@ -553,6 +615,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           `${scopeKey}:`
         );
         lastHandledFocusRef.current = focusKey;
+        prevLatestIdRef.current = latestId;
         const raf = requestAnimationFrame(() => {
           scrollToAndHighlightMessage(
             selectedMessageId,
@@ -574,6 +637,8 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
     // 未指定特定消息时，首次打开联系人聚合默认滚至最新一条（底部）
     lastHandledFocusRef.current = focusKey;
+    prevLatestIdRef.current = latestId;
+    stickToBottomRef.current = true;
     const raf = requestAnimationFrame(() => {
       const sc = scrollRef.current;
       if (sc) sc.scrollTop = sc.scrollHeight;
@@ -1163,6 +1228,12 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     </button>
   );
   const displayTotal = Math.max(total, orderedMessages.length);
+  const anchorIdx =
+    selectedMessageId && selectedMessageId > 0
+      ? orderedMessages.findIndex((m) => m.id === selectedMessageId)
+      : -1;
+  const priorityCenterIdx =
+    anchorIdx >= 0 ? anchorIdx : orderedMessages.length - 1;
 
   return (
     <main className={`${islandShellCls} flex flex-col min-w-0 h-full safe-area-top safe-area-bottom`}>
@@ -1621,6 +1692,11 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       {/* 主体聚合消息流 */}
       <div
         ref={scrollRef}
+        onScroll={(e) => {
+          const sc = e.currentTarget;
+          const dist = Math.max(0, sc.scrollHeight - sc.scrollTop - sc.clientHeight);
+          stickToBottomRef.current = dist < 140;
+        }}
         data-classic-thread-stream="1"
         className="flex-1 min-h-0 overflow-y-auto px-4 md:px-6 py-4 space-y-3 bg-[#FAF9F6] dark:bg-[#19191D]"
       >
@@ -1669,8 +1745,11 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 !prevMsg || getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
               const isOutbound = msg.direction === 'outbound';
               const isCurrentSelected = selectedMessageId === msg.id;
+              const prioritizeImages =
+                idx === priorityCenterIdx ||
+                (Math.abs(idx - priorityCenterIdx) <= 2 &&
+                  (msg.html_body?.length || 0) <= 28_000);
               const isMailSelected = selectionMode && selectedIds.has(msg.id);
-              const isFlashHighlighted = highlightedId === msg.id;
               const isTranslatedOpen = Boolean(translatedOpenIds[msg.id]);
               const isTranslating = Boolean(translatingIds[msg.id]);
               const expanded = Boolean(expandedIds[msg.id]);
@@ -1708,9 +1787,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                 hasExternalAttachments: visibleAttachments.length > 0,
               });
 
-              const highlightRingCls = isFlashHighlighted
-                ? 'ring-2 ring-[#DC6850]/70 dark:ring-[#E37A63]/75'
-                : isCurrentSelected
+              const highlightRingCls = isCurrentSelected
                 ? 'ring-1 ring-[#DC6850]/45 dark:ring-[#E37A63]/45'
                 : '';
 
@@ -1824,6 +1901,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 msg={msg}
                                 bodyState={bodyState}
                                 expanded={expanded}
+                                prioritizeImages={prioritizeImages}
                                 hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                                 loadingFullContent={Boolean(loadingFullIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
@@ -1838,7 +1916,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 copiedId={copiedId}
                                 hideAttachments={true}
                                 onToggleExpand={() => void handleToggleExpand(msg)}
-                                onContentResize={() => {}}
+                                onContentResize={NOOP}
                                 onCopyTextWithKey={(val, k) =>
                                   void handleCopyTextWithKey(val, k)
                                 }
@@ -2212,6 +2290,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           msg={msg}
                           bodyState={bodyState}
                           expanded={expanded}
+                          prioritizeImages={prioritizeImages}
                           hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                           loadingFullContent={Boolean(loadingFullIds[msg.id])}
                           resolvedTheme={resolvedTheme}
@@ -2226,7 +2305,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           copiedId={copiedId}
                           hideAttachments={false}
                           onToggleExpand={() => void handleToggleExpand(msg)}
-                          onContentResize={() => {}}
+                          onContentResize={NOOP}
                           onCopyTextWithKey={(val, k) =>
                             void handleCopyTextWithKey(val, k)
                           }

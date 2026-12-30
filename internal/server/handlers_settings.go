@@ -77,6 +77,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	googleSecretMasked := strings.TrimSpace(cfg.GoogleClientSecret) != ""
 	hasNtfyToken := strings.TrimSpace(cfg.NtfyToken) != ""
 	hasWebhookSecret := strings.TrimSpace(cfg.WebhookSecret) != ""
+	hasCFInboundSecret := strings.TrimSpace(cfg.CFInboundSecret) != ""
+	hasCalendarFeedToken := strings.TrimSpace(cfg.CalendarFeedToken) != ""
 	cfg.BarkURL = ""
 	cfg.TGBotToken = ""
 	cfg.APIToken = ""
@@ -84,6 +86,10 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	cfg.GoogleClientSecret = ""
 	cfg.NtfyToken = ""
 	cfg.WebhookSecret = ""
+	cfg.CFInboundSecret = ""
+	cfg.CalendarFeedToken = ""
+	cfg.HasCFInboundSecret = hasCFInboundSecret
+	cfg.HasCalendarFeedToken = hasCalendarFeedToken
 	cfg.HasNtfyToken = hasNtfyToken
 	cfg.HasWebhookSecret = hasWebhookSecret
 	cfg.HasGoogleClientSecret = googleSecretMasked
@@ -145,6 +151,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	next.NtfyToken = strings.TrimSpace(next.NtfyToken)
 	next.WebhookURL = strings.TrimSpace(next.WebhookURL)
 	next.WebhookSecret = strings.TrimSpace(next.WebhookSecret)
+	next.CFInboundSecret = strings.TrimSpace(next.CFInboundSecret)
 	next.DNDStart = strings.TrimSpace(next.DNDStart)
 	next.DNDEnd = strings.TrimSpace(next.DNDEnd)
 	if err := validatePushEndpointURL("NTFY Topic URL", next.NtfyURL); err != nil && next.NtfyURL != "CLEAR" {
@@ -171,6 +178,17 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	} else if next.WebhookSecret == "CLEAR" {
 		next.WebhookSecret = ""
 	}
+	if next.CFInboundSecret == "" {
+		next.CFInboundSecret = oldCfg.CFInboundSecret
+	} else if next.CFInboundSecret == "CLEAR" {
+		next.CFInboundSecret = ""
+	}
+	if next.CFInboundAccountID <= 0 {
+		next.CFInboundAccountID = oldCfg.CFInboundAccountID
+	}
+	// 日历订阅令牌只通过独立轮换端点变更，设置页往返保存时保持原值且不回显明文
+	next.CalendarFeedToken = oldCfg.CalendarFeedToken
+	next.HasCalendarFeedToken = strings.TrimSpace(oldCfg.CalendarFeedToken) != ""
 	if next.DNDStart == "" {
 		next.DNDStart = oldCfg.DNDStart
 		if strings.TrimSpace(next.DNDStart) == "" {
@@ -289,6 +307,11 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 				next.WebhookEnabled = oldCfg.WebhookEnabled
 				next.WebhookURL = oldCfg.WebhookURL
 				next.WebhookSecret = oldCfg.WebhookSecret
+				next.CFInboundEnabled = oldCfg.CFInboundEnabled
+				next.CFInboundSecret = oldCfg.CFInboundSecret
+				next.CFInboundAccountID = oldCfg.CFInboundAccountID
+				next.CalendarFeedToken = oldCfg.CalendarFeedToken
+				next.HasCalendarFeedToken = strings.TrimSpace(oldCfg.CalendarFeedToken) != ""
 				next.DNDEnabled = oldCfg.DNDEnabled
 				next.DNDStart = oldCfg.DNDStart
 				next.DNDEnd = oldCfg.DNDEnd
@@ -342,6 +365,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	hasGoogleSecret := strings.TrimSpace(next.GoogleClientSecret) != ""
 	hasNtfyToken := strings.TrimSpace(next.NtfyToken) != ""
 	hasWebhookSecret := strings.TrimSpace(next.WebhookSecret) != ""
+	hasCFInboundSecret := strings.TrimSpace(next.CFInboundSecret) != ""
+	hasCalendarFeedToken := strings.TrimSpace(next.CalendarFeedToken) != ""
 	respCfg.BarkURL = ""
 	respCfg.TGBotToken = ""
 	respCfg.APIToken = ""
@@ -349,6 +374,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	respCfg.GoogleClientSecret = ""
 	respCfg.NtfyToken = ""
 	respCfg.WebhookSecret = ""
+	respCfg.CFInboundSecret = ""
+	respCfg.CalendarFeedToken = ""
+	respCfg.HasCFInboundSecret = hasCFInboundSecret
+	respCfg.HasCalendarFeedToken = hasCalendarFeedToken
 	respCfg.HasNtfyToken = hasNtfyToken
 	respCfg.HasWebhookSecret = hasWebhookSecret
 	respCfg.HasGoogleClientSecret = hasGoogleSecret

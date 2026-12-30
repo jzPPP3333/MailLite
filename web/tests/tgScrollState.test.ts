@@ -1,8 +1,12 @@
 import {
+  TG_CROSS_CHAT_HOLD_MS,
+  TG_PRIORITIZE_TAIL_COUNT,
   TG_STREAM_LOADING_DELAY_MS,
+  areTGStreamMessageSnapshotsEqual,
   buildTGStreamKey,
   buildTGStreamScopeKey,
   computeBodyToggleScrollTop,
+  computeBudgetedRichHydrationSet,
   computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
   computeReadingAnchorScrollTop,
@@ -12,8 +16,11 @@ import {
   resolveActiveRoomStreamSnapshot,
   resolveInitialStreamScrollAction,
   resolveStableRichCollapseState,
+  resolveTGRenderScopeIdentity,
+  resolveTGStreamPresentation,
   shouldInvalidateStreamKeyForIncomingMessage,
   shouldKeepStickToBottomOnScroll,
+  shouldPrioritizeTGMessageHydration,
   type PaneResizeScrollAnchor,
   type PrependAnchorSnapshot,
   type ReadingScrollAnchor,
@@ -1064,6 +1071,157 @@ function assert(cond: unknown, msg: string): void {
       currentAnchorTopOffset: Number.NaN,
     }) === null,
     'currentAnchorTopOffset 为 NaN 应返回 null'
+  );
+}
+
+// 19. 会话切换短窗保帧与零串台决策（resolveTGStreamPresentation）
+{
+  assert(
+    TG_CROSS_CHAT_HOLD_MS > 0 && TG_CROSS_CHAT_HOLD_MS < TG_STREAM_LOADING_DELAY_MS,
+    '短窗保帧时长应小于延迟加载胶囊阈值，确保超时后无缝衔接加载提示'
+  );
+  const prevMsgs = [{ id: 101 }, { id: 102 }];
+  const cachedMsgs = [{ id: 201 }];
+
+  // 跨会话切入且未命中缓存、处于宽限期内：消息流保帧淡降，但 streamReady=false 且详情面板不串台
+  const holding = resolveTGStreamPresentation({
+    targetStreamKey: 'sender:x|scope:0|filter:all|q:',
+    activeChatIdentity: 'sender:x',
+    loadedStreamKey: 'sender:vercel|scope:0|filter:all|q:',
+    messagesChatIdentity: 'sender:vercel',
+    messagesDesc: prevMsgs,
+    totalChatMessages: 2,
+    fallbackTotal: 3,
+    loadingChat: true,
+    crossChatHoldExpired: false,
+  });
+  assert(holding.isCrossChatHolding === true, '宽限期内应开启跨会话保帧过渡');
+  assert(holding.effectiveMessagesDesc === prevMsgs, '保帧期消息流保留上一会话避免闪黑');
+  assert(holding.inspectorMessagesDesc.length === 0, '保帧期右侧详情栏严禁泄露旧会话消息');
+  assert(holding.effectiveStreamReady === false, '保帧期流未就绪，禁止提前贴底盖章');
+  assert(holding.effectiveLoadingChat === true, '保帧期仍处于加载态');
+
+  // 超过宽限期仍未返回：立即释放旧消息，进入等待加载态
+  const expired = resolveTGStreamPresentation({
+    targetStreamKey: 'sender:x|scope:0|filter:all|q:',
+    activeChatIdentity: 'sender:x',
+    loadedStreamKey: 'sender:vercel|scope:0|filter:all|q:',
+    messagesChatIdentity: 'sender:vercel',
+    messagesDesc: prevMsgs,
+    totalChatMessages: 2,
+    fallbackTotal: 3,
+    loadingChat: true,
+    crossChatHoldExpired: true,
+  });
+  assert(expired.isCrossChatHolding === false, '宽限期到期后应退出保帧');
+  assert(expired.effectiveMessagesDesc.length === 0, '宽限期到期后应清空旧消息');
+  assert(expired.effectiveStreamReady === false, '宽限期到期后仍未就绪');
+
+  // 命中缓存：立即关闭保帧并 0ms 呈现目标会话
+  const cachedHit = resolveTGStreamPresentation({
+    targetStreamKey: 'sender:x|scope:0|filter:all|q:',
+    activeChatIdentity: 'sender:x',
+    loadedStreamKey: 'sender:vercel|scope:0|filter:all|q:',
+    messagesChatIdentity: 'sender:vercel',
+    messagesDesc: prevMsgs,
+    totalChatMessages: 2,
+    cachedSnapshot: { items: cachedMsgs, total: 1 },
+    fallbackTotal: 3,
+    loadingChat: false,
+    crossChatHoldExpired: false,
+  });
+  assert(cachedHit.isCrossChatHolding === false, '命中缓存时不得进入旧会话保帧');
+  assert(cachedHit.effectiveStreamReady === true, '命中缓存时应立即标记就绪');
+  assert(cachedHit.effectiveMessagesDesc === cachedMsgs, '命中缓存时立即返回目标消息');
+  assert(cachedHit.inspectorMessagesDesc === cachedMsgs, '命中缓存时详情栏同步使用目标消息');
+}
+
+// 20. 按 HTML 预算首屏优先水合（computeBudgetedRichHydrationSet）：兼顾短气泡上方可见大卡片零延迟与重型多封 HTML 零卡顿
+{
+  assert(TG_PRIORITIZE_TAIL_COUNT === 5, '首屏扫描窗口应覆盖最后 5 条消息');
+
+  // 场景 A：3 条消息（[30KB 富文本大卡片, 纯文本验证码气泡, 纯文本留言回复气泡]）-> 第 0 条大卡片必须首帧同步水合
+  const shortMixed = [
+    { has_html: true, html_body: 'x'.repeat(30_000) },
+    { has_html: false, html_body: '' },
+    { has_html: false, html_body: '' },
+  ];
+  const shortSet = computeBudgetedRichHydrationSet(shortMixed);
+  assert(
+    shortSet.has(0) && shortSet.has(1) && shortSet.has(2),
+    '底部短纯文本不消耗富文本预算，上方首张 30KB 富文本大卡片必须首帧同步水合'
+  );
+
+  // 场景 B：16 封每封 35KB 的重型富文本会话（总计 560KB，如真实 X / 营销通知会话）-> 首帧仅同步水合最底部 1 封，其余交由分帧队列逐帧水合
+  const heavyRich = Array.from({ length: 16 }, () => ({
+    has_html: true,
+    html_body: 'h'.repeat(35_000),
+  }));
+  const heavySet = computeBudgetedRichHydrationSet(heavyRich);
+  assert(
+    heavySet.has(15) && heavySet.size === 1,
+    '每封 35KB 的重型多封富文本会话首帧仅同步水合最新 1 封，杜绝主线程百毫秒卡死'
+  );
+
+  // 场景 C：中等富文本（每封 18KB）-> 累计 <= 48KB 且 <= 2 封，同步水合最后 2 封
+  const mediumRich = Array.from({ length: 8 }, () => ({
+    has_html: true,
+    html_body: 'm'.repeat(18_000),
+  }));
+  const mediumSet = computeBudgetedRichHydrationSet(mediumRich);
+  assert(
+    mediumSet.has(7) && mediumSet.has(6) && mediumSet.size === 2,
+    '中等体积富文本在 48KB 预算内同步水合最新 2 封'
+  );
+
+  // 场景 D：兜底下标函数
+  assert(
+    shouldPrioritizeTGMessageHydration({ idx: 36, totalCount: 40 }) === true &&
+      shouldPrioritizeTGMessageHydration({ idx: 34, totalCount: 40 }) === false,
+    '轻量下标兜底窗口校验正确'
+  );
+  assert(
+    shouldPrioritizeTGMessageHydration({ idx: 11, totalCount: 40, focusedIndex: 12 }) === true &&
+      shouldPrioritizeTGMessageHydration({ idx: 10, totalCount: 40, focusedIndex: 12 }) === false,
+    '聚焦半径 ±1 校验正确'
+  );
+}
+
+// 21. 渲染作用域与快照等值回归守卫（消灭缓存切回时 setRenderScope 误杀主卡片 Shadow DOM 闪空 1 帧与二次无效重绘）
+{
+  // 命中缓存（非跨会话保帧态）：即便 messagesChatIdentity 尚为旧会话，作用域也必须立即跟随 activeChatIdentity
+  assert(
+    resolveTGRenderScopeIdentity({
+      isCrossChatHolding: false,
+      activeChatIdentity: 'sender:system@vercel.com',
+      messagesChatIdentity: 'sender:verify@x.com',
+    }) === 'sender:system@vercel.com',
+    '非保帧态下渲染作用域必须立即对齐 activeChatIdentity，避免误杀新会话刚挂载的 Shadow DOM'
+  );
+
+  // 跨会话短窗保帧态：页面上展示的仍是旧会话消息，作用域维持旧 messagesChatIdentity 保护保帧内容
+  assert(
+    resolveTGRenderScopeIdentity({
+      isCrossChatHolding: true,
+      activeChatIdentity: 'sender:verify@x.com',
+      messagesChatIdentity: 'sender:system@vercel.com',
+    }) === 'sender:system@vercel.com',
+    '跨会话保帧态应保持旧会话作用域'
+  );
+
+  const snapA = [
+    { id: 1, is_read: true, is_starred: false, subject: 'Hi', html_body: '<p>a</p>', text_body: 'a' },
+    { id: 2, is_read: true, is_starred: true, subject: 'OTP', html_body: '<p>123</p>', text_body: '123' },
+  ];
+  const snapASame = snapA.map((x) => ({ ...x }));
+  const snapADiffRead = [{ ...snapA[0], is_read: false }, { ...snapA[1] }];
+  assert(
+    areTGStreamMessageSnapshotsEqual(snapA, snapASame) === true,
+    '字段完全一致的后台对账快照应判为相等以跳过无效重绘'
+  );
+  assert(
+    areTGStreamMessageSnapshotsEqual(snapA, snapADiffRead) === false,
+    '已读状态变化时必须识别差异并触发更新'
   );
 }
 

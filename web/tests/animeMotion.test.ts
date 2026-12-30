@@ -11,6 +11,8 @@ import {
   prefersReducedMotion,
   resetRapidRepeatChannelForTest,
   resolveWorkbenchDirection,
+  runChatHeaderSwitchAnimation,
+  runChatRoomSwitchAnimation,
   runModalEnterAnimation,
   runModalExitAnimation,
   runPaperRevealAnimation,
@@ -83,6 +85,18 @@ await (async () => {
     },
   } as unknown as HTMLElement;
   runPaperRevealAnimation(fakePaperEl, 'mail-jk');
+  assert.equal(fakePaperEl.style.opacity, '');
+  assert.equal(fakePaperEl.style.transform, '');
+
+  fakePaperEl.style.opacity = '0.3';
+  fakePaperEl.style.transform = 'translate3d(0, 7px, 0)';
+  runChatRoomSwitchAnimation(fakePaperEl, 'tg-room-reduced');
+  assert.equal(fakePaperEl.style.opacity, '');
+  assert.equal(fakePaperEl.style.transform, '');
+
+  fakePaperEl.style.opacity = '0.4';
+  fakePaperEl.style.transform = 'translate3d(5px, 0, 0)';
+  runChatHeaderSwitchAnimation(fakePaperEl, 'tg-header-reduced');
   assert.equal(fakePaperEl.style.opacity, '');
   assert.equal(fakePaperEl.style.transform, '');
 

@@ -21,9 +21,9 @@ func (s *Server) registerFullEditionRoutes() {
 	s.mux.HandleFunc("POST /api/messages/{id}/translate", s.handleTranslateMessage)
 	s.mux.HandleFunc("POST /api/tg/send", s.handleTGSendMail)
 	s.mux.HandleFunc("POST /api/messages/send", s.handleTGSendMail)
-	s.mux.HandleFunc("POST /api/system/update/check", s.handleCheckUpdate)
-	s.mux.HandleFunc("POST /api/system/update/stage", s.handleStageUpdate)
-	s.mux.HandleFunc("POST /api/system/update/apply", s.handleApplyUpdate)
+	s.mux.HandleFunc("POST /api/outbox", s.handleEnqueueOutbox)
+	s.mux.HandleFunc("GET /api/outbox", s.handleListOutbox)
+	s.mux.HandleFunc("POST /api/outbox/{id}/cancel", s.handleCancelOutbox)
 }
 
 func (s *Server) handleTestBark(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +74,7 @@ func (s *Server) handleTestBark(w http.ResponseWriter, r *http.Request) {
 		ProxyURL:    mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -127,7 +127,7 @@ func (s *Server) handleTestNtfy(w http.ResponseWriter, r *http.Request) {
 		ProxyURL: mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -182,7 +182,7 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		ProxyURL: mail.ResolveEffectiveProxy("auto_proxy", "", saved.GlobalProxy),
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -241,7 +241,7 @@ func (s *Server) handleTranslateMessage(w http.ResponseWriter, r *http.Request) 
 
 	res, err := translate.TranslateTo(r.Context(), targetLang, detail.Subject, detail.TextBody, detail.HTMLBody, proxyUsed, detail.OTPCode, detail.VerifyURL)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 
@@ -265,7 +265,7 @@ func (s *Server) handleTGSendMail(w http.ResponseWriter, r *http.Request) {
 	}
 	summary, err := s.manager.SendMail(r.Context(), in)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, summary)
@@ -326,7 +326,7 @@ func (s *Server) handleTestTelegramBot(w http.ResponseWriter, r *http.Request) {
 		},
 	}, tgCfg)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeUpstreamError(w, r, err.Error(), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

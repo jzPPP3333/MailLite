@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -70,6 +71,7 @@ type Manager struct {
 	notifyFn       func(notify.DesktopNotifyPayload)
 	graphFlagQueue GraphFlagQueue
 	outboxWorker   *outboxWorker
+	actionWorker   *actionWorker
 	bgWG           sync.WaitGroup
 
 	oauthMu           sync.Mutex
@@ -263,6 +265,7 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 	})
 	m.graphFlagQueue = newGraphFlagQueue(m)
 	m.outboxWorker = newOutboxWorker(m)
+	m.actionWorker = newActionWorker(m)
 	return m
 }
 
@@ -282,6 +285,9 @@ func (m *Manager) Start() error {
 	}
 	if err := m.resetAndStartOutboxWorker(); err != nil {
 		return err
+	}
+	if m.actionWorker != nil {
+		m.actionWorker.Start()
 	}
 	for _, acc := range accounts {
 		if acc.Enabled {
@@ -307,6 +313,9 @@ func (m *Manager) Stop() {
 	m.workers = make(map[int64]*AccountWorker)
 	m.mu.Unlock()
 
+	if m.actionWorker != nil {
+		m.actionWorker.Stop()
+	}
 	if m.outboxWorker != nil {
 		m.outboxWorker.Stop()
 	}
@@ -403,6 +412,9 @@ func (m *Manager) TriggerSync(accountID int64) {
 	}
 	// 若之前处于未启动态但账号已启用，重新拉起
 	if acc, err := m.store.GetAccount(accountID); err == nil && acc.Enabled {
+		if store.IsCFInboundProvider(acc.Provider) {
+			return
+		}
 		m.startWorker(accountID)
 	}
 }
@@ -415,6 +427,9 @@ func (m *Manager) SyncAccountNow(ctx context.Context, accountID int64, timeout t
 
 	if wk == nil {
 		if acc, err := m.store.GetAccount(accountID); err == nil && acc.Enabled {
+			if store.IsCFInboundProvider(acc.Provider) {
+				return
+			}
 			m.startWorker(accountID)
 			m.mu.RLock()
 			wk = m.workers[accountID]
@@ -437,6 +452,15 @@ func (m *Manager) TriggerSyncAll() {
 
 // TriggerFullSync 标记指定邮箱拉取全部收件箱历史邮件（支持存量老账号一键补拉与断点续传）并立即唤醒协程
 func (m *Manager) TriggerFullSync(accountID int64) (*store.Account, error) {
+	current, err := m.store.GetAccount(accountID)
+	if err != nil {
+		return nil, err
+	}
+	if store.IsCFInboundProvider(current.Provider) {
+		// 纯入站逻辑账号没有远端文件夹游标，跳过全量回填请求直接返回当前状态
+		m.DecorateAccount(current)
+		return current, nil
+	}
 	acc, err := m.store.RequestAccountFullSync(accountID)
 	if err != nil {
 		return nil, err
@@ -508,6 +532,158 @@ func (m *Manager) SyncAllNow(ctx context.Context, timeout time.Duration) {
 	wg.Wait()
 }
 
+// runNotifyAsync 在管理器未停止期间登记后台通知任务，确保 Stop 能等待推送协程收尾且不与 Wait 并发竞态
+func (m *Manager) runNotifyAsync(name string, fn func()) bool {
+	if m == nil || fn == nil {
+		return false
+	}
+	m.mu.Lock()
+	if m.stopped || m.ctx.Err() != nil {
+		m.mu.Unlock()
+		return false
+	}
+	m.bgWG.Add(1)
+	m.mu.Unlock()
+	obs.Go(nil, name, func() {
+		defer m.bgWG.Done()
+		fn()
+	})
+	return true
+}
+
+// NotifyInboundMessages 广播 Cloudflare Email Routing 等外部实时推送新入库的邮件，
+// 并复用与 IMAP 增量收件完全一致的多渠道通知流程（严格遵循免打扰、发件人静音/屏蔽与各渠道开关）。
+func (m *Manager) NotifyInboundMessages(ctx context.Context, acc store.Account, inserted []store.MessageSummary) {
+	if m == nil || m.store == nil || len(inserted) == 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if m.hub != nil {
+		for _, item := range inserted {
+			m.hub.Broadcast("new_message", item)
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	var inboundArrived []store.MessageSummary
+	var unmuted []store.MessageSummary
+	for _, item := range inserted {
+		if strings.EqualFold(item.Direction, "outbound") {
+			continue
+		}
+		inboundArrived = append(inboundArrived, item)
+		sKey := store.ComputeSenderKey(item.FromAddress, item.FromName)
+		if !m.store.IsSenderMuted(sKey) && !m.store.IsSenderBlocked(sKey) {
+			unmuted = append(unmuted, item)
+		}
+	}
+	if len(inboundArrived) == 0 {
+		return
+	}
+
+	settings, err := m.store.GetSettings()
+	if err != nil {
+		return
+	}
+	proxyForPush := ResolveEffectiveProxy("auto_proxy", "", settings.GlobalProxy)
+	quietNow := notify.IsInQuietHours(time.Now(), settings.DNDEnabled, settings.DNDStart, settings.DNDEnd)
+	if len(unmuted) > 0 && !quietNow {
+		if settings.DesktopNotify {
+			m.mu.Lock()
+			desktopManaged := m.desktopManaged
+			notifyFn := m.notifyFn
+			m.mu.Unlock()
+
+			payloads := notify.BuildDesktopNotifyPayloads(unmuted, settings.NotifySound, settings.AutoCopyOTP)
+			for _, p := range payloads {
+				if m.hub != nil {
+					m.hub.Broadcast("desktop_notify", p)
+				}
+				if notifyFn != nil {
+					notifyFn(p)
+				}
+			}
+			if !desktopManaged && (m.hub == nil || !m.hub.HasDesktopClient()) {
+				notify.SendDesktopNotifications(unmuted, settings.NotifySound, settings.AutoCopyOTP)
+			}
+		}
+		if settings.BarkEnabled && strings.TrimSpace(settings.BarkURL) != "" {
+			barkMsgs := append([]store.MessageSummary(nil), unmuted...)
+			barkCfg := notify.BarkConfig{
+				Enabled:     settings.BarkEnabled,
+				ServerOrKey: settings.BarkURL,
+				OnlyOTP:     settings.BarkOnlyOTP,
+				AutoCopy:    settings.BarkAutoCopy,
+				PublicURL:   settings.PublicURL,
+				ProxyURL:    proxyForPush,
+			}
+			m.runNotifyAsync("push_bark_notifications", func() {
+				pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				if bErr := notify.SendBarkNotifications(pushCtx, barkMsgs, barkCfg); bErr != nil && ctx.Err() == nil {
+					log.Printf("[bark] 推送失败: %v", bErr)
+				}
+			})
+		}
+		if settings.TGBotEnabled && strings.TrimSpace(settings.TGBotToken) != "" && strings.TrimSpace(settings.TGChatID) != "" {
+			tgMsgs := append([]store.MessageSummary(nil), unmuted...)
+			tgCfg := notify.TGBotConfig{
+				Enabled:   settings.TGBotEnabled,
+				BotToken:  settings.TGBotToken,
+				ChatID:    settings.TGChatID,
+				OnlyOTP:   settings.TGOnlyOTP,
+				PublicURL: settings.PublicURL,
+				ProxyURL:  proxyForPush,
+			}
+			m.runNotifyAsync("push_tgbot_notifications", func() {
+				pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				if tErr := notify.SendTelegramBotNotifications(pushCtx, tgMsgs, tgCfg); tErr != nil && ctx.Err() == nil {
+					log.Printf("[tgbot] 推送失败: %v", tErr)
+				}
+			})
+		}
+		if settings.NtfyEnabled && strings.TrimSpace(settings.NtfyURL) != "" {
+			ntfyMsgs := append([]store.MessageSummary(nil), unmuted...)
+			ntfyCfg := notify.NtfyConfig{
+				Enabled:  settings.NtfyEnabled,
+				URL:      settings.NtfyURL,
+				Token:    settings.NtfyToken,
+				OnlyOTP:  settings.NtfyOnlyOTP,
+				ProxyURL: proxyForPush,
+			}
+			m.runNotifyAsync("push_ntfy_notifications", func() {
+				pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				if nErr := notify.SendNtfyNotifications(pushCtx, ntfyMsgs, ntfyCfg); nErr != nil && ctx.Err() == nil {
+					log.Printf("[ntfy] 推送失败: %v", nErr)
+				}
+			})
+		}
+		if settings.WebhookEnabled && strings.TrimSpace(settings.WebhookURL) != "" {
+			hookMsgs := append([]store.MessageSummary(nil), unmuted...)
+			hookCfg := notify.WebhookConfig{
+				Enabled:  settings.WebhookEnabled,
+				URL:      settings.WebhookURL,
+				Secret:   settings.WebhookSecret,
+				OnlyOTP:  settings.WebhookOnlyOTP,
+				ProxyURL: proxyForPush,
+			}
+			m.runNotifyAsync("push_webhook_notifications", func() {
+				pushCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				if hErr := notify.SendWebhookNotifications(pushCtx, hookMsgs, hookCfg); hErr != nil && ctx.Err() == nil {
+					log.Printf("[webhook] 推送失败: %v", hErr)
+				}
+			})
+		}
+	}
+}
+
 // QueueFlagUpdate 将本地已读/未读、星标或删除变更异步回写至远端 IMAP 服务器
 // GraphFlagQueue 预留 Graph 远端 Flag 回写队列钩子：M2 接入 Microsoft Graph 后实现托管账号的远端已读/星标同步
 type GraphFlagQueue interface {
@@ -558,6 +734,12 @@ func (m *Manager) QueueFlagUpdate(targets []store.MessageFlagTarget, flag imap.F
 }
 
 func (m *Manager) startWorker(accountID int64) {
+	if m.store != nil {
+		if acc, err := m.store.GetAccountConfig(accountID); err == nil && acc != nil && store.IsCFInboundProvider(acc.Provider) {
+			// cf_inbound 为纯推送入库逻辑账号，不存在 IMAP/Graph 服务器，绝不启动监听协程
+			return
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped || m.ctx.Err() != nil {

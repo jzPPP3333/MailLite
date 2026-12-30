@@ -627,6 +627,87 @@ export function runPaperRevealAnimation(
   return { cancel: () => safeRevertAnimations([anim]) };
 }
 
+export type ChatSwitchDirection = -1 | 0 | 1;
+
+/**
+ * TeleMail 右侧会话视口切换过渡（挂载于固定视口尺寸的 scrollRef，严禁挂在数千像素高的长内容列上）：
+ * - 严格遵守「零暗闪（No Fade-Through-Black）」法则：起始透明度维持在 0.88（连切 0.93），
+ *   绝不把整屏打暗至 0.2~0.4 造成肉眼眨眼闪黑；
+ * - 结合左侧列表点击方向（向下切 +1 -> 从下方 +9px 顺滑上浮落座；向上切 -1 -> 从上方 -9px 顺滑下沉落座），
+ *   用 Apple Fluid 阻尼曲线提供清晰、自然、连贯的丝滑空间过渡；
+ * - 动画结束后自动 revert() 清理所有内联样式，绝不残留 stacking context。
+ */
+export function runChatRoomSwitchAnimation(
+  el: HTMLElement | null | undefined,
+  channelKey = 'tg-chat-room-switch',
+  direction: ChatSwitchDirection = 0
+): CancellableMotionHandle {
+  if (!el) return NOOP_HANDLE;
+  if (!canRunRichMotion() || isPaneTransitioning()) {
+    clearElementMotionInlineStyles(el);
+    return NOOP_HANDLE;
+  }
+  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 125);
+  const offsetY = direction === -1 ? -9 : direction === 1 ? 9 : 6;
+  if (isRapid) {
+    const rapidOffsetY = direction === -1 ? -4 : direction === 1 ? 4 : 3;
+    const anim = animateWaapiEnter(el, {
+      opacity: [0.93, 1],
+      transform: [
+        `translate3d(0, ${rapidOffsetY}px, 0)`,
+        'translate3d(0, 0, 0)',
+      ],
+      duration: 90,
+      ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    });
+    return { cancel: () => safeRevertAnimations([anim]) };
+  }
+  const anim = animateWaapiEnter(el, {
+    opacity: [0.88, 1],
+    transform: [`translate3d(0, ${offsetY}px, 0)`, 'translate3d(0, 0, 0)'],
+    duration: 175,
+    ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  });
+  return { cancel: () => safeRevertAnimations([anim]) };
+}
+
+/**
+ * TeleMail 顶栏联系人身份区切换过渡（与下方消息视口同方向、同高明度呼应，零暗闪）：
+ * - 起始透明度 0.86，随列表切换方向轻微纵向跟进 4px，高频连切自动收敛为 80ms 2px 轻移。
+ */
+export function runChatHeaderSwitchAnimation(
+  el: HTMLElement | null | undefined,
+  channelKey = 'tg-chat-header-switch',
+  direction: ChatSwitchDirection = 0
+): CancellableMotionHandle {
+  if (!el) return NOOP_HANDLE;
+  if (!canRunRichMotion() || isPaneTransitioning()) {
+    clearElementMotionInlineStyles(el);
+    return NOOP_HANDLE;
+  }
+  const isRapid = shouldSkipRapidRepeatAnimation(channelKey, 125);
+  const offsetY = direction === -1 ? -4 : direction === 1 ? 4 : 3;
+  if (isRapid) {
+    const anim = animateWaapiEnter(el, {
+      opacity: [0.93, 1],
+      transform: [
+        `translate3d(0, ${offsetY > 0 ? 2 : -2}px, 0)`,
+        'translate3d(0, 0, 0)',
+      ],
+      duration: 80,
+      ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    });
+    return { cancel: () => safeRevertAnimations([anim]) };
+  }
+  const anim = animateWaapiEnter(el, {
+    opacity: [0.86, 1],
+    transform: [`translate3d(0, ${offsetY}px, 0)`, 'translate3d(0, 0, 0)'],
+    duration: 160,
+    ease: 'cubic-bezier(0.22, 1, 0.36, 1)',
+  });
+  return { cancel: () => safeRevertAnimations([anim]) };
+}
+
 /**
  * 经典三栏「邮件 ⇄ 联系人」切换时的视口首屏错峰动效：
  * 仅对前 12 行与前 10 行内的芯片使用原生 WAAPI（fill: 'backwards'），

@@ -120,6 +120,7 @@ type ParsedMessage struct {
 	DKIMStatus          string
 	HasAttachments      bool
 	Attachments         []store.Attachment
+	CalendarEvents      []store.CalendarEventInput
 }
 
 var (
@@ -597,6 +598,7 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 	var embeddedHTMLParts []string
 	var embeddedOTP string
 	var embeddedVerifyURL string
+	calendarEvents := make([]store.CalendarEventInput, 0)
 	attIdx := 0
 
 	appendNestedMessage := func(nestedBytes []byte) {
@@ -615,6 +617,9 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 			}
 			if embeddedVerifyURL == "" && nested.VerifyURL != "" {
 				embeddedVerifyURL = nested.VerifyURL
+			}
+			if len(nested.CalendarEvents) > 0 {
+				calendarEvents = append(calendarEvents, nested.CalendarEvents...)
 			}
 		}
 	}
@@ -656,6 +661,12 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 				}
 				if len(bodyBytes) == 0 {
 					continue
+				}
+			}
+
+			if (ct == "text/calendar" || strings.HasSuffix(strings.ToLower(explicitFilename), ".ics")) && len(bodyBytes) > 0 && len(bodyBytes) <= 2*1024*1024 {
+				if evs, pErr := ParseICSCalendar(bodyBytes); pErr == nil && len(evs) > 0 {
+					calendarEvents = append(calendarEvents, evs...)
 				}
 			}
 
@@ -744,6 +755,11 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 			if strings.HasPrefix(ct, "message/rfc822") || strings.HasPrefix(ct, "message/global") {
 				appendNestedMessage(bodyBytes)
 			}
+			if (ct == "text/calendar" || strings.HasSuffix(strings.ToLower(filename), ".ics")) && len(bodyBytes) > 0 && len(bodyBytes) <= 2*1024*1024 {
+				if evs, pErr := ParseICSCalendar(bodyBytes); pErr == nil && len(evs) > 0 {
+					calendarEvents = append(calendarEvents, evs...)
+				}
+			}
 			localPath := saveAttachmentFile(attachmentsDir, accountID, uid, attIdx, filename, bodyBytes)
 			out.HasAttachments = true
 			out.Attachments = append(out.Attachments, store.Attachment{
@@ -774,6 +790,12 @@ func parseRawMessageOnce(raw []byte, attachmentsDir string, accountID int64, uid
 		out.TextBody = htmlToPlainSnippet(out.HTMLBody, 0)
 	}
 	out.Snippet = buildSnippet(out.TextBody, out.HTMLBody)
+	if len(calendarEvents) == 0 {
+		if ev := extractLinkMeetingEvent(out.Subject, out.TextBody, out.HTMLBody, out.ReceivedAt); ev != nil {
+			calendarEvents = append(calendarEvents, *ev)
+		}
+	}
+	out.CalendarEvents = calendarEvents
 	otpHints := make([]string, 0, len(extraRecipientHints)+3)
 	otpHints = append(otpHints, extraRecipientHints...)
 	otpHints = append(otpHints, out.ToAddress)

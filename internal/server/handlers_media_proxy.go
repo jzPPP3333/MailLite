@@ -336,7 +336,7 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "代拉取上游图片失败")
+		writeUpstreamError(w, r, "代拉取上游图片失败", err)
 		return
 	}
 	defer resp.Body.Close()
@@ -348,7 +348,7 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 	peek := make([]byte, 512)
 	n, readErr := io.ReadFull(resp.Body, peek)
 	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-		writeError(w, http.StatusBadGateway, "读取上游图片失败")
+		writeUpstreamError(w, r, "读取上游图片失败", readErr)
 		return
 	}
 	peek = peek[:n]
@@ -379,7 +379,7 @@ func (s *Server) handleProxyImage(w http.ResponseWriter, r *http.Request) {
 	}
 	rest, err := io.ReadAll(io.LimitReader(resp.Body, remainingLimit))
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "读取上游图片流失败")
+		writeUpstreamError(w, r, "读取上游图片流失败", err)
 		return
 	}
 	body := append(peek, rest...)

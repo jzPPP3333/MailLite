@@ -34,6 +34,36 @@ import {
   estimateBubbleVisualLength, normalizeBubbleText, renderLinkedText,
 } from '../tgUtils';
 
+const MAX_SMART_ACTION_CACHE_ENTRIES = 500;
+const smartActionLinkCache = new Map<string, SmartMailActionLink | null>();
+
+function resolveCachedSmartMailActionLink(msg: ChatBubbleMessage): SmartMailActionLink | null {
+  const htmlLen = msg.html_body ? msg.html_body.length : 0;
+  const textLen = msg.text_body ? msg.text_body.length : 0;
+  const cacheKey =
+    msg.id > 0
+      ? `${msg.id}|${msg.verify_url || ''}|${htmlLen}|${textLen}|${msg.direction || ''}`
+      : '';
+  if (cacheKey && smartActionLinkCache.has(cacheKey)) {
+    return smartActionLinkCache.get(cacheKey) ?? null;
+  }
+  const computed = resolveSmartMailActionLink({
+    verifyUrl: msg.verify_url,
+    subject: msg.subject,
+    htmlBody: msg.html_body,
+    textBody: msg.text_body,
+    direction: msg.direction,
+  });
+  if (cacheKey) {
+    if (smartActionLinkCache.size >= MAX_SMART_ACTION_CACHE_ENTRIES) {
+      const oldest = smartActionLinkCache.keys().next().value;
+      if (oldest !== undefined) smartActionLinkCache.delete(oldest);
+    }
+    smartActionLinkCache.set(cacheKey, computed);
+  }
+  return computed;
+}
+
 export interface ResolvedMessageBodyState {
   effectiveBodyMode: DefaultMailBodyMode;
   isOriginalMode: boolean;
@@ -117,13 +147,7 @@ export function resolveMessageBodyState(params: {
           .trimEnd()
       : rawBody;
 
-  const smartActionLink = resolveSmartMailActionLink({
-    verifyUrl: msg.verify_url,
-    subject: msg.subject,
-    htmlBody: msg.html_body,
-    textBody: msg.text_body,
-    direction: msg.direction,
-  });
+  const smartActionLink = resolveCachedSmartMailActionLink(msg);
 
   const hasRichExtras = Boolean(
     msg.otp_code || smartActionLink || msg.attachments.length > 0
@@ -319,7 +343,7 @@ interface TelegramMessageBodyProps {
   prioritizeImages?: boolean;
 }
 
-export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
+const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
   variant, isOutbound = false, msg, bodyState, expanded, hasCachedFullHTML, loadingFullContent,
   resolvedTheme, allowRemoteImages, accountProxyMode, bubbleMaxHeight = BUBBLE_MAX_HEIGHT_DEFAULT,
   collapseLongBubbles = true,
@@ -328,6 +352,18 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
   onPreviewAttachment, prioritizeImages = true,
 }) => {
+  const onToggleExpandRef = useRef(onToggleExpand);
+  onToggleExpandRef.current = onToggleExpand;
+  const onContentResizeRef = useRef(onContentResize);
+  onContentResizeRef.current = onContentResize;
+  const onCopyTextWithKeyRef = useRef(onCopyTextWithKey);
+  onCopyTextWithKeyRef.current = onCopyTextWithKey;
+  const onChangeModeOverrideRef = useRef(onChangeModeOverride);
+  onChangeModeOverrideRef.current = onChangeModeOverride;
+  const onOpenHTMLModalRef = useRef(onOpenHTMLModal);
+  onOpenHTMLModalRef.current = onOpenHTMLModal;
+  const onPreviewAttachmentRef = useRef(onPreviewAttachment);
+  onPreviewAttachmentRef.current = onPreviewAttachment;
   const { isEn, tr } = useI18n();
   const { remoteImagePolicy } = useMailDisplayPrefs();
   const [proxyImageOverrideForMsgId, setProxyImageOverrideForMsgId] = useState<
@@ -648,8 +684,8 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
             loadingFullContent={loadingFullContent}
             collapseMaxHeight={collapseMetrics.maxHeight}
             collapseTriggerHeight={collapseMetrics.triggerHeight}
-            onToggleExpand={onToggleExpand}
-            onContentResize={onContentResize}
+            onToggleExpand={onToggleExpandRef.current}
+            onContentResize={onContentResizeRef.current}
             expandLabel={tr('展开正文 ▾', 'Expand body ▾')}
             collapseLabel={tr('收起正文 ▴', 'Collapse ▴')}
             loadingLabel={tr('加载全文…', 'Loading…')}
@@ -693,7 +729,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                 <button
                   type="button"
                   data-allhub-bubble-expand-btn="collapsed"
-                  onClick={onToggleExpand}
+                  onClick={onToggleExpandRef.current}
                   aria-expanded={false}
                   title={
                     loadingFullContent
@@ -719,7 +755,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
                 <button
                   type="button"
                   data-allhub-bubble-expand-btn="expanded"
-                  onClick={onToggleExpand}
+                  onClick={onToggleExpandRef.current}
                   aria-expanded={true}
                   title={tr('收起正文', 'Collapse message')}
                   aria-label={tr('收起正文', 'Collapse message')}
@@ -743,8 +779,8 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
         <TelegramBodyModeSwitcher
           variant="card"
           effectiveBodyMode={effectiveBodyMode}
-          onChangeMode={onChangeModeOverride}
-          onOpenHTMLModal={onOpenHTMLModal}
+          onChangeMode={onChangeModeOverrideRef.current}
+          onOpenHTMLModal={onOpenHTMLModalRef.current}
         />
       )}
 
@@ -766,7 +802,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => onCopyTextWithKey(msg.otp_code, msg.id)}
+            onClick={() => onCopyTextWithKeyRef.current(msg.otp_code, msg.id)}
             className={`w-full py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-t transition-colors cursor-pointer tabular-nums ${
               isCopiedOTP
                 ? 'bg-emerald-600 text-white border-emerald-600'
@@ -803,7 +839,7 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
 
           <button
             type="button"
-            onClick={() => onCopyTextWithKey(smartActionLink.url, `verify:${msg.id}`)}
+            onClick={() => onCopyTextWithKeyRef.current(smartActionLink.url, `verify:${msg.id}`)}
             className={`col-span-2 py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
               isCopiedVerify
                 ? 'bg-emerald-600 text-white'
@@ -822,10 +858,68 @@ export const TelegramMessageBody: React.FC<TelegramMessageBodyProps> = ({
           attachments={msg.attachments}
           variant="card-inline"
           className={hasPrecedingBody ? 'mt-3' : 'mt-1.5'}
-          onContentResize={onContentResize}
-          onPreviewAttachment={onPreviewAttachment}
+          onContentResize={onContentResizeRef.current}
+          onPreviewAttachment={onPreviewAttachmentRef.current}
         />
       )}
     </>
   );
 };
+
+function isCopiedRelevantToMessage(
+  copiedId: string | number | null,
+  messageId: number
+): boolean {
+  return copiedId === messageId || copiedId === `verify:${messageId}`;
+}
+
+function areBodyStatesEqual(
+  prev: ResolvedMessageBodyState,
+  next: ResolvedMessageBodyState
+): boolean {
+  return (
+    prev.effectiveBodyMode === next.effectiveBodyMode &&
+    prev.isOriginalMode === next.isOriginalMode &&
+    prev.activeRichHTML === next.activeRichHTML &&
+    prev.showNativeRich === next.showNativeRich &&
+    prev.rawBody === next.rawBody &&
+    prev.isLongText === next.isLongText &&
+    prev.isServerTruncated === next.isServerTruncated &&
+    prev.displayedText === next.displayedText &&
+    prev.hasRichExtras === next.hasRichExtras &&
+    (prev.smartActionLink?.url ?? null) === (next.smartActionLink?.url ?? null) &&
+    (prev.smartActionLink?.label ?? null) === (next.smartActionLink?.label ?? null) &&
+    Boolean(prev.smartActionLink?.isVerify) === Boolean(next.smartActionLink?.isVerify)
+  );
+}
+
+export function areTelegramMessageBodyPropsEqual(
+  prev: TelegramMessageBodyProps,
+  next: TelegramMessageBodyProps
+): boolean {
+  return (
+    prev.variant === next.variant &&
+    prev.isOutbound === next.isOutbound &&
+    prev.msg === next.msg &&
+    areBodyStatesEqual(prev.bodyState, next.bodyState) &&
+    prev.expanded === next.expanded &&
+    prev.hasCachedFullHTML === next.hasCachedFullHTML &&
+    prev.loadingFullContent === next.loadingFullContent &&
+    prev.resolvedTheme === next.resolvedTheme &&
+    prev.allowRemoteImages === next.allowRemoteImages &&
+    prev.accountProxyMode === next.accountProxyMode &&
+    prev.bubbleMaxHeight === next.bubbleMaxHeight &&
+    prev.collapseLongBubbles === next.collapseLongBubbles &&
+    prev.transErr === next.transErr &&
+    prev.hideAttachments === next.hideAttachments &&
+    prev.hideInlineOTPActions === next.hideInlineOTPActions &&
+    prev.prioritizeImages === next.prioritizeImages &&
+    isCopiedRelevantToMessage(prev.copiedId, prev.msg.id) ===
+      isCopiedRelevantToMessage(next.copiedId, next.msg.id)
+  );
+}
+
+export const TelegramMessageBody = React.memo(
+  TelegramMessageBodyInner,
+  areTelegramMessageBodyPropsEqual
+);

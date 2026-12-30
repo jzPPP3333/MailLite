@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strings"
 
-	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
 )
@@ -47,12 +46,9 @@ func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSetti
 	activeSrc := updater.ResolveUpdateSource(cfg.UpdateSourceID, custom)
 
 	autoUpdate := cfg.AutoUpdate
-	if config.IsLite {
-		autoUpdate = false
-	}
 
 	var staged *updater.StagedUpdateInfo
-	if s.cfg != nil && strings.TrimSpace(s.cfg.DataDir) != "" && !config.IsLite {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.DataDir) != "" {
 		if st := updater.ReadStagedUpdate(s.cfg.DataDir); st != nil {
 			if strings.EqualFold(st.Edition, rt.Edition) && updater.CompareSemVer(rt.CurrentVersion, st.Version) < 0 {
 				copySt := *st
@@ -74,7 +70,7 @@ func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSetti
 		"source_id":       activeSrc.ID,
 		"sources":         sources,
 		"auto_update":     autoUpdate,
-		"can_auto_update": !config.IsLite && rt.CanSelfUpdate,
+		"can_auto_update": rt.CanSelfUpdate,
 		"staged_update":   staged,
 	}
 }
@@ -141,11 +137,7 @@ func (s *Server) handleSaveUpdateConfig(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if req.AutoUpdate != nil {
-		if config.IsLite {
-			cfg.AutoUpdate = false
-		} else {
-			cfg.AutoUpdate = *req.AutoUpdate
-		}
+		cfg.AutoUpdate = *req.AutoUpdate
 	}
 
 	if err := s.store.SaveSettings(cfg); err != nil {

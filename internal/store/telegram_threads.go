@@ -541,36 +541,25 @@ func (s *Store) scanSenderThreads(
 	}
 
 	listSQL := fmt.Sprintf(`
-		WITH base AS (
+		WITH agg AS (
 			SELECT
-				m.id, m.account_id, %s AS sender_key, m.direction, m.from_name,
-				m.from_address, m.otp_code, m.verify_url,
-				m.received_at, m.is_read, m.is_starred
+				%s AS sender_key,
+				COUNT(*) AS total_count,
+				COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
+				COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
+				COALESCE(SUM(CASE WHEN m.otp_code != '' AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_count,
+				COALESCE(SUM(CASE WHEN m.verify_url != '' THEN 1 ELSE 0 END), 0) AS verify_count,
+				COALESCE(SUM(CASE WHEN m.direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound_count,
+				COALESCE(SUM(CASE WHEN m.is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
+				COUNT(DISTINCT m.account_id) AS account_count,
+				GROUP_CONCAT(DISTINCT m.account_id) AS account_ids_csv,
+				MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_name) != '' THEN m.from_name ELSE '' END) AS peer_name,
+				MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_address) != '' THEN m.from_address ELSE '' END) AS peer_addr,
+				MAX(printf('%%s|%%020d', COALESCE(m.received_at, ''), m.id)) AS latest_key
 			FROM messages m
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s
-		),
-		agg AS (
-			SELECT
-				sender_key,
-				COUNT(*) AS total_count,
-				COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
-				COALESCE(SUM(CASE WHEN otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
-				COALESCE(SUM(CASE WHEN otp_code != '' AND is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_count,
-				COALESCE(SUM(CASE WHEN verify_url != '' THEN 1 ELSE 0 END), 0) AS verify_count,
-				COALESCE(SUM(CASE WHEN direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound_count,
-				COALESCE(SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
-				COUNT(DISTINCT account_id) AS account_count,
-				GROUP_CONCAT(DISTINCT account_id) AS account_ids_csv,
-				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_name) != '' THEN from_name ELSE '' END) AS peer_name,
-				MAX(CASE WHEN direction != 'outbound' AND TRIM(from_address) != '' THEN from_address ELSE '' END) AS peer_addr
-			FROM base
-			GROUP BY sender_key
-		),
-		latest AS (
-			SELECT id, sender_key, received_at,
-				ROW_NUMBER() OVER (PARTITION BY sender_key ORDER BY received_at DESC, id DESC) AS rn
-			FROM base
+			GROUP BY %s
 		),
 		fresh_otp AS (
 			SELECT %s AS sender_key, m.otp_code, ROW_NUMBER() OVER (PARTITION BY %s ORDER BY m.received_at DESC, m.id DESC) AS rn
@@ -592,14 +581,13 @@ func (s *Store) scanSenderThreads(
 			lm.verify_url,
 			lm.received_at, lm.is_read, lm.is_starred, lm.has_attachments
 		FROM agg
-		JOIN latest ON latest.sender_key = agg.sender_key AND latest.rn = 1
-		JOIN messages lm ON lm.id = latest.id
+		JOIN messages lm ON lm.id = CAST(SUBSTR(agg.latest_key, -20) AS INTEGER)
 		JOIN accounts la ON la.id = lm.account_id
 		LEFT JOIN fresh_otp ON fresh_otp.sender_key = agg.sender_key AND fresh_otp.rn = 1
 		LEFT JOIN sender_prefs sp ON sp.sender_key = agg.sender_key
 		WHERE 1=1%s
 		ORDER BY COALESCE(sp.is_pinned, 0) DESC, sp.pinned_at DESC, lm.received_at DESC, lm.id DESC
-	`, SenderKeyExpr, strings.Join(where, " AND "), SenderKeyExpr, SenderKeyExpr, strings.Join(where, " AND "), filterSQL)
+	`, SenderKeyExpr, strings.Join(where, " AND "), SenderKeyExpr, SenderKeyExpr, SenderKeyExpr, strings.Join(where, " AND "), filterSQL)
 
 	freshCutoff := time.Now().Add(-15 * time.Minute).UTC()
 	queryArgs := make([]any, 0, len(args)*2+1)
@@ -622,6 +610,8 @@ func (s *Store) scanSenderThreads(
 	var otpBot OTPBotSummary
 	var arch ArchivedSummary
 	var counts CategoryCounts
+	seenFeedsTotal := 0
+	triageFeedCount := 0
 	catFilter := strings.ToLower(strings.TrimSpace(q.Category))
 	filtered := make([]SenderThread, 0)
 
@@ -660,6 +650,18 @@ func (s *Store) scanSenderThreads(
 			!IsOfficialFeedbackAddress(t.SenderAddress) {
 			t.CustomName = customName
 			t.SenderName = customName
+		}
+
+		normOverride := strings.ToLower(strings.TrimSpace(rawOverride))
+		if normOverride != "people" && normOverride != "feeds" {
+			normOverride = ""
+		}
+		cat := InferSenderCategory(t.SenderKey, addrForInfer, normOverride, t.OTPCount, verifyCount, t.OutboundCount)
+		if collectSidebar && !isBlocked && !isArchived && cat == "feeds" {
+			seenFeedsTotal++
+			if seenFeedsTotal <= 300 && pinned == 0 && t.StarredCount == 0 && triageFeedCount < 50 {
+				triageFeedCount++
+			}
 		}
 
 		folderIDs := make([]int64, 0)
@@ -702,16 +704,13 @@ func (s *Store) scanSenderThreads(
 		}
 
 		t.FolderIDs = folderIDs
-		normOverride := strings.ToLower(strings.TrimSpace(rawOverride))
-		if normOverride == "people" || normOverride == "feeds" {
-			t.CategoryOverride = normOverride
-		}
+		t.CategoryOverride = normOverride
 		normSceneOv := strings.ToLower(strings.TrimSpace(rawSceneOverride))
 		if IsValidScene(normSceneOv) {
 			t.SceneOverride = normSceneOv
 		}
 
-		t.Category = InferSenderCategory(t.SenderKey, addrForInfer, t.CategoryOverride, t.OTPCount, verifyCount, t.OutboundCount)
+		t.Category = cat
 		t.Scene = InferSenderScene(t.SenderKey, t.SenderName, addrForInfer, t.LastSubject, t.Category, t.SceneOverride, t.OTPCount, verifyCount)
 		t.IsPinned = pinned != 0
 		t.IsMuted = muted != 0
@@ -761,14 +760,21 @@ func (s *Store) scanSenderThreads(
 		s.hydrateCrossAccountIDs(paged, cond, q.AccountID)
 	}
 
+	var triageCleanable *int
+	if collectSidebar {
+		cleanable := otpBot.UnreadCount + triageFeedCount
+		triageCleanable = &cleanable
+	}
+
 	return &TGThreadsBundle{
-		Mode:           "sender",
-		Senders:        paged,
-		Total:          total,
-		OTPBot:         otpBot,
-		Archived:       arch,
-		CategoryCounts: counts,
-		CustomFolders:  exportCustomFoldersFromSnapshots(snaps),
+		Mode:            "sender",
+		Senders:         paged,
+		Total:           total,
+		OTPBot:          otpBot,
+		Archived:        arch,
+		CategoryCounts:  counts,
+		CustomFolders:   exportCustomFoldersFromSnapshots(snaps),
+		TriageCleanable: triageCleanable,
 	}, nil
 }
 
@@ -878,28 +884,18 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 	whereSQL := strings.Join(where, " AND ")
 
 	msgQuery := fmt.Sprintf(`
-		WITH base AS (
+		WITH agg AS (
 			SELECT
-				m.id, m.account_id, m.otp_code, m.received_at,
-				m.is_read, m.is_starred
+				m.account_id,
+				COUNT(*) AS total_count,
+				COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
+				COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
+				COALESCE(SUM(CASE WHEN m.is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
+				MAX(printf('%%s|%%020d', COALESCE(m.received_at, ''), m.id)) AS latest_key
 			FROM messages m
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s
-		),
-		agg AS (
-			SELECT
-				account_id,
-				COUNT(*) AS total_count,
-				COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
-				COALESCE(SUM(CASE WHEN otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
-				COALESCE(SUM(CASE WHEN is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count
-			FROM base
-			GROUP BY account_id
-		),
-		latest AS (
-			SELECT id, account_id, received_at,
-				ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY received_at DESC, id DESC) AS rn
-			FROM base
+			GROUP BY m.account_id
 		),
 		fresh_otp AS (
 			SELECT m.account_id, m.otp_code, ROW_NUMBER() OVER (PARTITION BY m.account_id ORDER BY m.received_at DESC, m.id DESC) AS rn
@@ -915,8 +911,7 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 			lm.verify_url, lm.received_at,
 			lm.is_read, lm.is_starred, lm.has_attachments
 		FROM agg
-		JOIN latest ON latest.account_id = agg.account_id AND latest.rn = 1
-		JOIN messages lm ON lm.id = latest.id
+		JOIN messages lm ON lm.id = CAST(SUBSTR(agg.latest_key, -20) AS INTEGER)
 		LEFT JOIN fresh_otp ON fresh_otp.account_id = agg.account_id AND fresh_otp.rn = 1
 	`, whereSQL, whereSQL)
 

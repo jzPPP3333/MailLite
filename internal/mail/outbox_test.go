@@ -1,3 +1,5 @@
+//go:build !lite
+
 package mail_test
 
 import (

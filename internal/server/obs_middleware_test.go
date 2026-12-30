@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -268,6 +269,26 @@ func TestObsMiddlewareQuietSlowExemptAndSlowRoute(t *testing.T) {
 		for _, entry := range parseObsLogEntries(t, &buf) {
 			if entry["level"] == "WARN" {
 				t.Fatalf("/api/v1/otp/latest 不应记录 WARN: %s", buf.String())
+			}
+		}
+	})
+
+	t.Run("client canceled request returns 499 without ERROR or WARN", func(t *testing.T) {
+		var buf bytes.Buffer
+		h := obs.Middleware(obs.HTTPOptions{Logger: obsMiddlewareTestLogger(&buf), SlowThreshold: slowThreshold}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeUpstreamError(w, r, "通过「GitHub 官方源」检查更新失败: context canceled", context.Canceled)
+		}))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest(http.MethodPost, "/api/system/update/check", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != statusClientClosedRequest {
+			t.Fatalf("状态码 = %d, 期望 %d", rec.Code, statusClientClosedRequest)
+		}
+		for _, entry := range parseObsLogEntries(t, &buf) {
+			if entry["level"] == "ERROR" || entry["level"] == "WARN" {
+				t.Fatalf("客户端主动取消请求不应记录 ERROR/WARN: %s", buf.String())
 			}
 		}
 	})

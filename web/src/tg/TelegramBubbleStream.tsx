@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import {
   Archive, ArrowDown, ArrowUp, Ban, BellOff, Bug, Check, CheckSquare, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Folder, FolderPlus, HelpCircle,
-  KeyRound, Lightbulb, Loader2, Mail, MailOpen, MoreHorizontal, Paperclip,
+  CalendarPlus, Clock, KeyRound, Lightbulb, ListTodo, Loader2, Mail, MailOpen, MoreHorizontal, Paperclip,
   ShieldCheck, Sparkles, Square, Star, Trash2, X,
 } from 'lucide-react';
 import {
@@ -18,6 +18,8 @@ import { ToggleableTimestamp } from '../components/ToggleableTimestamp';
 import { SenderAvatar } from '../components/SenderAvatar';
 import { WallpaperStage } from '../components/WallpaperStage';
 import { EmptyStageMood } from '../components/EmptyStageMood';
+import { ActionSnoozePopover } from '../components/actions/ActionSnoozePopover';
+import { buildTaskTitleFromMessage, computeDefaultCalendarSlot } from '../utils/actionsHelpers';
 import {
   filterVisibleMessageAttachments,
   resolveBubbleTextShellState,
@@ -32,6 +34,11 @@ import {
   usePopoverPresence,
   useRetainedValue,
 } from '../hooks/useAnimeMotion';
+import {
+  runChatRoomSwitchAnimation,
+  type CancellableMotionHandle,
+  type ChatSwitchDirection,
+} from '../utils/animeMotion';
 import { useAppVisibility } from '../hooks/useAppVisibility';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
@@ -59,6 +66,7 @@ import {
 import {
   TG_STREAM_LOADING_DELAY_MS,
   computeBodyToggleScrollTop,
+  computeBudgetedRichHydrationSet,
   computePaneResizeAnchorScrollTop,
   computePrependScrollCompensation,
   computeReadingAnchorScrollTop,
@@ -147,6 +155,26 @@ import {
 
 export type { UnreadBannerSnapshot };
 
+const MAX_REMOTE_TRACKER_COUNT_CACHE = 500;
+const remoteTrackerCountCache = new Map<string, number>();
+
+function getCachedRemoteTrackerCount(messageId: number, html: string | undefined): number {
+  if (!html) return 0;
+  const key = messageId > 0 ? `${messageId}|${html.length}` : '';
+  if (key && remoteTrackerCountCache.has(key)) {
+    return remoteTrackerCountCache.get(key) ?? 0;
+  }
+  const count = countRemoteImagesInHTML(html);
+  if (key) {
+    if (remoteTrackerCountCache.size >= MAX_REMOTE_TRACKER_COUNT_CACHE) {
+      const oldest = remoteTrackerCountCache.keys().next().value;
+      if (oldest !== undefined) remoteTrackerCountCache.delete(oldest);
+    }
+    remoteTrackerCountCache.set(key, count);
+  }
+  return count;
+}
+
 export interface FocusedMessageTarget {
   id: number;
   nonce: number;
@@ -183,6 +211,8 @@ interface TelegramBubbleStreamProps {
   onChangeAccountScope?: (accountId: number) => void;
   streamKey: string;
   streamReady: boolean;
+  isCrossChatSwitching?: boolean;
+  chatSwitchDirection?: ChatSwitchDirection;
   snapBottomRequest?: SnapBottomRequest | null;
   messagesDesc: ChatBubbleMessage[];
   total: number;
@@ -242,6 +272,7 @@ interface TelegramBubbleStreamProps {
   ) => Promise<void>;
   onBatchAddSendersToFolder?: (folderId: number, senderKeys: string[]) => Promise<void>;
   onQuickToast?: (text: string) => void;
+  onActionsChanged?: () => void;
   dismissSelectionNonce?: number;
   onSelectionModeChange?: (active: boolean) => void;
 }
@@ -251,7 +282,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     activeChat, otpBotSummary, otpBotSubFilter = 'all', onChangeOTPBotSubFilter, onBotsChanged,
     viewMode = 'sender', viewingArchived = false, activeCustomFolderName,
     currentSenderThread, accounts, unreadCount, accountScopeId = 0, sidebarAccountScopeId,
-    onChangeAccountScope, streamKey, streamReady, snapBottomRequest,
+    onChangeAccountScope, streamKey, streamReady, isCrossChatSwitching = false, chatSwitchDirection = 0, snapBottomRequest,
     messagesDesc, total, hasMoreOlder, loading, loadingOlder, loadOlderFailed = false,
     unreadBanner, focusedMessageTarget, chatDisplayMode, onChangeChatDisplayMode, inspectorOpen,
     onOpenPalette, onToggleInspector,
@@ -265,11 +296,104 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     onBatchSenderPrefs,
     onBatchAddSendersToFolder,
     onQuickToast,
+    onActionsChanged,
     dismissSelectionNonce = 0,
     onSelectionModeChange,
   } = props;
 
   const { tr, lang } = useI18n();
+
+  const [actionSnoozeMsg, setActionSnoozeMsg] = useState<ChatBubbleMessage | null>(null);
+  const notifyActionsChanged = useCallback(() => {
+    onActionsChanged?.();
+  }, [onActionsChanged]);
+  const handleBubbleConvertToTask = useCallback(
+    async (msg: ChatBubbleMessage) => {
+      try {
+        await api.createTask({
+          message_id: msg.id,
+          title: buildTaskTitleFromMessage(msg.subject || ''),
+        });
+        onQuickToast?.(tr('已转为待办', 'Converted to task'));
+        notifyActionsChanged();
+      } catch (err) {
+        onQuickToast?.(
+          err instanceof Error && err.message
+            ? err.message
+            : tr('转为待办失败', 'Failed to convert to task')
+        );
+      }
+    },
+    [notifyActionsChanged, onQuickToast, tr]
+  );
+  const handleBubbleAddToCalendar = useCallback(
+    async (msg: ChatBubbleMessage) => {
+      try {
+        const slot = computeDefaultCalendarSlot(Date.now());
+        await api.createCalendarEvent({
+          message_id: msg.id,
+          title: buildTaskTitleFromMessage(msg.subject || ''),
+          start_at: slot.start_at,
+          end_at: slot.end_at,
+        });
+        onQuickToast?.(tr('已加入日程', 'Added to calendar'));
+        notifyActionsChanged();
+      } catch (err) {
+        onQuickToast?.(
+          err instanceof Error && err.message
+            ? err.message
+            : tr('加入日程失败', 'Failed to add to calendar')
+        );
+      }
+    },
+    [notifyActionsChanged, onQuickToast, tr]
+  );
+  const renderBubbleQuickActions = (msg: ChatBubbleMessage) => (
+    <span className="inline-flex items-center gap-0.5 shrink-0">
+      <button
+        type="button"
+        data-bubble-action="snooze"
+        title={tr('稍后处理 (H)', 'Snooze (H)')}
+        aria-label={tr('稍后处理', 'Snooze')}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setActionSnoozeMsg(msg);
+        }}
+        className="p-1 rounded-lg text-[#8e8e93] hover:text-amber-700 hover:bg-amber-500/12 dark:text-tg-subtle dark:hover:text-amber-300 dark:hover:bg-amber-500/15 transition-colors cursor-pointer"
+      >
+        <Clock className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        data-bubble-action="task"
+        title={tr('转为待办 (T)', 'Convert to task (T)')}
+        aria-label={tr('转为待办', 'Convert to task')}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void handleBubbleConvertToTask(msg);
+        }}
+        className="p-1 rounded-lg text-[#8e8e93] hover:text-sky-700 hover:bg-sky-500/12 dark:text-tg-subtle dark:hover:text-sky-300 dark:hover:bg-sky-500/15 transition-colors cursor-pointer"
+      >
+        <ListTodo className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        data-bubble-action="calendar"
+        title={tr('加入日程', 'Add to calendar')}
+        aria-label={tr('加入日程', 'Add to calendar')}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void handleBubbleAddToCalendar(msg);
+        }}
+        className="p-1 rounded-lg text-[#8e8e93] hover:text-emerald-700 hover:bg-emerald-500/12 dark:text-tg-subtle dark:hover:text-emerald-300 dark:hover:bg-emerald-500/15 transition-colors cursor-pointer"
+      >
+        <CalendarPlus className="w-3.5 h-3.5" />
+      </button>
+    </span>
+  );
   const {
     defaultBodyMode,
     allowRemoteImages,
@@ -283,6 +407,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     setCollapseLongBubbles,
   } = useMailDisplayPrefs();
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
+  const activeStreamMessages = useMemo(
+    () => (isCrossChatSwitching ? [] : orderedMessages),
+    [isCrossChatSwitching, orderedMessages]
+  );
   const replyLookupIndex = useMemo(
     () => buildReplyLookupIndex(orderedMessages),
     [orderedMessages]
@@ -300,6 +428,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const touchScrollYRef = useRef<number | null>(null);
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const settledStreamKeyRef = useRef<string>('');
+  const prevAnimatedStreamKeyRef = useRef<string>('');
+  const chatSwitchDirectionRef = useRef<ChatSwitchDirection>(chatSwitchDirection);
+  chatSwitchDirectionRef.current = chatSwitchDirection;
+  const roomSwitchAnimRef = useRef<CancellableMotionHandle | null>(null);
   const prevLatestIdRef = useRef<number>(0);
   const lastHandledFocusNonceRef = useRef<number>(0);
   const lastHandledSnapNonceRef = useRef<number>(0);
@@ -329,6 +461,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   const forwardReqSeqRef = useRef<number>(0);
 
   const canLoadOlder =
+    !isCrossChatSwitching &&
     (hasMoreOlder ?? orderedMessages.length < total) &&
     orderedMessages.length < total;
 
@@ -371,14 +504,16 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       tracker.lastSearch = chatSearch;
     }
     if (!tracker.seededReady) {
-      for (const m of orderedMessages) {
-        tracker.seenIds.add(m.id);
-        if (m.id > tracker.maxSeenId) tracker.maxSeenId = m.id;
+      if (!isCrossChatSwitching) {
+        for (const m of orderedMessages) {
+          tracker.seenIds.add(m.id);
+          if (m.id > tracker.maxSeenId) tracker.maxSeenId = m.id;
+        }
+        if (streamReady && !isAwaitingInitialMessages) {
+          tracker.seededReady = true;
+        }
       }
-      if (streamReady && !isAwaitingInitialMessages) {
-        tracker.seededReady = true;
-      }
-    } else {
+    } else if (!isCrossChatSwitching) {
       let nextMaxId = tracker.maxSeenId;
       for (const m of orderedMessages) {
         if (!tracker.seenIds.has(m.id)) {
@@ -544,9 +679,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       resolveEffectiveQuotedMessage(
         chatIdentity,
         quotedByChat,
-        orderedMessages
+        activeStreamMessages
       ),
-    [chatIdentity, quotedByChat, orderedMessages]
+    [chatIdentity, quotedByChat, activeStreamMessages]
   );
 
   useEffect(() => {
@@ -554,6 +689,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     return () => {
       isMountedRef.current = false;
       forwardReqSeqRef.current += 1;
+      roomSwitchAnimRef.current?.cancel();
+      roomSwitchAnimRef.current = null;
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     };
@@ -1029,6 +1166,9 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   useEffect(() => {
     if (!hasActiveChat) {
       settledStreamKeyRef.current = '';
+      prevAnimatedStreamKeyRef.current = '';
+      roomSwitchAnimRef.current?.cancel();
+      roomSwitchAnimRef.current = null;
       prevLatestIdRef.current = 0;
       stickToBottomRef.current = true;
       clearBodyToggleAnchor(false);
@@ -1221,12 +1361,28 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       return;
     }
 
+    const wasNewStreamSettlement = settledStreamKeyRef.current !== streamKey;
+    const triggerRoomSwitchRevealIfNeeded = () => {
+      if (!wasNewStreamSettlement || !streamKey) return;
+      if (prevAnimatedStreamKeyRef.current === streamKey) return;
+      const hadPreviousRoom = prevAnimatedStreamKeyRef.current !== '';
+      prevAnimatedStreamKeyRef.current = streamKey;
+      if (!hadPreviousRoom) return;
+      roomSwitchAnimRef.current?.cancel();
+      roomSwitchAnimRef.current = runChatRoomSwitchAnimation(
+        scrollRef.current,
+        'tg-chat-room-switch',
+        chatSwitchDirectionRef.current
+      );
+    };
+
     if (decision.kind === 'focus_target_message') {
       settledStreamKeyRef.current = streamKey;
       prevLatestIdRef.current = Math.max(prevLatestIdRef.current, latestId);
       if (snapBottomRequest) lastHandledSnapNonceRef.current = snapBottomRequest.nonce;
       setNewBelowCount(0);
       applyFocusScrollAndHighlight(decision.targetId, decision.nonce);
+      triggerRoomSwitchRevealIfNeeded();
       return;
     }
 
@@ -1262,6 +1418,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       prevLatestIdRef.current = latestId;
       if (snapBottomRequest) lastHandledSnapNonceRef.current = snapBottomRequest.nonce;
       performScrollToBottom(el, decision.smooth);
+      triggerRoomSwitchRevealIfNeeded();
       return;
     }
 
@@ -1513,27 +1670,27 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   };
 
   const latestOTPMessage = useMemo(() => {
-    for (let i = orderedMessages.length - 1; i >= 0; i--) {
-      if (orderedMessages[i].otp_code) return orderedMessages[i];
+    for (let i = activeStreamMessages.length - 1; i >= 0; i--) {
+      if (activeStreamMessages[i].otp_code) return activeStreamMessages[i];
     }
     return null;
-  }, [orderedMessages]);
+  }, [activeStreamMessages]);
 
   const latestVerifyMessage = useMemo(() => {
-    for (let i = orderedMessages.length - 1; i >= 0; i--) {
-      if (orderedMessages[i].verify_url) return orderedMessages[i];
+    for (let i = activeStreamMessages.length - 1; i >= 0; i--) {
+      if (activeStreamMessages[i].verify_url) return activeStreamMessages[i];
     }
     return null;
-  }, [orderedMessages]);
+  }, [activeStreamMessages]);
 
   const unreadInLoaded = useMemo(
-    () => orderedMessages.filter((m) => !m.is_read).length,
-    [orderedMessages]
+    () => activeStreamMessages.filter((m) => !m.is_read).length,
+    [activeStreamMessages]
   );
 
   const waitingData = useMemo(
-    () => extractWaitingOnYouQuestions(orderedMessages, 3),
-    [orderedMessages]
+    () => extractWaitingOnYouQuestions(activeStreamMessages, 3),
+    [activeStreamMessages]
   );
 
   // ==================== 会话气泡流多选邮件（阶段 1 纯函数工具驱动） ====================
@@ -2394,7 +2551,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     currentSenderThread,
     accounts,
     accountScopeId,
-    orderedMessages,
+    orderedMessages: activeStreamMessages,
     total,
     tr,
   });
@@ -2595,7 +2752,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     activeChat.kind === 'sender'
       ? collectThreadAccountIds(
           currentSenderThread?.account_ids,
-          orderedMessages.map((m) => m.account_id)
+          activeStreamMessages.map((m) => m.account_id)
         )
       : [];
 
@@ -2619,6 +2776,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         activeChat={activeChat} viewMode={viewMode} meta={headerMeta} currentSenderThread={currentSenderThread}
         accounts={accounts} accountScopeId={accountScopeId} linkedAccountIds={linkedAccountIds} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
+        chatSwitchDirection={chatSwitchDirection}
         allowRemoteImages={allowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
         bubbleMaxHeight={bubbleMaxHeight} collapseLongBubbles={collapseLongBubbles}
         searchBarOpen={searchBarOpen} chatSearch={chatSearch}
@@ -3160,6 +3318,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
       {/* 对话正序滚动主视口（纯净无壁纸画布，禁用原生 overflow-anchor 由 DOM 锚点精确接管零跳动历史拼接） */}
       <div
         ref={scrollRef}
+        data-tg-chat-switching={isCrossChatSwitching ? '1' : undefined}
         onScroll={handleScroll}
         onPointerDown={(e) => {
           const el = scrollRef.current;
@@ -3325,10 +3484,18 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
               </div>
             )
           ) : (
-            orderedMessages.map((msg, idx) => {
-              const prioritizeImages =
-                idx >= orderedMessages.length - 2 ||
-                focusedMessageTarget?.id === msg.id;
+            (() => {
+              const focusedIndex = focusedMessageTarget
+                ? orderedMessages.findIndex(
+                    (item) => item.id === focusedMessageTarget.id
+                  )
+                : -1;
+              const prioritizedIndices = computeBudgetedRichHydrationSet(
+                orderedMessages,
+                focusedIndex
+              );
+              return orderedMessages.map((msg, idx) => {
+                const prioritizeImages = prioritizedIndices.has(idx);
               const prevMsg = idx > 0 ? orderedMessages[idx - 1] : null;
               const showDateDivider =
                 !prevMsg || getDayKey(prevMsg.received_at) !== getDayKey(msg.received_at);
@@ -3397,7 +3564,10 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
               const remoteTrackerCount =
                 !isOutbound && !allowRemoteImages
-                  ? countRemoteImagesInHTML(fullHTMLById[msg.id] || msg.html_body)
+                  ? getCachedRemoteTrackerCount(
+                      msg.id,
+                      fullHTMLById[msg.id] || msg.html_body
+                    )
                   : 0;
 
               const showAccountChip = accounts.length > 1 && activeChat.kind !== 'channel';
@@ -3710,6 +3880,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                             iso={msg.received_at}
                             className="text-[11px] text-[#86868b] dark:text-tg-subtle"
                           />
+                          {renderBubbleQuickActions(msg)}
                           <button
                             type="button"
                             onClick={handleOpenMenuFromButton}
@@ -3970,6 +4141,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                               : ''}
                           </span>
                         </span>
+                        <span className="hidden md:inline-flex">{renderBubbleQuickActions(msg)}</span>
                         <button
                           type="button"
                           onClick={handleOpenMenuFromButton}
@@ -4260,6 +4432,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                           </span>
                         )}
 
+                        <span className="hidden md:inline-flex">{renderBubbleQuickActions(msg)}</span>
                         <button
                           type="button"
                           onClick={handleOpenMenuFromButton}
@@ -4272,7 +4445,8 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                   )}
                 </div>
               );
-            })
+            });
+            })()
           )}
 
           {/* 流内 @BotFather & @otp_bot 原地交互卡片流 */}
@@ -4426,7 +4600,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           <TelegramReplyDock
             activeChat={activeChat} chatIdentity={chatIdentity} headerTitle={headerMeta.headerTitle}
             isOTPBot={headerMeta.isOTPBot} total={total} unreadInLoaded={unreadInLoaded}
-            currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={orderedMessages}
+            currentSenderThread={currentSenderThread} accounts={accounts} orderedMessages={activeStreamMessages}
             latestOTPMessage={latestOTPMessage} latestVerifyMessage={latestVerifyMessage}
             copiedId={copiedId} quotedMsg={quotedMsg} quotedSelectionNonce={quotedSelectionNonce} replyInputRef={replyInputRef}
             inspectorOpen={inspectorOpen} presetSubjectRequest={presetSubjectRequest}
@@ -4447,6 +4621,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           />
         )}
       </div>
+
+      {actionSnoozeMsg && (
+        <ActionSnoozePopover
+          open={Boolean(actionSnoozeMsg)}
+          messageId={actionSnoozeMsg.id}
+          messageSubject={actionSnoozeMsg.subject}
+          onClose={() => setActionSnoozeMsg(null)}
+          onDone={() => {
+            setActionSnoozeMsg(null);
+            onQuickToast?.(tr('已稍后处理', 'Snoozed'));
+            notifyActionsChanged();
+          }}
+          onError={(msg) => onQuickToast?.(msg)}
+        />
+      )}
 
       {bubbleCtxMenu && (
         <TelegramMessageContextMenu

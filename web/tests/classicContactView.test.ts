@@ -6,6 +6,7 @@ import {
   groupItemsByTimeBucket,
   mergeClassicThreadMessagesDesc,
   resolveClassicDetailContactTarget,
+  shouldAutoScrollClassicThreadOnNewMessage,
 } from '../src/utils/classicContactView.ts';
 
 test('getMailTimeBucket 精准划分今天、昨天、本周与更早', () => {
@@ -131,6 +132,105 @@ test('resolveClassicDetailContactTarget 正确解析收件/发件与兜底钻取
     },
   });
   assert.equal(fallback?.senderKey, 'carol@example.com');
+
+  // 聚合模式下未点开单封且无锁定联系人：自动只读回退至最新收到的邮件发件人
+  const threadFallbackMail = resolveClassicDetailContactTarget({
+    activeMail: null,
+    activeContact: null,
+    detailViewMode: 'thread',
+    fallbackMail: {
+      direction: 'inbound',
+      sender_key: 'notify@vercel.com',
+      from_name: 'Vercel',
+      from_address: 'notify@vercel.com',
+    },
+  });
+  assert.deepEqual(threadFallbackMail, {
+    senderKey: 'notify@vercel.com',
+    senderName: 'Vercel',
+    senderAddress: 'notify@vercel.com',
+  });
+
+  // 聚合模式下中栏为联系人列表且未点开单封：自动只读回退至首条联系人
+  const threadFallbackContact = resolveClassicDetailContactTarget({
+    activeMail: null,
+    activeContact: null,
+    detailViewMode: 'thread',
+    fallbackContact: {
+      sender_key: 'verify@x.com',
+      sender_name: 'X',
+      sender_address: 'verify@x.com',
+    },
+  });
+  assert.deepEqual(threadFallbackContact, {
+    senderKey: 'verify@x.com',
+    senderName: 'X',
+    senderAddress: 'verify@x.com',
+  });
+
+  // 单封模式下未点开任何单封：保持 null 显示空态，不越权展示聚合或误标已读
+  const singleNoSelection = resolveClassicDetailContactTarget({
+    activeMail: null,
+    activeContact: null,
+    detailViewMode: 'single',
+    fallbackMail: {
+      direction: 'inbound',
+      sender_key: 'notify@vercel.com',
+      from_name: 'Vercel',
+      from_address: 'notify@vercel.com',
+    },
+  });
+  assert.equal(singleNoSelection, null);
+});
+
+test('shouldAutoScrollClassicThreadOnNewMessage 在未点单封贴底收到新邮件时自动滚动到底部', () => {
+  assert.equal(
+    shouldAutoScrollClassicThreadOnNewMessage({
+      prevLatestId: 100,
+      nextLatestId: 105,
+      latestDirection: 'inbound',
+      selectedMessageId: null,
+      distFromBottom: 80,
+      stickToBottom: true,
+    }),
+    true
+  );
+  // 向上翻阅较远历史时不被强拽回底
+  assert.equal(
+    shouldAutoScrollClassicThreadOnNewMessage({
+      prevLatestId: 100,
+      nextLatestId: 105,
+      latestDirection: 'inbound',
+      selectedMessageId: null,
+      distFromBottom: 900,
+      stickToBottom: false,
+    }),
+    false
+  );
+  // 首次加载（prevLatestId=0）或无新消息（nextLatestId<=prevLatestId）不触发增量滚动
+  assert.equal(
+    shouldAutoScrollClassicThreadOnNewMessage({
+      prevLatestId: 0,
+      nextLatestId: 105,
+      latestDirection: 'inbound',
+      selectedMessageId: null,
+      distFromBottom: 0,
+      stickToBottom: true,
+    }),
+    false
+  );
+  // 本人发出的新回复无条件滚至底部
+  assert.equal(
+    shouldAutoScrollClassicThreadOnNewMessage({
+      prevLatestId: 100,
+      nextLatestId: 106,
+      latestDirection: 'outbound',
+      selectedMessageId: 90,
+      distFromBottom: 1200,
+      stickToBottom: false,
+    }),
+    true
+  );
 });
 
 import { createClassicThreadSnapshotCache } from '../src/utils/classicContactView.ts';

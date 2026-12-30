@@ -75,6 +75,9 @@ type Server struct {
 	shareLimiters map[string]*shareIPBucket
 	sharePollSem  *semaphore.Weighted
 
+	cfInboundRateMu sync.Mutex
+	cfInboundRates  map[string]*cfInboundRateBucket
+
 	sseWatchMu       sync.Mutex
 	sseClientCount   int
 	sseWatchActive   bool
@@ -370,6 +373,13 @@ func (s *Server) Handler() http.Handler {
 		// 免密只读临时分享单页与公开只读 Feed 走独立 Bearer 令牌校验，豁免主站 RequireAuth / AllowLAN / AccessPIN
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 			(r.URL.Path == "/s" || strings.HasPrefix(r.URL.Path, "/s/") || r.URL.Path == "/api/share/v1/feed") {
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+
+		// 日历订阅公开 .ics 订阅地址仅接受 GET/HEAD，由 handlePublicCalendarICS 独立常数时间校验令牌
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			strings.HasPrefix(r.URL.Path, "/cal/") && strings.HasSuffix(r.URL.Path, ".ics") {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
@@ -1079,6 +1089,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/settings/pairing", s.handleCreatePairing)
 	s.mux.HandleFunc("POST /api/settings/revoke-sessions", s.handleRevokeSessions)
 	s.mux.HandleFunc("POST /api/settings/api-token", s.handleGenerateAPIToken)
+	s.mux.HandleFunc("POST /api/settings/cf-inbound/rotate-secret", s.handleCFInboundRotateSecret)
+	s.mux.HandleFunc("POST /api/settings/cf-inbound/account", s.handleCFInboundBindAccount)
+	s.mux.HandleFunc("POST /api/settings/calendar-feed/rotate", s.handleRotateCalendarFeedToken)
 	if !config.IsLite {
 		s.mux.HandleFunc("POST /api/settings/totp/setup", s.handleTOTPSetup)
 		s.mux.HandleFunc("POST /api/settings/totp/enable", s.handleTOTPEnable)
@@ -1095,6 +1108,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/system/power-mode", s.handleSetPowerMode)
 	s.mux.HandleFunc("GET /api/system/update/config", s.handleGetUpdateConfig)
 	s.mux.HandleFunc("PUT /api/system/update/config", s.handleSaveUpdateConfig)
+	s.mux.HandleFunc("POST /api/system/update/check", s.handleCheckUpdate)
+	s.mux.HandleFunc("POST /api/system/update/stage", s.handleStageUpdate)
+	s.mux.HandleFunc("POST /api/system/update/apply", s.handleApplyUpdate)
 
 	s.mux.HandleFunc("GET /api/accounts", s.handleListAccounts)
 	s.mux.HandleFunc("POST /api/accounts", s.handleCreateAccount)
@@ -1126,6 +1142,8 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/messages", s.handleListMessages)
 	s.mux.HandleFunc("POST /api/messages/actions", s.handleMessageActions)
+	s.mux.HandleFunc("PUT /api/messages/{id}/snooze", s.handleSnoozeMessage)
+	s.mux.HandleFunc("DELETE /api/messages/{id}/snooze", s.handleClearMessageSnooze)
 	s.mux.HandleFunc("POST /api/messages/unsubscribe-batch", s.handleUnsubscribeBatch)
 	s.mux.HandleFunc("POST /api/messages/{id}/unsubscribe", s.handleUnsubscribeMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
@@ -1134,6 +1152,19 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/messages/batch-eml", s.handleBatchExportMessagesEML)
 	s.mux.HandleFunc("GET /api/messages/{id}/attachments/{attId}", s.handleDownloadAttachment)
 	s.mux.HandleFunc("POST /api/attachments/batch-download", s.handleBatchDownloadAttachments)
+
+	s.mux.HandleFunc("GET /api/tasks", s.handleListTasks)
+	s.mux.HandleFunc("POST /api/tasks", s.handleCreateTask)
+	s.mux.HandleFunc("PATCH /api/tasks/{id}", s.handleUpdateTask)
+	s.mux.HandleFunc("DELETE /api/tasks/{id}", s.handleDeleteTask)
+
+	s.mux.HandleFunc("GET /api/calendar/events", s.handleListCalendarEvents)
+	s.mux.HandleFunc("POST /api/calendar/events", s.handleCreateCalendarEvent)
+	s.mux.HandleFunc("PATCH /api/calendar/events/{id}", s.handleUpdateCalendarEvent)
+	s.mux.HandleFunc("DELETE /api/calendar/events/{id}", s.handleDeleteCalendarEvent)
+	s.mux.HandleFunc("POST /api/calendar/events/{id}/rsvp", s.handleCalendarRSVP)
+	s.mux.HandleFunc("GET /api/calendar/events/{id}/download.ics", s.handleDownloadCalendarEventICS)
+	s.mux.HandleFunc("GET /cal/{token}", s.handlePublicCalendarICS)
 
 	// 类 TG 对话/频道聚合只读看信接口（Lite 与 Full 双版本内置核心特色）
 	s.mux.HandleFunc("GET /api/tg/threads", s.handleTGThreads)
@@ -1149,12 +1180,9 @@ func (s *Server) registerRoutes() {
 
 	s.registerFullEditionRoutes()
 
-	s.mux.HandleFunc("POST /api/outbox", s.handleEnqueueOutbox)
-	s.mux.HandleFunc("GET /api/outbox", s.handleListOutbox)
-	s.mux.HandleFunc("POST /api/outbox/{id}/cancel", s.handleCancelOutbox)
-
 	s.mux.HandleFunc("GET /api/v1/otp/latest", s.handleAutomationLatestOTP)
 	s.mux.HandleFunc("GET /api/v1/messages", s.handleAutomationListMessages)
+	s.mux.HandleFunc("POST /api/v1/inbound/cf-email", s.handleCFInboundEmail)
 	s.mux.HandleFunc("GET /api/tg/otp-bot/audit", s.handleOTPBotAudit)
 	s.mux.HandleFunc("POST /api/tg/otp-bot/interact", s.handleTGOTPBotInteract)
 

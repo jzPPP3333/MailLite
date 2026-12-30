@@ -22,6 +22,7 @@
 <p>
   <a href="#功能">功能</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#纯收件版-maillite-onlyin">纯收件版 OnlyIn</a> ·
   <a href="#接码-api">接码 API</a> ·
   <a href="#参考">参考</a> ·
   <a href="CHANGELOG.md">更新日志</a>
@@ -44,14 +45,16 @@
 
 </div>
 
-MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务端编译后为约 16～17 MB 的纯 Go 单文件（内嵌预压缩 React 前端与 SQLite FTS5 索引），支持 `IMAP` 与 `Microsoft Graph` 增量同步，另提供 Wails v3 三端桌面客户端与 Docker 镜像，所有凭据与邮件均加密保存在本地。
+MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务端编译为单个纯 Go 可执行文件（内嵌预压缩 React 前端与 SQLite FTS5 索引，无需额外运行时依赖），支持 `IMAP`、`Microsoft Graph` 增量同步与 `Cloudflare Email Routing` 实时入站，另提供 Wails v3 三端桌面客户端与 Docker 镜像，所有凭据与邮件均加密保存在本地。
+
+本仓库同时维护只收不发的 **`MailLite OnlyIn`** 纯收件轨道（标签 `onlyin-v*`，详见 [纯收件版说明](#纯收件版-maillite-onlyin) 与 [EDITIONS.md](EDITIONS.md)），在编译期物理剔除全部发信、在线翻译与外部推送模块，仅保留 GitHub 官方源验签自动更新。
 
 ---
 
 ## 功能
 
-- **双视图与发信控制**：`/` 三栏与 `/tg` 对话视图随时切换，双视图顶栏均常驻当前范围一键已读；支持收件/已发/垃圾分箱、多发件别名与独立外部 SMTP、5 秒撤回发信、定时发送及 5 秒撤销删除。
-- **多协议与百号治理**：支持 `IMAP`、`Microsoft Graph` 及 Google / Microsoft 原生 OAuth2 自动续期；提供多元组粘贴拆列、错峰批量验活、零落盘无痕快查与百号内联筛选。
+- **双视图、行动中心与发信控制**：`/` 三栏与 `/tg` 对话视图随时切换，内置稍后处理、邮件转待办、`.ics` 日程与 `/tg` 行动助手 Bot，并支持多发件别名、独立 SMTP、5 秒撤回与定时发送。
+- **多协议、Cloudflare 入站与百号治理**：支持 `IMAP`、`Microsoft Graph`、Google / Microsoft OAuth2 与 Cloudflare Email Routing 实时入站，提供多元组粘贴拆列、错峰验活与无痕快查。
 - **全文、算子与正则检索**：内置邮件与附件名 FTS5 检索，支持 `from:` / `to:` / `has:` / `is:` / `filename:` 等搜索算子、RE2 正则匹配、常用搜索保存与 `?` 速查面板。
 - **本地隐私与反追踪**：纯本地正则提取 4～8 位验证码与确认链接，不接入大模型 SDK；HTML 隔离清洗、单账号代理拉取外链图并剥离追踪参数，支持 DKIM 校验一键退订、`/s#token` 免密只读分享与 `.mlbak` 加密备份。
 - **桌面端与多渠道通知**：桌面端支持 `Local`、`Attach` 与 `Remote`（连接 NAS/Docker）实时切换及托盘拷码；支持扫码 PWA、NTFY、HMAC Webhook、Bark、Telegram Bot、免打扰时段与脱敏接码 API。
@@ -86,7 +89,7 @@ brew install maillite && brew services start maillite
 <summary>手动安装与自更新</summary>
 
 ```bash
-tar -xzf maillite-full-v1.3.23-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.24-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # 默认监听 18888（仅允许本机回环直连）
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent：install | status | uninstall
@@ -112,7 +115,7 @@ MAILBOX_ACCESS_PIN="你的口令" docker compose up -d
 
 1. 仅监听本机回环并开启口令验证（Docker 用 `-p 127.0.0.1:18888:18888`；CLI 加 `--host 127.0.0.1 --require-auth` 并设 `MAILBOX_ACCESS_PIN`），公网暴露建议启用 TOTP 两步验证。
 2. 服务端自动校验 Cloudflare 边缘网段与可信转发头，连续输错 5 次仅冷却对应公网 IP 10 分钟；也可配置 `MAILLITE_TRUSTED_PROXY_CIDRS` 与 `MAILLITE_PROXY_SECRET` 接入 Authelia / Authentik 等 ForwardAuth 免密登录。
-3. `/api/events` 内置 20 秒心跳；若外层套了 Cloudflare Access，请将 `/manifest.webmanifest`、`/tg-manifest.webmanifest`、`/icon*`、`/tg-icon*` 设为 `Bypass`。
+3. `/api/events` 内置 20 秒心跳；如需使用 Cloudflare Tunnel / Access 部署或接入 Email Routing 实时入站，见 [docs/cloudflare-deploy.md](docs/cloudflare-deploy.md)（若套用 Access，请将 `/manifest.webmanifest`、`/tg-manifest.webmanifest`、`/icon*`、`/tg-icon*` 设为 `Bypass`）。
 
 </details>
 
@@ -121,9 +124,12 @@ MAILBOX_ACCESS_PIN="你的口令" docker compose up -d
 
 ```bash
 # CLI 与服务端（Go 1.26+ & Node.js 20+，CGO_ENABLED=0）
-make build              # 构建 bin/mailbox-hub 单文件
-make test               # 运行 Go -race 竞态与安全单测
-make release            # 交叉编译 5 个跨平台 CLI 单文件到 dist/
+make build              # 构建 Full 完整版单文件 bin/mailbox-hub
+make build-lite         # 构建 OnlyIn 纯收件版单文件 bin/mailbox-hub-lite
+make test               # 运行 Full 版 Go -race 竞态与安全单测
+make test-lite          # 运行 OnlyIn 版 Go -race 竞态与安全单测
+make release            # 交叉编译 5 个跨平台 Full CLI 单文件到 dist/
+make release-onlyin     # 交叉编译 5 个跨平台 OnlyIn CLI 单文件到 dist/
 
 # Wails v3 桌面端
 make desktop-dmg                                      # macOS .app 与 .dmg
@@ -132,6 +138,29 @@ make desktop-dmg                                      # macOS .app 与 .dmg
 ```
 
 </details>
+
+---
+
+## 纯收件版（MailLite OnlyIn）
+
+原独立仓库 `maillite-onlyin` 已迁回本仓库，通过独立前缀标签 `onlyin-v*`（`--latest=false`，不覆盖完整版 `Latest`）同仓双轨发布，既共享底层 `IMAP IDLE`、SQLite 检索与界面改进，又保持独立发版节奏。
+
+- **编译期物理剔除**：通过 `-tags lite` 与 `VITE_EDITION=lite` 剔除发信、待发队列、在线翻译、外部推送与 TOTP，仅保留 GitHub 官方源验签自动更新（默认关闭，不接第三方镜像）。
+- **自动零外联审计**：CI 对每个 `maillite-onlyin-*` 二进制执行 `strings` 符号校验，并随 Release 附带已物理移除全部 `!lite` 源码文件的归档 `maillite-onlyin-*-source.tar.gz`。
+- **完整差异与更新记录**：功能对照与三层代码边界见 [EDITIONS.md](EDITIONS.md)，独立变更日志见 [CHANGELOG.onlyin.md](CHANGELOG.onlyin.md)。
+
+| 获取方式 | 命令或安装包 |
+| --- | --- |
+| **桌面端** | 前往 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) 选取 `onlyin-v*` 标签下的 `MailLite-OnlyIn-*` 安装包 |
+| **一键安装（macOS / Linux）** | `curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh \| sh` |
+| **Homebrew** | `brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite && brew install maillite-onlyin` |
+| **Docker / GHCR** | `ghcr.io/jzppp3333/maillite:onlyin`（多架构，同步镜像至 `ghcr.io/jzppp3333/maillite-onlyin:latest`） |
+
+```bash
+# 本地编译纯收件版并核验零外联符号
+make build-lite
+strings ./bin/mailbox-hub-lite | grep -E "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)" || echo "CLEAN"
+```
 
 ---
 
@@ -236,4 +265,4 @@ curl -s -H "Authorization: Bearer mht_你的只读令牌" \
 
 ## 协议
 
-感谢 [LINUX DO 社区](https://linux.do/) 的交流与支持；无发信与外联模块的只读衍生版对比见 [EDITIONS.md](EDITIONS.md)。本项目基于 [MIT License](LICENSE) 发布。
+感谢 [LINUX DO 社区](https://linux.do/) 的交流与支持；完整版与纯收件轨道（`onlyin-v*`）差异见 [EDITIONS.md](EDITIONS.md) 与 [CHANGELOG.onlyin.md](CHANGELOG.onlyin.md)。本项目基于 [MIT License](LICENSE) 发布。

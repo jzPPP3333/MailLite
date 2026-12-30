@@ -65,6 +65,23 @@ func TestUpdateConfigPersistenceAndSettingsPreservation(t *testing.T) {
 		if customRec.Code != http.StatusBadRequest {
 			t.Fatalf("lite edition should reject custom mirror sources, got %d %s", customRec.Code, customRec.Body.String())
 		}
+		// Lite 版允许开启官方源后台自动下载更新
+		autoBody := `{"source_id":"github","auto_update":true}`
+		autoReq := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:18891/api/system/update/config", bytes.NewBufferString(autoBody))
+		autoReq.RemoteAddr = "127.0.0.1:51004"
+		autoRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(autoRec, autoReq)
+		if autoRec.Code != http.StatusOK {
+			t.Fatalf("lite edition should persist auto_update=true on official github source, got %d %s", autoRec.Code, autoRec.Body.String())
+		}
+		var liteSaved struct {
+			SourceID   string `json:"source_id"`
+			AutoUpdate bool   `json:"auto_update"`
+		}
+		_ = json.Unmarshal(autoRec.Body.Bytes(), &liteSaved)
+		if liteSaved.SourceID != updater.SourceIDGitHub || !liteSaved.AutoUpdate {
+			t.Fatalf("unexpected lite auto_update save result: %+v", liteSaved)
+		}
 		return
 	}
 	if len(initResp.Sources) < 2 {

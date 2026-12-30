@@ -189,14 +189,15 @@ type ChatMessageQuery struct {
 
 // TGThreadsBundle 封装 GET /api/tg/threads 所需的完整聚合视图结果
 type TGThreadsBundle struct {
-	Mode           string           `json:"mode"`
-	Senders        []SenderThread   `json:"senders,omitempty"`
-	Channels       []ChannelThread  `json:"channels,omitempty"`
-	Total          int              `json:"total"`
-	OTPBot         OTPBotSummary    `json:"otp_bot"`
-	Archived       ArchivedSummary  `json:"archived"`
-	CategoryCounts CategoryCounts   `json:"category_counts"`
-	CustomFolders  []TGCustomFolder `json:"custom_folders"`
+	Mode            string           `json:"mode"`
+	Senders         []SenderThread   `json:"senders,omitempty"`
+	Channels        []ChannelThread  `json:"channels,omitempty"`
+	Total           int              `json:"total"`
+	OTPBot          OTPBotSummary    `json:"otp_bot"`
+	Archived        ArchivedSummary  `json:"archived"`
+	CategoryCounts  CategoryCounts   `json:"category_counts"`
+	CustomFolders   []TGCustomFolder `json:"custom_folders"`
+	TriageCleanable *int             `json:"triage_cleanable,omitempty"`
 }
 
 // UpdateSenderPrefsBatch 批量更新联系人的置顶、静音、归档或手动分类覆盖状态
