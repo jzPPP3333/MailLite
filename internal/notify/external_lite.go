@@ -59,3 +59,29 @@ func SendTelegramBotNotifications(_ context.Context, _ []store.MessageSummary, _
 func SyncTelegramBotCommands(_ context.Context, _ TGBotConfig) error {
 	return nil
 }
+
+// NtfyConfig 保持结构体定义兼容（Lite 版不包含任何外部 NTFY HTTP 推送实现）
+type NtfyConfig struct {
+	Enabled  bool
+	URL      string
+	Token    string
+	OnlyOTP  bool
+	ProxyURL string
+}
+
+// WebhookConfig 保持结构体定义兼容（Lite 版不包含任何外部 Webhook HTTP 推送实现）
+type WebhookConfig struct {
+	Enabled  bool
+	URL      string
+	Secret   string
+	OnlyOTP  bool
+	ProxyURL string
+}
+
+func SendNtfyNotifications(_ context.Context, _ []store.MessageSummary, _ NtfyConfig) error {
+	return nil
+}
+
+func SendWebhookNotifications(_ context.Context, _ []store.MessageSummary, _ WebhookConfig) error {
+	return nil
+}

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import {
   Archive, ArrowDown, ArrowUp, Ban, BellOff, Bug, Check, CheckSquare, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Folder, FolderPlus, HelpCircle,
-  KeyRound, Lightbulb, Loader2, Mail, MailOpen, MoreHorizontal, Paperclip,
+  CalendarPlus, Clock, KeyRound, Lightbulb, ListTodo, Loader2, Mail, MailOpen, MoreHorizontal, Paperclip,
   ShieldCheck, Sparkles, Square, Star, Trash2, X,
 } from 'lucide-react';
 import {
@@ -18,6 +18,8 @@ import { ToggleableTimestamp } from '../components/ToggleableTimestamp';
 import { SenderAvatar } from '../components/SenderAvatar';
 import { WallpaperStage } from '../components/WallpaperStage';
 import { EmptyStageMood } from '../components/EmptyStageMood';
+import { ActionSnoozePopover } from '../components/actions/ActionSnoozePopover';
+import { buildTaskTitleFromMessage, computeDefaultCalendarSlot } from '../utils/actionsHelpers';
 import {
   filterVisibleMessageAttachments,
   resolveBubbleTextShellState,
@@ -270,6 +272,7 @@ interface TelegramBubbleStreamProps {
   ) => Promise<void>;
   onBatchAddSendersToFolder?: (folderId: number, senderKeys: string[]) => Promise<void>;
   onQuickToast?: (text: string) => void;
+  onActionsChanged?: () => void;
   dismissSelectionNonce?: number;
   onSelectionModeChange?: (active: boolean) => void;
 }
@@ -293,11 +296,104 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     onBatchSenderPrefs,
     onBatchAddSendersToFolder,
     onQuickToast,
+    onActionsChanged,
     dismissSelectionNonce = 0,
     onSelectionModeChange,
   } = props;
 
   const { tr, lang } = useI18n();
+
+  const [actionSnoozeMsg, setActionSnoozeMsg] = useState<ChatBubbleMessage | null>(null);
+  const notifyActionsChanged = useCallback(() => {
+    onActionsChanged?.();
+  }, [onActionsChanged]);
+  const handleBubbleConvertToTask = useCallback(
+    async (msg: ChatBubbleMessage) => {
+      try {
+        await api.createTask({
+          message_id: msg.id,
+          title: buildTaskTitleFromMessage(msg.subject || ''),
+        });
+        onQuickToast?.(tr('已转为待办', 'Converted to task'));
+        notifyActionsChanged();
+      } catch (err) {
+        onQuickToast?.(
+          err instanceof Error && err.message
+            ? err.message
+            : tr('转为待办失败', 'Failed to convert to task')
+        );
+      }
+    },
+    [notifyActionsChanged, onQuickToast, tr]
+  );
+  const handleBubbleAddToCalendar = useCallback(
+    async (msg: ChatBubbleMessage) => {
+      try {
+        const slot = computeDefaultCalendarSlot(Date.now());
+        await api.createCalendarEvent({
+          message_id: msg.id,
+          title: buildTaskTitleFromMessage(msg.subject || ''),
+          start_at: slot.start_at,
+          end_at: slot.end_at,
+        });
+        onQuickToast?.(tr('已加入日程', 'Added to calendar'));
+        notifyActionsChanged();
+      } catch (err) {
+        onQuickToast?.(
+          err instanceof Error && err.message
+            ? err.message
+            : tr('加入日程失败', 'Failed to add to calendar')
+        );
+      }
+    },
+    [notifyActionsChanged, onQuickToast, tr]
+  );
+  const renderBubbleQuickActions = (msg: ChatBubbleMessage) => (
+    <span className="inline-flex items-center gap-0.5 shrink-0">
+      <button
+        type="button"
+        data-bubble-action="snooze"
+        title={tr('稍后处理 (H)', 'Snooze (H)')}
+        aria-label={tr('稍后处理', 'Snooze')}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setActionSnoozeMsg(msg);
+        }}
+        className="p-1 rounded-lg text-[#8e8e93] hover:text-amber-700 hover:bg-amber-500/12 dark:text-tg-subtle dark:hover:text-amber-300 dark:hover:bg-amber-500/15 transition-colors cursor-pointer"
+      >
+        <Clock className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        data-bubble-action="task"
+        title={tr('转为待办 (T)', 'Convert to task (T)')}
+        aria-label={tr('转为待办', 'Convert to task')}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void handleBubbleConvertToTask(msg);
+        }}
+        className="p-1 rounded-lg text-[#8e8e93] hover:text-sky-700 hover:bg-sky-500/12 dark:text-tg-subtle dark:hover:text-sky-300 dark:hover:bg-sky-500/15 transition-colors cursor-pointer"
+      >
+        <ListTodo className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        data-bubble-action="calendar"
+        title={tr('加入日程', 'Add to calendar')}
+        aria-label={tr('加入日程', 'Add to calendar')}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void handleBubbleAddToCalendar(msg);
+        }}
+        className="p-1 rounded-lg text-[#8e8e93] hover:text-emerald-700 hover:bg-emerald-500/12 dark:text-tg-subtle dark:hover:text-emerald-300 dark:hover:bg-emerald-500/15 transition-colors cursor-pointer"
+      >
+        <CalendarPlus className="w-3.5 h-3.5" />
+      </button>
+    </span>
+  );
   const {
     defaultBodyMode,
     allowRemoteImages,
@@ -3784,6 +3880,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                             iso={msg.received_at}
                             className="text-[11px] text-[#86868b] dark:text-tg-subtle"
                           />
+                          {renderBubbleQuickActions(msg)}
                           <button
                             type="button"
                             onClick={handleOpenMenuFromButton}
@@ -4044,6 +4141,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                               : ''}
                           </span>
                         </span>
+                        <span className="hidden md:inline-flex">{renderBubbleQuickActions(msg)}</span>
                         <button
                           type="button"
                           onClick={handleOpenMenuFromButton}
@@ -4334,6 +4432,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                           </span>
                         )}
 
+                        <span className="hidden md:inline-flex">{renderBubbleQuickActions(msg)}</span>
                         <button
                           type="button"
                           onClick={handleOpenMenuFromButton}
@@ -4522,6 +4621,21 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           />
         )}
       </div>
+
+      {actionSnoozeMsg && (
+        <ActionSnoozePopover
+          open={Boolean(actionSnoozeMsg)}
+          messageId={actionSnoozeMsg.id}
+          messageSubject={actionSnoozeMsg.subject}
+          onClose={() => setActionSnoozeMsg(null)}
+          onDone={() => {
+            setActionSnoozeMsg(null);
+            onQuickToast?.(tr('已稍后处理', 'Snoozed'));
+            notifyActionsChanged();
+          }}
+          onError={(msg) => onQuickToast?.(msg)}
+        />
+      )}
 
       {bubbleCtxMenu && (
         <TelegramMessageContextMenu

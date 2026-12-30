@@ -56,6 +56,16 @@ const SHORTCUT_ROWS: ShortcutRow[] = [
     en: 'Toggle read / unread on the current email',
   },
   {
+    keys: ['H'],
+    zh: '为当前邮件打开「稍后处理」改期弹层',
+    en: 'Snooze the current email (open snooze picker)',
+  },
+  {
+    keys: ['T'],
+    zh: '将当前邮件转为待办',
+    en: 'Convert the current email to a task',
+  },
+  {
     keys: ['C', 'R', 'A', 'F'],
     zh: '写信 / 回复 / 全部回复 / 转发（完整版）',
     en: 'Compose / Reply / Reply All / Forward (Full edition)',

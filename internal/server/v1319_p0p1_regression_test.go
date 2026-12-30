@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/store"
 )
 
@@ -83,6 +84,9 @@ func TestForwardAuthProtectsManagementEndpoints(t *testing.T) {
 }
 
 func TestRequireRemoteAdminAuthWithTOTPOnlyChecksCookie(t *testing.T) {
+	if config.IsLite {
+		t.Skip("Lite 纯收件版不启用 TOTP 动态口令鉴权")
+	}
 	t.Setenv("MAILLITE_TRUSTED_PROXY_CIDRS", "")
 	t.Setenv("MAILLITE_PROXY_SECRET", "")
 	t.Setenv("MAILLITE_SSO_USER_HEADER", "")

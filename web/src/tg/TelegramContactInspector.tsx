@@ -18,6 +18,11 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Clock,
+  Video,
+  MapPin,
+  AlertTriangle,
+  ListTodo,
   Mail,
   PanelRight,
   Paperclip,
@@ -36,8 +41,10 @@ import {
   copyText,
   type Account,
   type Attachment,
+  type CalendarEventItem,
   type ChatBubbleMessage,
   type SenderThread,
+  type TaskItem,
   type TGCustomFolder,
   type TGPrefAction,
   type TGSceneKey,
@@ -93,6 +100,14 @@ import {
   resolveAccountCompactLabel,
 } from '../utils/tgViewSwitchState';
 import { CompactAccountLabelText } from '../components/CompactAccountLabelText';
+import {
+  formatUnixDateTime,
+  formatUnixTimeRange,
+  isSafeMeetingUrl,
+  resolveRSVPStatus,
+  rsvpStatusLabel,
+  subscribeActionsChanged,
+} from '../utils/actionsHelpers';
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import {
@@ -110,6 +125,200 @@ import {
   inferLocalSenderScene,
   isSafeHttpUrl,
 } from './tgUtils';
+
+interface ContactActionInsightsProps {
+  senderKey: string;
+  titleClassName: string;
+  rowClassName: string;
+}
+
+/** 右侧联系人抽屉「与 TA 相关的待办与会议」区块：按 sender_key 拉取并支持原地完成与 RSVP */
+const ContactActionInsights: React.FC<ContactActionInsightsProps> = ({
+  senderKey,
+  titleClassName,
+  rowClassName,
+}) => {
+  const { tr } = useI18n();
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [events, setEvents] = useState<CalendarEventItem[]>([]);
+  const [tick, setTick] = useState(0);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeActionsChanged(() => setTick((v) => v + 1));
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    const key = senderKey.trim();
+    if (!key) {
+      setTasks([]);
+      setEvents([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      api.listTasks({ sender_key: key, status: 'all' }).catch(() => ({ items: [] as TaskItem[], total: 0 })),
+      api.listCalendarEvents({ sender_key: key }).catch(() => ({ items: [] as CalendarEventItem[], total: 0 })),
+    ]).then(([taskRes, evRes]) => {
+      if (cancelled) return;
+      setTasks(Array.isArray(taskRes.items) ? taskRes.items : []);
+      setEvents(Array.isArray(evRes.items) ? evRes.items : []);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [senderKey, tick]);
+
+  const openTasks = useMemo(() => tasks.filter((t) => t.status !== 'done'), [tasks]);
+
+  const toggleTask = async (task: TaskItem) => {
+    if (busyKey) return;
+    setBusyKey(`task:${task.id}`);
+    try {
+      await api.updateTask(task.id, { status: 'done' });
+      setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: 'done' } : t)));
+      setTick((v) => v + 1);
+    } catch {
+      // keep old state
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRsvp = async (
+    ev: CalendarEventItem,
+    status: 'accepted' | 'tentative' | 'declined'
+  ) => {
+    if (busyKey) return;
+    setBusyKey(`ev:${ev.id}`);
+    try {
+      const res = await api.rsvpCalendarEvent(ev.id, status);
+      if (res?.event) {
+        setEvents((prev) => prev.map((x) => (x.id === ev.id ? res.event : x)));
+      }
+      setTick((v) => v + 1);
+    } catch {
+      // keep old state
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const total = openTasks.length + events.length;
+
+  return (
+    <div data-inspector-contact-actions="1">
+      <div className={titleClassName}>
+        <span className="inline-flex items-center gap-1.5">
+          <ListTodo className="w-3 h-3" />
+          <span>{tr('与 TA 相关的待办与会议', 'Tasks & Meetings with Them')}</span>
+        </span>
+        <span className="tabular-nums">{total}</span>
+      </div>
+      <div className="space-y-1.5">
+        {total === 0 && (
+          <div className="px-1 text-[11px] text-[#86868b] dark:text-tg-subtle">
+            {tr('暂无未完成待办或关联日程', 'No open tasks or related events')}
+          </div>
+        )}
+        {openTasks.map((task) => {
+          const busy = busyKey === `task:${task.id}`;
+          return (
+            <div key={`ins-t-${task.id}`} className={`${rowClassName} flex items-start gap-2`}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void toggleTask(task)}
+                title={tr('勾选完成', 'Complete task')}
+                className="mt-0.5 shrink-0 w-4 h-4 rounded-full border-[1.5px] border-[#8e8e93] dark:border-tg-muted hover:border-emerald-500 hover:text-emerald-600 dark:hover:border-emerald-400 dark:hover:text-emerald-400 flex items-center justify-center cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-2.5 h-2.5 opacity-0" />
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
+                  {task.title}
+                </div>
+                {task.due_at ? (
+                  <div className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] text-[#86868b] dark:text-tg-subtle tabular-nums">
+                    <Clock className="w-2.5 h-2.5" />
+                    {formatUnixDateTime(task.due_at)}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+        {events.map((ev) => {
+          const rsvp = resolveRSVPStatus(ev.rsvp_status);
+          const busy = busyKey === `ev:${ev.id}`;
+          const hasConflict = Array.isArray(ev.conflicts) && ev.conflicts.length > 0;
+          return (
+            <div key={`ins-e-${ev.id}`} className={`${rowClassName} space-y-1`}>
+              <div className="flex items-start justify-between gap-1.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#1d1d1f] dark:text-tg-text leading-snug break-words">
+                    {ev.title}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-[#86868b] dark:text-tg-subtle">
+                    <span className="inline-flex items-center gap-1 tabular-nums">
+                      <CalendarDays className="w-2.5 h-2.5" />
+                      {formatUnixDateTime(ev.start_at).split(' ')[0]}{' '}
+                      {formatUnixTimeRange(ev.start_at, ev.end_at)}
+                    </span>
+                    {ev.location ? (
+                      <span className="inline-flex items-center gap-0.5 max-w-[120px] truncate">
+                        <MapPin className="w-2.5 h-2.5 shrink-0" />
+                        {ev.location}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <span className="shrink-0 text-[10px] font-semibold text-[#6B6963] dark:text-tg-muted">
+                  {rsvpStatusLabel(rsvp, false)}
+                </span>
+              </div>
+              {hasConflict && (
+                <div className="inline-flex items-center gap-1 text-[10px] text-rose-600 dark:text-rose-300">
+                  <AlertTriangle className="w-2.5 h-2.5" />
+                  <span>{tr('时间冲突', 'Conflict')}</span>
+                </div>
+              )}
+              <div className="flex items-center flex-wrap gap-1">
+                {(['accepted', 'tentative', 'declined'] as const).map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRsvp(ev, opt)}
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      rsvp === opt
+                        ? 'bg-[#1C1B19] text-white dark:bg-[#ECEAE3] dark:text-[#141416]'
+                        : 'bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[#4B4944] dark:text-tg-muted'
+                    }`}
+                  >
+                    {rsvpStatusLabel(opt, false)}
+                  </button>
+                ))}
+                {isSafeMeetingUrl(ev.meeting_url) && (
+                  <a
+                    href={ev.meeting_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-semibold"
+                  >
+                    <Video className="w-2.5 h-2.5" />
+                    {tr('入会', 'Join')}
+                  </a>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
 
 interface TelegramContactInspectorProps {
   open: boolean;
@@ -1301,6 +1510,15 @@ export const TelegramContactInspector: React.FC<
               </div>
             </div>
           )}
+
+        {/* 与 TA 相关的待办与会议（按当前 sender_key 拉取，支持原地完成 / RSVP / 一键入会） */}
+        {displayChat.kind === 'sender' && displayChat.senderKey && (
+          <ContactActionInsights
+            senderKey={displayChat.senderKey}
+            titleClassName={sectionTitleCls}
+            rowClassName={accentRowCls}
+          />
+        )}
 
         {/* 对标 ChatInbox 右栏「关于」与分类归属卡片 */}
         <div>

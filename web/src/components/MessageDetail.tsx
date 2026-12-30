@@ -23,6 +23,9 @@ import {
   Forward,
   Sun,
   Moon,
+  Clock,
+  ListTodo,
+  CalendarPlus,
 } from 'lucide-react';
 import {
   api,
@@ -36,6 +39,7 @@ import { IS_LITE_EDITION } from '../edition';
 import { useAnimeSlidingPill } from '../hooks/useAnimeMotion';
 import { buildMailSandboxUrl } from '../hooks/useMailSandboxUrl';
 import { useI18n } from '../i18n';
+import { MessageActionBanner } from './actions/MessageActionBanner';
 import {
   handleRawMessageExportClick,
   useIsHostApp,
@@ -116,6 +120,16 @@ interface MessageDetailProps {
     senderAddress: string;
   }) => void;
   onUnblockSender?: (senderKey: string) => void;
+  /** 打开「稍后处理」改期弹层 */
+  onOpenSnooze?: (messageId: number) => void;
+  /** 取消稍后处理并立即回流 */
+  onClearSnooze?: (messageId: number) => void | Promise<void>;
+  /** 将当前邮件一键转为待办 (T) */
+  onConvertToTask?: (messageId: number) => void;
+  /** 将当前邮件一键加入日程 */
+  onAddToCalendar?: (messageId: number) => void;
+  /** 外部刷新信号（SSE actions_changed / 局部操作后自增） */
+  actionRefreshTick?: number;
   onTranslationUpdated?: (messageId: number, patch: MailTranslationPatch) => void;
   detailViewMode?: ClassicDetailViewMode;
   onChangeDetailViewMode?: (mode: ClassicDetailViewMode) => void;
@@ -143,6 +157,11 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   onForward,
   onViewContactMessages,
   onUnblockSender,
+  onOpenSnooze,
+  onClearSnooze,
+  onConvertToTask,
+  onAddToCalendar,
+  actionRefreshTick = 0,
   onTranslationUpdated,
   detailViewMode = 'single',
   onChangeDetailViewMode,
@@ -839,6 +858,66 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                           <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle">
                             F
                           </kbd>
+                        </button>
+                      )}
+                    </div>
+                    <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                  </>
+                )}
+
+                {/* 行动快捷：稍后处理 (H) / 转为待办 (T) / 加入日程 */}
+                {detail && (onOpenSnooze || onConvertToTask || onAddToCalendar) && (
+                  <>
+                    <div className="space-y-0.5">
+                      {onOpenSnooze && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onOpenSnooze(detail.id);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <Clock className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
+                            <span>{tr('稍后处理', 'Snooze')}</span>
+                          </span>
+                          <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle">
+                            H
+                          </kbd>
+                        </button>
+                      )}
+                      {onConvertToTask && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onConvertToTask(detail.id);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <ListTodo className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
+                            <span>{tr('转为待办', 'Convert to task')}</span>
+                          </span>
+                          <kbd className="text-[10px] font-mono text-slate-400 dark:text-tg-subtle">
+                            T
+                          </kbd>
+                        </button>
+                      )}
+                      {onAddToCalendar && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onAddToCalendar(detail.id);
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <CalendarPlus className="w-3.5 h-3.5 text-slate-500 dark:text-tg-muted" />
+                            <span>{tr('加入日程', 'Add to calendar')}</span>
+                          </span>
                         </button>
                       )}
                     </div>
@@ -1691,6 +1770,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           </div>
         );
       })()}
+
+      {/* 正文顶部行动状态横幅：稍后处理 / 关联待办 / 关联日程与会议 */}
+      <MessageActionBanner
+        messageId={activeMail?.id ?? null}
+        snoozedUntil={(activeMail as MessageSummary | null)?.snoozed_until}
+        snoozeNote={(activeMail as MessageSummary | null)?.snooze_note}
+        refreshTick={actionRefreshTick}
+        onOpenSnooze={onOpenSnooze}
+        onClearSnooze={onClearSnooze}
+      />
 
       {/* 悬浮精装信纸 / 经典三岛正文区 */}
       <div

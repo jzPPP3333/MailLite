@@ -1,0 +1,147 @@
+name: OnlyIn Release (CLI & Stripped Source)
+
+on:
+  push:
+    tags:
+      - 'onlyin-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing OnlyIn release tag (e.g. onlyin-v1.4.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: onlyin-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  release-onlyin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout OnlyIn tag with full history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve independent OnlyIn SemVer & validate doc tone
+        id: version
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^onlyin-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "Error: Tag must match onlyin-vMAJOR.MINOR.PATCH (got: $RELEASE_TAG)" >&2
+            exit 1
+          fi
+          SEMVER="v${BASH_REMATCH[1]}"
+          echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
+          sh ./scripts/check-doc-tone.sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies & run frontend tests
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+
+      - name: Run Lite race tests & build cross-platform OnlyIn CLI binaries
+        env:
+          SEMVER: ${{ steps.version.outputs.semver }}
+          VITE_APP_VERSION: ${{ steps.version.outputs.semver }}
+        run: |
+          make web-lite
+          make test-lite
+          make release-onlyin VERSION="${SEMVER}"
+
+      - name: Audit zero non-IMAP outbound symbols, export stripped source & package archives
+        env:
+          SEMVER: ${{ steps.version.outputs.semver }}
+        shell: bash
+        run: |
+          for bin in dist/maillite-onlyin-*; do
+            if strings "$bin" | grep -Eq "(translate\.google|api\.telegram\.org|api\.day\.app|net/smtp)"; then
+              echo "ERROR: $bin contains unexpected non-IMAP outbound symbols!" >&2
+              exit 1
+            fi
+          done
+
+          SRC_SNAP_DIR="${RUNNER_TEMP}/maillite-onlyin-${SEMVER}-source"
+          python3 ./scripts/export-onlyin-source.py \
+            --src . \
+            --dst "${SRC_SNAP_DIR}" \
+            --version "${SEMVER}"
+          tar -czf "dist/maillite-onlyin-${SEMVER}-source.tar.gz" \
+            -C "${RUNNER_TEMP}" \
+            "maillite-onlyin-${SEMVER}-source"
+
+          cd dist
+          for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
+            tar -czf "maillite-onlyin-${SEMVER}-${target}.tar.gz" "maillite-onlyin-${target}"
+          done
+          zip -q "maillite-onlyin-${SEMVER}-windows-amd64.zip" maillite-onlyin-windows-amd64.exe
+          sha256sum maillite-onlyin-*.tar.gz maillite-onlyin-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Render OnlyIn Homebrew Formula & extract release notes
+        run: |
+          sh ./scripts/render-homebrew-formula-onlyin.sh "${RELEASE_TAG}" dist/SHA256SUMS.txt dist
+          sh ./scripts/extract-release-notes.sh "${RELEASE_TAG}" > dist/RELEASE_NOTES.md
+          if ! grep -Eq '^### ' dist/RELEASE_NOTES.md; then
+            echo "CHANGELOG.onlyin.md section not found for ${RELEASE_TAG}; installing git-cliff fallback..."
+            curl -fsSL https://github.com/orhun/git-cliff/releases/download/v2.8.0/git-cliff-2.8.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /tmp
+            sudo install -m 0755 /tmp/git-cliff-2.8.0/git-cliff /usr/local/bin/git-cliff
+            sh ./scripts/extract-release-notes.sh "${RELEASE_TAG}" > dist/RELEASE_NOTES.md
+          fi
+          sh ./scripts/check-doc-tone.sh dist/RELEASE_NOTES.md
+
+      - name: Publish OnlyIn GitHub Release (without overriding Full Latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEMVER: ${{ steps.version.outputs.semver }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" \
+              --latest=false \
+              --title "MailLite OnlyIn ${SEMVER}" \
+              --notes-file dist/RELEASE_NOTES.md
+          else
+            if ! gh release create "$RELEASE_TAG" \
+              --verify-tag \
+              --latest=false \
+              --title "MailLite OnlyIn ${SEMVER}" \
+              --notes-file dist/RELEASE_NOTES.md; then
+              gh release view "$RELEASE_TAG" >/dev/null 2>&1
+              gh release edit "$RELEASE_TAG" \
+                --latest=false \
+                --title "MailLite OnlyIn ${SEMVER}" \
+                --notes-file dist/RELEASE_NOTES.md
+            fi
+          fi
+          gh release upload "$RELEASE_TAG" \
+            dist/maillite-onlyin-*.tar.gz \
+            dist/maillite-onlyin-*.zip \
+            dist/SHA256SUMS.txt \
+            dist/maillite-onlyin.rb \
+            --clobber

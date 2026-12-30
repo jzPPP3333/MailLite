@@ -62,8 +62,21 @@ func TestCompareSemVerAndExpectedNames(t *testing.T) {
 		t.Fatalf("unexpected desktop upgrade command: %q", cmdDesktopFull)
 	}
 	cmdDesktopLite := BuildUpgradeCommand(InstallDesktop, "lite", "windows")
-	if cmdDesktopLite != "https://github.com/jzPPP3333/maillite-onlyin/releases/latest" {
+	if cmdDesktopLite != "https://github.com/jzPPP3333/MailLite/releases" {
 		t.Fatalf("unexpected desktop lite upgrade command: %q", cmdDesktopLite)
+	}
+	cmdStandaloneLite := BuildUpgradeCommand(InstallStandalone, "lite", "darwin")
+	if cmdStandaloneLite != "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh | sh" {
+		t.Fatalf("unexpected standalone lite upgrade command: %q", cmdStandaloneLite)
+	}
+	if got := NormalizeTag("onlyin-v1.4.0"); got != "v1.4.0" {
+		t.Fatalf("expected NormalizeTag to strip onlyin- prefix, got %q", got)
+	}
+	if got := CompareSemVer("onlyin-v1.4.0", "v1.3.23"); got != 1 {
+		t.Fatalf("expected CompareSemVer(onlyin-v1.4.0, v1.3.23) = 1, got %d", got)
+	}
+	if got := CompareSemVer("onlyin-v1.4.0", "v1.4.0"); got != 0 {
+		t.Fatalf("expected CompareSemVer(onlyin-v1.4.0, v1.4.0) = 0, got %d", got)
 	}
 }
 

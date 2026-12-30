@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, KeyRound, Pin } from 'lucide-react';
+import { Check, Copy, KeyRound, ListTodo, Pin } from 'lucide-react';
 import {
   copyText,
   type OTPBotSummary,
   type SenderThread,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
-import type { ActiveChatTarget, TGViewMode } from '../TelegramChatList';
+import type { TelegramActiveChatTarget, TGViewMode } from '../TelegramChatList';
+import type { ActionBotCountsSummary } from './TelegramChatRows';
 import { SenderAvatar } from '../../components/SenderAvatar';
 import {
   OFFICIAL_FEEDBACK_BOT_HANDLE,
@@ -38,12 +39,15 @@ interface TelegramPinnedStripProps {
   pinnedSenders: SenderThread[];
   showQuickBots?: boolean;
   showOTPQuickBot?: boolean;
+  showActionQuickBot?: boolean;
   showFeedbackBot?: boolean;
   feedbackUnreadCount?: number;
   otpBotPinned?: boolean;
+  actionBotPinned?: boolean;
+  actionBotCounts?: ActionBotCountsSummary;
   hasExpandableDialogs?: boolean;
   autoCompacted?: boolean;
-  activeChat: ActiveChatTarget | null;
+  activeChat: TelegramActiveChatTarget | null;
   open: boolean;
   /** 真实无障碍隐藏态（默认同 !open；在侧栏收起态允许与外层覆盖层分离以实现 Frame 0 同步展开） */
   ariaHidden?: boolean;
@@ -52,10 +56,11 @@ interface TelegramPinnedStripProps {
   /** 供外层 rAF 连续交接驱动器直接操作的内层根引用（与外层 PaneResizeHandle 折叠隐退严格隔离） */
   stripRootRef?: React.RefObject<HTMLDivElement | null>;
   onToggleCollapse?: () => void;
-  onSelectChat: (chat: ActiveChatTarget) => void;
-  onPrefetchChat?: (chat: ActiveChatTarget) => void;
+  onSelectChat: (chat: TelegramActiveChatTarget) => void;
+  onPrefetchChat?: (chat: TelegramActiveChatTarget) => void;
   onOpenContextMenu: (e: React.MouseEvent, thread: SenderThread) => void;
   onOpenOTPBotContextMenu?: (e: React.MouseEvent) => void;
+  onOpenActionBotContextMenu?: (e: React.MouseEvent) => void;
   onForwardVerticalWheel?: (deltaY: number) => void;
 }
 
@@ -75,9 +80,12 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
   pinnedSenders,
   showQuickBots = true,
   showOTPQuickBot,
+  showActionQuickBot,
   showFeedbackBot = false,
   feedbackUnreadCount = 0,
   otpBotPinned = true,
+  actionBotPinned = true,
+  actionBotCounts,
   autoCompacted = false,
   activeChat,
   open,
@@ -89,6 +97,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
   onPrefetchChat,
   onOpenContextMenu,
   onOpenOTPBotContextMenu,
+  onOpenActionBotContextMenu,
   onForwardVerticalWheel,
 }) => {
   const { tr } = useI18n();
@@ -151,6 +160,22 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
       otpBot.unread_count > 0 ||
       isOTPBotSelected ||
       pinnedSenders.length === 0);
+  const actionTasks = actionBotCounts?.tasks_open ?? 0;
+  const actionEvents = Math.max(
+    actionBotCounts?.upcoming_events ?? 0,
+    actionBotCounts?.upcoming_meetings ?? 0
+  );
+  const actionSnoozed = actionBotCounts?.snoozed ?? 0;
+  const actionTotalCount = actionTasks + actionEvents + actionSnoozed;
+  const isActionBotSelected = activeChat?.kind === 'action_bot';
+  const allowActionQuickBot = showActionQuickBot ?? showQuickBots;
+  const renderActionBotSlot =
+    allowActionQuickBot &&
+    (!autoCompacted ||
+      actionBotPinned ||
+      actionTotalCount > 0 ||
+      isActionBotSelected ||
+      pinnedSenders.length === 0);
   const renderFeedbackBotSlot =
     showQuickBots &&
     showFeedbackBot &&
@@ -197,6 +222,8 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
     updateFadeRight,
     viewMode,
     renderOTPBotSlot,
+    renderActionBotSlot,
+    actionTotalCount,
     renderFeedbackBotSlot,
     hasFreshOTP,
     otpBot.last_otp_code,
@@ -250,13 +277,24 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
 
   let nextSlotIdx = 0;
   const otpSlotIdx = renderOTPBotSlot ? nextSlotIdx++ : 0;
+  const actionSlotIdx = renderActionBotSlot ? nextSlotIdx++ : 0;
   const feedbackSlotIdx = renderFeedbackBotSlot ? nextSlotIdx++ : 0;
   const senderSlotBaseIdx = nextSlotIdx;
+  const lastQuickBotSlot: 'otp' | 'action' | 'feedback' | null =
+    renderFeedbackBotSlot
+      ? 'feedback'
+      : renderActionBotSlot
+      ? 'action'
+      : renderOTPBotSlot
+      ? 'otp'
+      : null;
 
   const activeStripKey = !activeChat
     ? ''
     : activeChat.kind === 'otp_bot'
     ? 'otp_bot'
+    : activeChat.kind === 'action_bot'
+    ? 'action_bot'
     : activeChat.kind === 'sender'
     ? `sender:${activeChat.senderKey}`
     : '';
@@ -295,7 +333,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
           className="tg-pinned-capsule-dock w-full h-[42px] px-2 rounded-full flex items-center gap-1.5"
         >
           {/* 胶囊领航微图钉标识（仅在下滑自动缩略态且未前置 Bot 时轻巧点题，零挤占圆圈空间） */}
-          {autoCompacted && !renderOTPBotSlot && !renderFeedbackBotSlot && (
+          {autoCompacted && !renderOTPBotSlot && !renderActionBotSlot && !renderFeedbackBotSlot && (
             <span
               aria-hidden="true"
               className="pl-0.5 pr-0.5 text-tg-accent/80 dark:text-tg-accent-soft/85 shrink-0 flex items-center"
@@ -396,7 +434,7 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                   </button>
                 )}
 
-                {!renderFeedbackBotSlot &&
+                {lastQuickBotSlot === 'otp' &&
                   viewMode === 'sender' &&
                   visiblePinnedSenders.length > 0 && (
                     <span className="w-px h-4 bg-black/[0.09] dark:bg-white/[0.11] ml-0.5" />
@@ -404,7 +442,71 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
               </div>
             )}
 
-            {/* 快捷圆圈槽位 2：MailLite 官方反馈 Bot */}
+            {/* 快捷圆圈槽位 2：行动助手 Bot（待办 / 日程 / 会议 / 稍后处理） */}
+            {renderActionBotSlot && (
+              <div
+                data-tg-strip-selected={isActionBotSelected ? '1' : undefined}
+                style={{ '--slot-idx': actionSlotIdx } as React.CSSProperties}
+                className="tg-pinned-slot shrink-0 flex items-center gap-1.5"
+              >
+                <button
+                  type="button"
+                  data-tg-action-bot-orb="1"
+                  onContextMenu={(e) => {
+                    if (!onOpenActionBotContextMenu) return;
+                    setHoverPreview(null);
+                    onOpenActionBotContextMenu(e);
+                  }}
+                  onMouseEnter={(e) =>
+                    showOrbHoverPreview(e.currentTarget, {
+                      title: tr('行动助手', 'Action Assistant'),
+                      badge:
+                        actionTotalCount > 0
+                          ? tr(`${actionTotalCount} 项待办`, `${actionTotalCount} actions`)
+                          : 'BOT',
+                      sub: tr(
+                        `待办 ${actionTasks} · 日程 ${actionEvents} · 稍后 ${actionSnoozed}`,
+                        `${actionTasks} tasks · ${actionEvents} events · ${actionSnoozed} snoozed`
+                      ),
+                    })
+                  }
+                  onPointerDown={(e) => {
+                    if (e.button === 0 && !isActionBotSelected) {
+                      onPrefetchChat?.({ kind: 'action_bot' });
+                    }
+                  }}
+                  onClick={() => {
+                    setHoverPreview(null);
+                    onSelectChat({ kind: 'action_bot' });
+                  }}
+                  aria-label={tr('行动助手', 'Action Assistant')}
+                  className="relative cursor-pointer group shrink-0"
+                >
+                  <div
+                    className={`w-7.5 h-7.5 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-white transition-transform duration-150 group-hover:scale-[1.08] ${
+                      isActionBotSelected
+                        ? 'ring-2 ring-tg-accent ring-offset-[1.5px] ring-offset-white dark:ring-offset-[#2d2d32]'
+                        : 'shadow-2xs'
+                    }`}
+                  >
+                    <ListTodo className="w-3.5 h-3.5" />
+                  </div>
+                  {actionTotalCount > 0 && (
+                    <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-[15px] h-[15px] px-1 rounded-full bg-tg-accent border-[1.5px] border-white dark:border-[#2d2d32] text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums">
+                      {actionTotalCount > 99 ? '99+' : actionTotalCount}
+                    </span>
+                  )}
+                </button>
+
+                {lastQuickBotSlot === 'action' &&
+                  viewMode === 'sender' &&
+                  visiblePinnedSenders.length > 0 && (
+                    <span className="w-px h-4 bg-black/[0.09] dark:bg-white/[0.11] ml-0.5" />
+                  )}
+              </div>
+            )}
+
+            {/* 快捷圆圈槽位 3：MailLite 官方反馈 Bot */}
             {renderFeedbackBotSlot && (
               <div
                 data-tg-strip-selected={isFeedbackBotSelected ? '1' : undefined}
@@ -475,9 +577,11 @@ export const TelegramPinnedStrip: React.FC<TelegramPinnedStripProps> = React.mem
                   )}
                 </button>
 
-                {viewMode === 'sender' && visiblePinnedSenders.length > 0 && (
-                  <span className="w-px h-4 bg-black/[0.09] dark:bg-white/[0.11] ml-0.5" />
-                )}
+                {lastQuickBotSlot === 'feedback' &&
+                  viewMode === 'sender' &&
+                  visiblePinnedSenders.length > 0 && (
+                    <span className="w-px h-4 bg-black/[0.09] dark:bg-white/[0.11] ml-0.5" />
+                  )}
               </div>
             )}
 

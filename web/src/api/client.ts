@@ -9,7 +9,6 @@ import {
 } from '../utils/workbenchWarmCache.ts';
 import { copyHostClipboard, isHostApp } from '../platform/bridge';
 import {
-  checkGitHubReleaseFromBrowser,
   compareSemVerTags,
   rewriteUrlWithUpdateSource,
 } from '../utils/updateRelease';
@@ -23,7 +22,11 @@ export type MailFilter =
   | 'starred'
   | 'sent'
   | 'spam'
-  | 'feedback';
+  | 'feedback'
+  | 'tasks'
+  | 'calendar'
+  | 'meetings'
+  | 'snoozed';
 
 export interface OverviewCounts {
   total: number;
@@ -35,6 +38,10 @@ export interface OverviewCounts {
   spam_unread?: number;
   feedback?: number;
   feedback_unread?: number;
+  tasks_open?: number;
+  snoozed?: number;
+  upcoming_events?: number;
+  upcoming_meetings?: number;
 }
 
 export interface Account {
@@ -333,6 +340,9 @@ export interface MessageSummary {
   delivered_to?: string;
   exclude_from_unified?: boolean;
   account_proxy_mode?: string;
+  snoozed_until?: number;
+  snooze_note?: string;
+  snoozed_back_at?: number;
 }
 
 export interface MessageDetail extends MessageSummary {
@@ -637,6 +647,82 @@ export interface SystemSettings {
   dnd_enabled?: boolean;
   dnd_start?: string;
   dnd_end?: string;
+  cf_inbound_enabled?: boolean;
+  cf_inbound_secret?: string;
+  has_cf_inbound_secret?: boolean;
+  cf_inbound_account_id?: number;
+  has_calendar_feed_token?: boolean;
+}
+
+export interface TaskItem {
+  id: number;
+  message_id?: number;
+  account_id: number;
+  sender_key?: string;
+  title: string;
+  notes?: string;
+  priority: number;
+  status: 'open' | 'done' | string;
+  due_at?: number;
+  remind_at?: number;
+  reminded_at?: number;
+  source?: string;
+  created_at: number;
+  updated_at: number;
+  completed_at?: number;
+}
+
+export interface CalendarConflictItem {
+  id: number;
+  title: string;
+  start_at: number;
+  end_at: number;
+}
+
+export interface CalendarEventAttendee {
+  name?: string;
+  email: string;
+  status?: string;
+  role?: string;
+}
+
+export interface CalendarEventItem {
+  id: number;
+  message_id?: number;
+  account_id: number;
+  sender_key?: string;
+  ics_uid?: string;
+  sequence?: number;
+  method?: string;
+  title: string;
+  description?: string;
+  start_at: number;
+  end_at: number;
+  all_day?: boolean;
+  timezone?: string;
+  location?: string;
+  meeting_url?: string;
+  meeting_vendor?: string;
+  organizer_name?: string;
+  organizer_email?: string;
+  attendees?: CalendarEventAttendee[];
+  rsvp_status?: string;
+  source?: string;
+  raw_ics?: string;
+  reminded_at?: number;
+  created_at?: number;
+  updated_at?: number;
+  conflicts?: CalendarConflictItem[];
+}
+
+export interface TaskListResponse {
+  items: TaskItem[];
+  total: number;
+}
+
+export interface CalendarEventListResponse {
+  items: CalendarEventItem[];
+  total: number;
 }
 
 export interface ProxyCandidate {
@@ -881,6 +967,167 @@ export const api = {
     request<MessageDetail>(`/api/messages/${id}?mark_read=${markRead ? '1' : '0'}`),
 
   getRawMessageUrl: (id: number) => `/api/messages/${id}/raw`,
+
+  snoozeMessage: (id: number, untilUnix: number, note?: string) =>
+    request<{ ok: boolean; message: MessageSummary }>(`/api/messages/${id}/snooze`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        snoozed_until: untilUnix,
+        ...(note ? { note } : {}),
+      }),
+    }),
+
+  clearMessageSnooze: (id: number) =>
+    request<{ ok: boolean; message: MessageSummary }>(`/api/messages/${id}/snooze`, {
+      method: 'DELETE',
+    }),
+
+  listTasks: (params?: {
+    status?: string;
+    account_id?: number;
+    sender_key?: string;
+    message_id?: number;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.status) q.set('status', params.status);
+    if (params?.account_id) q.set('account_id', String(params.account_id));
+    if (params?.sender_key) q.set('sender_key', params.sender_key);
+    if (params?.message_id) q.set('message_id', String(params.message_id));
+    const suffix = q.toString() ? `?${q.toString()}` : '';
+    return request<TaskListResponse>(`/api/tasks${suffix}`);
+  },
+
+  createTask: (input: {
+    message_id?: number;
+    title: string;
+    notes?: string;
+    priority?: number;
+    due_at?: number;
+    remind_at?: number;
+  }) =>
+    request<TaskItem>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateTask: (
+    id: number,
+    patch: {
+      title?: string;
+      notes?: string;
+      priority?: number;
+      status?: 'open' | 'done';
+      due_at?: number;
+      remind_at?: number;
+    }
+  ) =>
+    request<TaskItem>(`/api/tasks/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteTask: (id: number) =>
+    request<{ ok: boolean; id: number }>(`/api/tasks/${id}`, {
+      method: 'DELETE',
+    }),
+
+  listCalendarEvents: (params?: {
+    from?: number;
+    to?: number;
+    only_meetings?: boolean;
+    account_id?: number;
+    sender_key?: string;
+    message_id?: number;
+    include_cancelled?: boolean;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.from) q.set('from', String(params.from));
+    if (params?.to) q.set('to', String(params.to));
+    if (params?.only_meetings) q.set('only_meetings', '1');
+    if (params?.account_id) q.set('account_id', String(params.account_id));
+    if (params?.sender_key) q.set('sender_key', params.sender_key);
+    if (params?.message_id) q.set('message_id', String(params.message_id));
+    if (params?.include_cancelled) q.set('include_cancelled', '1');
+    const suffix = q.toString() ? `?${q.toString()}` : '';
+    return request<CalendarEventListResponse>(`/api/calendar/events${suffix}`);
+  },
+
+  createCalendarEvent: (input: {
+    message_id?: number;
+    account_id?: number;
+    title: string;
+    start_at: number;
+    end_at?: number;
+    location?: string;
+    meeting_url?: string;
+    description?: string;
+  }) =>
+    request<CalendarEventItem>('/api/calendar/events', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateCalendarEvent: (id: number, patch: Record<string, unknown>) =>
+    request<CalendarEventItem>(`/api/calendar/events/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteCalendarEvent: (id: number) =>
+    request<{ ok: boolean; id: number }>(`/api/calendar/events/${id}`, {
+      method: 'DELETE',
+    }),
+
+  rsvpCalendarEvent: (
+    id: number,
+    status: 'accepted' | 'tentative' | 'declined',
+    sendReply?: boolean
+  ) =>
+    request<{
+      ok: boolean;
+      event: CalendarEventItem;
+      reply_queued?: boolean;
+      reply_error?: string;
+    }>(`/api/calendar/events/${id}/rsvp`, {
+      method: 'POST',
+      body: JSON.stringify({ status, send_reply: Boolean(sendReply) }),
+    }),
+
+  getCalendarEventDownloadUrl: (id: number) =>
+    `/api/calendar/events/${id}/download.ics`,
+
+  rotateCalendarFeedToken: () =>
+    request<{
+      ok: boolean;
+      token: string;
+      feed_path: string;
+      has_calendar_feed_token: boolean;
+    }>('/api/settings/calendar-feed/rotate', {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  bindCFInboundAccount: (email: string, displayName?: string) =>
+    request<{
+      ok: boolean;
+      account: Account;
+      cf_inbound_account_id: number;
+    }>('/api/settings/cf-inbound/account', {
+      method: 'POST',
+      body: JSON.stringify({
+        email,
+        ...(displayName ? { display_name: displayName } : {}),
+      }),
+    }),
+
+  rotateCFInboundSecret: () =>
+    request<{ ok: boolean; secret: string; has_cf_inbound_secret: boolean }>(
+      '/api/settings/cf-inbound/rotate-secret',
+      {
+        method: 'POST',
+        body: '{}',
+      }
+    ),
 
   unsubscribeMessage: (id: number, confirmUnverified = false) =>
     request<{ ok: boolean; message_id?: number; outbound_status?: number }>(
@@ -1613,6 +1860,8 @@ export const api = {
 
   getUpdateConfig: () => request<UpdateConfigInfo>('/api/system/update/config'),
 
+  getUpdateProgress: () => request<UpdateProgressInfo>('/api/system/update/progress'),
+
   saveUpdateConfig: (payload: {
     source_id?: string;
     custom_sources?: UpdateSource[];
@@ -1623,68 +1872,38 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  checkSystemUpdate: IS_LITE_EDITION
-    ? async (
-        _sourceId?: string,
-        options?: { locale?: 'zh' | 'en' }
-      ): Promise<ReleaseCheckInfo> => {
-        const cfg = await request<UpdateConfigInfo>('/api/system/update/config');
-        // Lite 纯收件版仅通过浏览器直连 GitHub 官方源检查，不向第三方镜像发起 CORS 请求
-        return checkGitHubReleaseFromBrowser(cfg.runtime, {
-          locale: options?.locale,
-        });
-      }
-    : async (
-        sourceId?: string,
-        _options?: { locale?: 'zh' | 'en' }
-      ): Promise<ReleaseCheckInfo> => {
-        return request<ReleaseCheckInfo>('/api/system/update/check', {
-          method: 'POST',
-          body: JSON.stringify(sourceId ? { source_id: sourceId } : {}),
-        });
-      },
+  checkSystemUpdate: async (
+    sourceId?: string,
+    _options?: { locale?: 'zh' | 'en' }
+  ): Promise<ReleaseCheckInfo> => {
+    return request<ReleaseCheckInfo>('/api/system/update/check', {
+      method: 'POST',
+      body: JSON.stringify(sourceId ? { source_id: sourceId } : {}),
+    });
+  },
 
-  stageSystemUpdate: IS_LITE_EDITION
-    ? async (): Promise<{
-        ok: boolean;
-        staged: boolean;
-        latest_version: string;
-        staged_update?: StagedUpdateInfo | null;
-      }> => {
-        throw new Error('Self-update is disabled in Lite edition');
-      }
-    : (payload?: { source_id?: string }) =>
-        request<{
-          ok: boolean;
-          staged: boolean;
-          latest_version: string;
-          staged_update?: StagedUpdateInfo | null;
-        }>('/api/system/update/stage', {
-          method: 'POST',
-          body: JSON.stringify(payload || {}),
-        }),
+  stageSystemUpdate: (payload?: { source_id?: string }) =>
+    request<{
+      ok: boolean;
+      staged: boolean;
+      latest_version: string;
+      staged_update?: StagedUpdateInfo | null;
+    }>('/api/system/update/stage', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
 
-  applySystemUpdate: IS_LITE_EDITION
-    ? async (): Promise<{
-        ok: boolean;
-        updated: boolean;
-        latest_version: string;
-        restarting: boolean;
-        install_method?: InstallMethod;
-      }> => {
-        throw new Error('Self-update is disabled in Lite edition');
-      }
-    : (payload?: { source_id?: string }) =>
-        request<{
-          ok: boolean;
-          updated: boolean;
-          latest_version: string;
-          restarting: boolean;
-          install_method?: InstallMethod;
-        }>('/api/system/update/apply', {
-          method: 'POST',
-          body: JSON.stringify(payload || {}),
-        }),
+  applySystemUpdate: (payload?: { source_id?: string }) =>
+    request<{
+      ok: boolean;
+      updated: boolean;
+      latest_version: string;
+      restarting: boolean;
+      install_method?: InstallMethod;
+    }>('/api/system/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
 
   getOTPBotAudit: () =>
     request<{ ok: boolean; count: number; items: OTPAuditEntry[] }>(
@@ -1873,6 +2092,34 @@ export interface StagedUpdateInfo {
   ready: boolean;
 }
 
+export type UpdateProgressPhase =
+  | 'idle'
+  | 'checking'
+  | 'checksum'
+  | 'downloading'
+  | 'verifying'
+  | 'extracting'
+  | 'applying'
+  | 'restarting'
+  | 'done'
+  | 'error';
+
+export interface UpdateProgressInfo {
+  active: boolean;
+  mode?: string;
+  phase: UpdateProgressPhase;
+  version?: string;
+  asset_name?: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  speed_bytes_per_sec: number;
+  eta_seconds: number;
+  message?: string;
+  error?: string;
+  updated_at?: string;
+}
+
 export interface UpdateConfigInfo {
   runtime: SystemVersionInfo;
   source_id: string;
@@ -1880,6 +2127,7 @@ export interface UpdateConfigInfo {
   auto_update: boolean;
   can_auto_update: boolean;
   staged_update?: StagedUpdateInfo | null;
+  progress?: UpdateProgressInfo;
 }
 
 export interface ReleaseItem {

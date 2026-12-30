@@ -90,4 +90,16 @@ func TestExtractReleaseNotesScript(t *testing.T) {
 	if strings.Contains(sV110, "首个开源正式版发布") || strings.Contains(sV110, "收件箱全量历史倒序回填") {
 		t.Fatalf("v1.1.0 extraction leaked adjacent sections:\n%s", sV110)
 	}
+
+	// onlyin-v1.3.18 -> should extract from CHANGELOG.onlyin.md with OnlyIn package guide
+	outOnlyIn, err := exec.Command("sh", script, "onlyin-v1.3.18").CombinedOutput()
+	if err != nil {
+		t.Fatalf("extract-release-notes.sh onlyin-v1.3.18 failed: %v\n%s", err, string(outOnlyIn))
+	}
+	sOnlyIn := string(outOnlyIn)
+	if !strings.Contains(sOnlyIn, "MailLite-OnlyIn-*") ||
+		!strings.Contains(sOnlyIn, "maillite-onlyin-*") ||
+		!strings.Contains(sOnlyIn, "### 更新说明（简体中文）") {
+		t.Fatalf("unexpected onlyin-v1.3.18 extraction output:\n%s", sOnlyIn)
+	}
 }

@@ -3,8 +3,8 @@ package server
 import (
 	"net/http"
 	"strings"
+	"time"
 
-	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
 )
@@ -40,6 +40,32 @@ func toStoreCustomSources(cleaned []updater.UpdateSource) []store.CustomUpdateSo
 	return out
 }
 
+func (s *Server) currentUpdateProgress() updater.UpdateProgress {
+	s.updateProgressMu.RLock()
+	p := s.updateProgress
+	s.updateProgressMu.RUnlock()
+	if p.Phase == "" {
+		p.Phase = "idle"
+	}
+	return p
+}
+
+func (s *Server) publishUpdateProgress(p updater.UpdateProgress) {
+	if p.UpdatedAt == "" {
+		p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	s.updateProgressMu.Lock()
+	s.updateProgress = p
+	s.updateProgressMu.Unlock()
+	if s.hub != nil {
+		s.hub.Broadcast("update_progress", p)
+	}
+}
+
+func (s *Server) handleGetUpdateProgress(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.currentUpdateProgress())
+}
+
 func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSettings) map[string]any {
 	rt := updater.DetectRuntimeEnv()
 	custom := toUpdaterCustomSources(cfg.CustomUpdateSources)
@@ -47,12 +73,9 @@ func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSetti
 	activeSrc := updater.ResolveUpdateSource(cfg.UpdateSourceID, custom)
 
 	autoUpdate := cfg.AutoUpdate
-	if config.IsLite {
-		autoUpdate = false
-	}
 
 	var staged *updater.StagedUpdateInfo
-	if s.cfg != nil && strings.TrimSpace(s.cfg.DataDir) != "" && !config.IsLite {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.DataDir) != "" {
 		if st := updater.ReadStagedUpdate(s.cfg.DataDir); st != nil {
 			if strings.EqualFold(st.Edition, rt.Edition) && updater.CompareSemVer(rt.CurrentVersion, st.Version) < 0 {
 				copySt := *st
@@ -74,8 +97,9 @@ func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSetti
 		"source_id":       activeSrc.ID,
 		"sources":         sources,
 		"auto_update":     autoUpdate,
-		"can_auto_update": !config.IsLite && rt.CanSelfUpdate,
+		"can_auto_update": rt.CanSelfUpdate,
 		"staged_update":   staged,
+		"progress":        s.currentUpdateProgress(),
 	}
 }
 
@@ -99,9 +123,9 @@ func (s *Server) handleSaveUpdateConfig(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		SourceID      *string                `json:"source_id,omitempty"`
+		SourceID      *string                 `json:"source_id,omitempty"`
 		CustomSources *[]updater.UpdateSource `json:"custom_sources,omitempty"`
-		AutoUpdate    *bool                  `json:"auto_update,omitempty"`
+		AutoUpdate    *bool                   `json:"auto_update,omitempty"`
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, false, "无效的更新配置 JSON") {
 		return
@@ -141,11 +165,7 @@ func (s *Server) handleSaveUpdateConfig(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if req.AutoUpdate != nil {
-		if config.IsLite {
-			cfg.AutoUpdate = false
-		} else {
-			cfg.AutoUpdate = *req.AutoUpdate
-		}
+		cfg.AutoUpdate = *req.AutoUpdate
 	}
 
 	if err := s.store.SaveSettings(cfg); err != nil {

@@ -1,5 +1,3 @@
-//go:build !lite
-
 package updater
 
 import (
@@ -17,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mailbox-hub/internal/config"
 )
 
 const (
@@ -50,15 +50,19 @@ type StagedUpdateInfo struct {
 	Ready          bool          `json:"ready"`
 }
 
-// BuiltinUpdateSources 返回内置官方源与常用 GitHub 第三方加速镜像源（与前端展示顺序一致）
+// BuiltinUpdateSources 返回内置更新下载源（Lite 纯收件版仅暴露 GitHub 官方源，不内置第三方代理镜像）
 func BuiltinUpdateSources() []UpdateSource {
+	official := UpdateSource{
+		ID:      SourceIDGitHub,
+		Name:    "GitHub 官方源",
+		BaseURL: "https://github.com",
+		Builtin: true,
+	}
+	if config.IsLite {
+		return []UpdateSource{official}
+	}
 	return []UpdateSource{
-		{
-			ID:      SourceIDGitHub,
-			Name:    "GitHub 官方源",
-			BaseURL: "https://github.com",
-			Builtin: true,
-		},
+		official,
 		{
 			ID:      "ghfast",
 			Name:    "GHFast 镜像代理",
@@ -80,9 +84,12 @@ func BuiltinUpdateSources() []UpdateSource {
 	}
 }
 
-// MergeUpdateSources 将内置源与用户自定义源合并并去重
+// MergeUpdateSources 将内置源与用户自定义源合并并去重（Lite 版固定仅暴露 GitHub 官方源）
 func MergeUpdateSources(custom []UpdateSource) []UpdateSource {
 	builtins := BuiltinUpdateSources()
+	if config.IsLite {
+		return builtins
+	}
 	out := make([]UpdateSource, 0, len(builtins)+len(custom))
 	seen := make(map[string]struct{}, len(builtins)+len(custom))
 	for _, s := range builtins {
@@ -125,8 +132,14 @@ func ResolveUpdateSource(sourceID string, custom []UpdateSource) UpdateSource {
 	return all[0]
 }
 
-// SanitizeCustomSources 严格校验并清洗用户提交的自定义下载源列表
+// SanitizeCustomSources 严格校验并清洗用户提交的自定义下载源列表（Lite 版仅允许官方 GitHub 源）
 func SanitizeCustomSources(raw []UpdateSource, allowCustomOrigin bool) ([]UpdateSource, error) {
+	if config.IsLite {
+		if len(raw) == 0 {
+			return nil, nil
+		}
+		return nil, errors.New("OnlyIn 纯收件版仅支持 GitHub 官方源验签自动更新，不支持配置第三方下载镜像")
+	}
 	if len(raw) > maxCustomSources {
 		return nil, fmt.Errorf("自定义下载源最多支持 %d 个", maxCustomSources)
 	}

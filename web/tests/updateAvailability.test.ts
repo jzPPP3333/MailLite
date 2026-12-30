@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import {
+  clampUpdateProgressPercent,
   deriveUpdateAvailability,
   deriveUpdateAvailabilityFromCache,
   deriveUpdateAvailabilityFromCheck,
+  formatEtaDuration,
+  formatTransferSpeed,
   formatUpdateBadgeHint,
   formatUpdateShortLabel,
   isComparableReleaseVersion,
   normalizeUpdateAvailabilityCache,
+  resolveUpdateProgressPhaseLabel,
   shouldRunBackgroundUpdateCheck,
   UPDATE_CHECK_TTL_MS,
   UPDATE_ERROR_COOLDOWN_MS,
+  UPDATE_PROGRESS_EVENT,
 } from '../src/utils/updateAvailability.ts';
 import { OFFICIAL_RELEASES_URL } from '../src/utils/updateRelease.ts';
 
@@ -239,6 +244,78 @@ const trEn = (_zh: string, en: string) => en;
   );
   assert.equal(formatUpdateShortLabel(readySnap, trZh), 'v1.3.6 待安装');
   assert.equal(formatUpdateShortLabel(readySnap, trEn), 'v1.3.6 Ready');
+}
+
+// 5. 实时更新进度工具函数：百分比钳制、速率、ETA 与中英文阶段文案
+{
+  assert.equal(UPDATE_PROGRESS_EVENT, 'maillite:update-progress');
+
+  assert.equal(clampUpdateProgressPercent(42.4), 42);
+  assert.equal(clampUpdateProgressPercent(42.6), 43);
+  assert.equal(clampUpdateProgressPercent(0), 0);
+  assert.equal(clampUpdateProgressPercent(150), 100);
+  assert.equal(clampUpdateProgressPercent(-1), null);
+  assert.equal(clampUpdateProgressPercent(Number.NaN), null);
+  assert.equal(clampUpdateProgressPercent(Number.POSITIVE_INFINITY), null);
+  assert.equal(clampUpdateProgressPercent(undefined), null);
+
+  assert.equal(formatTransferSpeed(0), '');
+  assert.equal(formatTransferSpeed(-1024), '');
+  assert.equal(formatTransferSpeed(Number.NaN), '');
+  assert.equal(formatTransferSpeed(undefined), '');
+  assert.equal(formatTransferSpeed(512), '512 B/s');
+  assert.equal(formatTransferSpeed(1536), '1.5 KB/s');
+  assert.equal(formatTransferSpeed(3.2 * 1024 * 1024), '3.2 MB/s');
+  assert.equal(formatTransferSpeed(2.5 * 1024 * 1024 * 1024), '2.5 GB/s');
+
+  assert.equal(formatEtaDuration(0, trZh), '');
+  assert.equal(formatEtaDuration(-3, trEn), '');
+  assert.equal(formatEtaDuration(undefined, trZh), '');
+  assert.equal(formatEtaDuration(Number.NaN, trEn), '');
+  assert.equal(formatEtaDuration(8, trZh), '剩余约 8s');
+  assert.equal(formatEtaDuration(8, trEn), '~8s left');
+  assert.equal(formatEtaDuration(65, trZh), '剩余约 1 分 5 秒');
+  assert.equal(formatEtaDuration(65, trEn), '~1m 5s left');
+  assert.equal(formatEtaDuration(125, trZh), '剩余约 2 分 5 秒');
+  assert.equal(formatEtaDuration(125, trEn), '~2m 5s left');
+
+  const phases = [
+    'checking',
+    'checksum',
+    'downloading',
+    'verifying',
+    'extracting',
+    'applying',
+    'restarting',
+    'done',
+    'error',
+  ];
+  for (const phase of phases) {
+    assert.ok(resolveUpdateProgressPhaseLabel(phase, 'apply', trZh).length > 0);
+    assert.ok(resolveUpdateProgressPhaseLabel(phase, 'apply', trEn).length > 0);
+  }
+  // 后台自动更新/预下载与立即升级的阶段文案应明确区分
+  assert.notEqual(
+    resolveUpdateProgressPhaseLabel('checking', 'auto', trZh),
+    resolveUpdateProgressPhaseLabel('checking', 'apply', trZh)
+  );
+  assert.notEqual(
+    resolveUpdateProgressPhaseLabel('downloading', 'stage', trEn),
+    resolveUpdateProgressPhaseLabel('downloading', 'apply', trEn)
+  );
+  assert.notEqual(
+    resolveUpdateProgressPhaseLabel('done', 'auto', trZh),
+    resolveUpdateProgressPhaseLabel('done', 'apply', trZh)
+  );
+  assert.ok(
+    resolveUpdateProgressPhaseLabel('downloading', 'auto', trZh).includes('后台')
+  );
+  assert.ok(
+    resolveUpdateProgressPhaseLabel('downloading', 'apply', trEn)
+      .toLowerCase()
+      .includes('downloading')
+  );
+  assert.equal(resolveUpdateProgressPhaseLabel('idle', 'apply', trZh), '');
 }
 
 console.log('updateAvailability tests passed');

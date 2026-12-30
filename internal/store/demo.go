@@ -44,10 +44,10 @@ type DemoSeedOptions struct {
 
 // DemoSeedResult 描述一次示例数据预置的执行结果
 type DemoSeedResult struct {
-	AccountsCreated int  `json:"accounts_created"`
-	MessagesCreated int  `json:"messages_created"`
-	FoldersCreated  int  `json:"folders_created"`
-	Skipped         bool `json:"skipped"`
+	AccountsCreated int    `json:"accounts_created"`
+	MessagesCreated int    `json:"messages_created"`
+	FoldersCreated  int    `json:"folders_created"`
+	Skipped         bool   `json:"skipped"`
 	SkipReason      string `json:"skip_reason,omitempty"`
 }
 
@@ -156,6 +156,10 @@ func (s *Store) SeedDemoData(opts DemoSeedOptions) (DemoSeedResult, error) {
 		} else if inserted {
 			res.MessagesCreated++
 		}
+	}
+
+	if err := s.ensureDemoActions(workAcc, now); err != nil {
+		return res, fmt.Errorf("预置示例待办/稍后处理失败: %w", err)
 	}
 
 	// 仅在首次初始化示例数据时置顶人物主对话并建立示例文件夹，避免覆盖用户手工测试调整
@@ -808,7 +812,124 @@ func buildDemoMessages(workAcc, alertAcc *Account, assets demoAssets, now time.T
 		},
 	)
 
+	// 7. 行动中心示例：稍后处理挂起邮件与 ICS 会议邀请（含腾讯会议/Zoom 链接）
+	list = append(list,
+		MessageInsert{
+			AccountID:   workAcc.ID,
+			Mailbox:     "INBOX",
+			UID:         900115,
+			MessageID:   "demo-snoozed-followup@studio-nord.io",
+			Subject:     "设计稿第二轮走查意见（稍后处理示例）",
+			FromName:    "Linnea Chen",
+			FromAddress: "linnea.chen@studio-nord.io",
+			ToAddress:   workAcc.Email,
+			ReceivedAt:  now.Add(-75 * time.Minute),
+			Snippet:     "已整理第二轮走查的 6 条界面细节，明天上午一起过一遍。",
+			TextBody:    "你好，\n\n已整理第二轮走查的 6 条界面细节，明天上午一起过一遍；这条邮件已加入「稍后处理」，到点会自动回到主收件箱并标记未读。\n\nLinnea",
+			Direction:   "inbound",
+			IsRead:      false,
+			RawSize:     1820,
+		},
+	)
+	meetingStart := now.Add(26 * time.Hour).Truncate(time.Hour)
+	meetingEnd := meetingStart.Add(45 * time.Minute)
+	meetingRawICS := fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//MailLite//Demo//CN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:demo-meeting-review-2026@maillite.local\r\nSEQUENCE:0\r\nDTSTART:%s\r\nDTEND:%s\r\nSUMMARY:MailLite v1.4 行动中心评审\r\nDESCRIPTION:评审稍后处理、待办与日程体验。\\n腾讯会议：https://meeting.tencent.com/dm/demo-maillite-review\\n备用 Zoom：https://zoom.us/j/8800112233\r\nLOCATION:腾讯会议\r\nORGANIZER;CN=Linnea Chen:mailto:linnea.chen@studio-nord.io\r\nATTENDEE;CN=Linnea Chen;PARTSTAT=ACCEPTED:mailto:linnea.chen@studio-nord.io\r\nATTENDEE;CN=我;PARTSTAT=NEEDS-ACTION:mailto:%s\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+		meetingStart.UTC().Format("20060102T150405Z"), meetingEnd.UTC().Format("20060102T150405Z"), workAcc.Email)
+	list = append(list,
+		MessageInsert{
+			AccountID:   workAcc.ID,
+			Mailbox:     "INBOX",
+			UID:         900116,
+			MessageID:   "demo-meeting-review@studio-nord.io",
+			Subject:     "会议邀请：MailLite v1.4 行动中心评审",
+			FromName:    "Linnea Chen",
+			FromAddress: "linnea.chen@studio-nord.io",
+			ToAddress:   workAcc.Email,
+			ReceivedAt:  now.Add(-30 * time.Minute),
+			Snippet:     "邀请您参加 MailLite v1.4 行动中心评审，腾讯会议链接见日程详情。",
+			TextBody:    "您好，\n\n诚邀您参加 MailLite v1.4 行动中心评审。\n时间：" + meetingStart.UTC().Format(time.RFC3339) + "\n腾讯会议：https://meeting.tencent.com/dm/demo-maillite-review\n\n日程邀请（.ics）见附件说明。",
+			Direction:   "inbound",
+			IsRead:      false,
+			RawSize:     2048,
+			CalendarEvents: []CalendarEventInput{
+				{
+					ICSUID:         "demo-meeting-review-2026@maillite.local",
+					Sequence:       0,
+					Method:         "REQUEST",
+					Title:          "MailLite v1.4 行动中心评审",
+					Description:    "评审稍后处理、待办与日程体验。\n腾讯会议：https://meeting.tencent.com/dm/demo-maillite-review\n备用 Zoom：https://zoom.us/j/8800112233",
+					StartAt:        meetingStart.Unix(),
+					EndAt:          meetingEnd.Unix(),
+					Timezone:       "UTC",
+					Location:       "腾讯会议",
+					MeetingURL:     "https://meeting.tencent.com/dm/demo-maillite-review",
+					MeetingVendor:  "tencent_meeting",
+					OrganizerName:  "Linnea Chen",
+					OrganizerEmail: "linnea.chen@studio-nord.io",
+					Attendees: []CalendarAttendee{
+						{Name: "Linnea Chen", Email: "linnea.chen@studio-nord.io", Status: "accepted", Role: "REQ-PARTICIPANT"},
+						{Name: "我", Email: workAcc.Email, Status: "needs-action", Role: "REQ-PARTICIPANT"},
+					},
+					RSVPStatus: "none",
+					Source:     "ics",
+					RawICS:     meetingRawICS,
+				},
+			},
+		},
+	)
+
 	return list
+}
+
+// ensureDemoActions 幂等预置行动中心示例：待办、稍后处理挂起邮件。示例会议日程随邀请邮件写入。
+func (s *Store) ensureDemoActions(workAcc *Account, now time.Time) error {
+	if workAcc == nil {
+		return nil
+	}
+	var demoTaskCount int
+	if err := s.readDB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE source = 'demo'`).Scan(&demoTaskCount); err != nil {
+		return err
+	}
+	if demoTaskCount == 0 {
+		var msgID int64
+		if err := s.readDB.QueryRow(`SELECT id FROM messages WHERE account_id = ? AND message_id = ? AND is_deleted = 0`, workAcc.ID, "demo-marcus-2@acme-infra.dev").Scan(&msgID); err == nil && msgID > 0 {
+			if _, err := s.CreateTask(TaskInput{
+				MessageID: msgID,
+				Title:     "回复 Marcus 确认暗色模式对比度与快捷键清单",
+				Notes:     "结合示例邮件中的修改清单验证后回复",
+				Priority:  2,
+				DueAt:     now.Add(2 * time.Hour).Unix(),
+				RemindAt:  now.Add(90 * time.Minute).Unix(),
+				Source:    "demo",
+			}); err != nil {
+				return err
+			}
+		}
+		if _, err := s.CreateTask(TaskInput{
+			AccountID: workAcc.ID,
+			Title:     "整理本周示例邮件并检查日历订阅",
+			Notes:     "查看行动中心待办、稍后处理与会议日程",
+			Priority:  1,
+			DueAt:     now.Add(24 * time.Hour).Unix(),
+			Source:    "demo",
+		}); err != nil {
+			return err
+		}
+	}
+
+	var snoozeID, snoozeUntil, snoozedBackAt int64
+	if err := s.readDB.QueryRow(`
+		SELECT id, COALESCE(snoozed_until, 0), COALESCE(snoozed_back_at, 0)
+		FROM messages
+		WHERE account_id = ? AND message_id = ? AND is_deleted = 0
+	`, workAcc.ID, "demo-snoozed-followup@studio-nord.io").Scan(&snoozeID, &snoozeUntil, &snoozedBackAt); err == nil && snoozeID > 0 {
+		if snoozeUntil == 0 && snoozedBackAt == 0 {
+			if _, err := s.SetMessageSnooze(snoozeID, now.Add(3*time.Hour).Unix(), "明早跟进设计稿反馈"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func buildStressDemoMessages(

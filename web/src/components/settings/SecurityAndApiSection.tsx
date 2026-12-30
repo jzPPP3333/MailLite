@@ -12,6 +12,10 @@ import {
   ShieldCheck,
   ExternalLink,
   LogOut,
+  CalendarDays,
+  Cloud,
+  Loader2,
+  Plus,
 } from 'lucide-react';
 import { api, copyText, type Account, type SystemSettings } from '../../api/client';
 import { IS_LITE_EDITION } from '../../edition';
@@ -72,6 +76,20 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
   const [copiedTokenType, triggerCopiedTokenType] = useTimedValue<
     '' | 'token' | 'curl'
   >('');
+
+  // 私有只读日历订阅（.ics）局部状态
+  const [feedBusy, setFeedBusy] = useState(false);
+  const [feedUrl, setFeedUrl] = useState('');
+  const [copiedFeed, triggerCopiedFeed] = useTimedValue(false);
+
+  // Cloudflare Email Routing 实时入站局部状态
+  const [cfEmail, setCfEmail] = useState('');
+  const [cfDisplayName, setCfDisplayName] = useState('');
+  const [cfBusy, setCfBusy] = useState<'' | 'bind' | 'rotate'>('');
+  const [cfSecret, setCfSecret] = useState('');
+  const [cfNotice, setCfNotice] = useState('');
+  const [copiedCfSecret, triggerCopiedCfSecret] = useTimedValue(false);
+  const [copiedCfUrl, triggerCopiedCfUrl] = useTimedValue(false);
 
   // 邮箱加密备份折叠面板状态
   const [backupOpen, setBackupOpen] = useState(false);
@@ -208,6 +226,89 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
       setRotatingToken(false);
     }
   };
+
+  const handleRotateCalendarFeed = async () => {
+    if (feedBusy) return;
+    setFeedBusy(true);
+    onError('');
+    try {
+      const res = await api.rotateCalendarFeedToken();
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      setFeedUrl(`${origin}${res.feed_path || ''}`);
+      onPatchSettings({ has_calendar_feed_token: true });
+    } catch (e: unknown) {
+      onError(
+        e instanceof Error
+          ? e.message
+          : tr('生成日历订阅链接失败', 'Failed to generate calendar feed link')
+      );
+    } finally {
+      setFeedBusy(false);
+    }
+  };
+
+  const handleBindCFInboundAccount = async () => {
+    const email = cfEmail.trim();
+    if (!email || cfBusy) return;
+    setCfBusy('bind');
+    onError('');
+    setCfNotice('');
+    try {
+      const res = await api.bindCFInboundAccount(
+        email,
+        cfDisplayName.trim() || undefined
+      );
+      onPatchSettings({ cf_inbound_account_id: res.cf_inbound_account_id });
+      onAccountsChanged?.();
+      setCfNotice(
+        tr(
+          `已绑定 Cloudflare 入站账号：${res.account?.email || email}`,
+          `Bound Cloudflare inbound mailbox: ${res.account?.email || email}`
+        )
+      );
+    } catch (e: unknown) {
+      onError(
+        e instanceof Error
+          ? e.message
+          : tr('绑定入站账号失败', 'Failed to bind inbound mailbox')
+      );
+    } finally {
+      setCfBusy('');
+    }
+  };
+
+  const handleRotateCFInboundSecret = async () => {
+    if (cfBusy) return;
+    setCfBusy('rotate');
+    onError('');
+    try {
+      const res = await api.rotateCFInboundSecret();
+      setCfSecret(res.secret || '');
+      onPatchSettings({ has_cf_inbound_secret: true });
+      setCfNotice(
+        tr(
+          'HMAC 密钥已轮换，旧密钥立即失效，请同步更新 Cloudflare Worker 配置',
+          'HMAC secret rotated — old secret is now invalid; update the Cloudflare Worker'
+        )
+      );
+    } catch (e: unknown) {
+      onError(
+        e instanceof Error
+          ? e.message
+          : tr('生成入站 HMAC 密钥失败', 'Failed to rotate inbound HMAC secret')
+      );
+    } finally {
+      setCfBusy('');
+    }
+  };
+
+  const inboundOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const cfInboundUrl = `${inboundOrigin}/api/v1/inbound/cf-email`;
+  const cfBoundAccountId = Number(settings.cf_inbound_account_id || 0);
+  const cfBoundAccount =
+    cfBoundAccountId > 0
+      ? effectiveAccounts.find((a) => a.id === cfBoundAccountId)
+      : undefined;
 
   return (
     <>
@@ -599,6 +700,297 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
               ' to long-poll until a new OTP arrives — no polling loops or admin PIN exposure needed.'
             )}
           </p>
+        )}
+      </div>
+
+      {/* 3.5 私有只读日历订阅（.ics） */}
+      <div
+        data-settings-calendar-feed="1"
+        className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <CalendarDays className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm truncate">
+              {tr('私有只读日历订阅 (.ics)', 'Private Read-Only Calendar Feed (.ics)')}
+            </span>
+          </div>
+          <span
+            className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+              settings.has_calendar_feed_token
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-white/[0.08] dark:text-slate-400'
+            }`}
+          >
+            {settings.has_calendar_feed_token
+              ? tr('已启用', 'Enabled')
+              : tr('未启用', 'Disabled')}
+          </span>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          {tr(
+            '生成一个带随机令牌的只读订阅地址，可在系统日历 / 手机日历中订阅全部日程与会议；令牌轮换后旧链接立即失效。',
+            'Create a tokenized read-only feed for Apple/Google/Outlook calendars. Rotating the token invalidates the previous link immediately.'
+          )}
+        </p>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={feedBusy}
+            onClick={() => void handleRotateCalendarFeed()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${feedBusy ? 'animate-spin' : ''}`} />
+            <span>
+              {settings.has_calendar_feed_token
+                ? tr('轮换订阅链接', 'Rotate Feed Link')
+                : tr('生成订阅链接', 'Generate Feed Link')}
+            </span>
+          </button>
+        </div>
+        {feedUrl && (
+          <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 space-y-1.5">
+            <div className="text-[11px] text-sky-800 dark:text-sky-300 font-medium">
+              {tr(
+                '完整订阅链接仅本次显示，请立即复制保存：',
+                'Full feed URL is shown only once — copy it now:'
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2 bg-white dark:bg-tg-input px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800">
+              <code className="font-mono text-[11px] text-sky-900 dark:text-sky-200 break-all">
+                {feedUrl}
+              </code>
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyText(feedUrl);
+                  triggerCopiedFeed(true, 1800);
+                }}
+                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium cursor-pointer"
+              >
+                {copiedFeed ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    <span>{tr('已复制', 'Copied')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>{tr('复制链接', 'Copy URL')}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3.6 Cloudflare Email Routing 实时入站 */}
+      <div
+        data-settings-cf-inbound="1"
+        className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Cloud className="w-4 h-4 text-orange-500 dark:text-orange-400 shrink-0" />
+            <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm truncate">
+              {tr(
+                'Cloudflare Email Routing 实时入站',
+                'Cloudflare Email Routing Inbound'
+              )}
+            </span>
+          </div>
+          <span
+            className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+              settings.cf_inbound_enabled
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-slate-100 text-slate-500 dark:bg-white/[0.08] dark:text-slate-400'
+            }`}
+          >
+            {settings.cf_inbound_enabled
+              ? tr('已开启', 'On')
+              : tr('未开启', 'Off')}
+          </span>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          {tr(
+            '通过 Cloudflare Email Routing Worker 将邮件以 HMAC-SHA256 签名实时推送到本机，无需开放 IMAP 端口或轮询。',
+            'Cloudflare Email Routing Worker pushes mail to this server in real time with HMAC-SHA256 signatures — no IMAP polling required.'
+          )}
+        </p>
+
+        <label className="flex items-center justify-between gap-2 cursor-pointer">
+          <span className="text-slate-700 dark:text-slate-300 text-[12px]">
+            {tr('启用 Cloudflare 实时入站', 'Enable Cloudflare real-time inbound')}
+          </span>
+          <input
+            type="checkbox"
+            checked={Boolean(settings.cf_inbound_enabled)}
+            onChange={(e) => {
+              onPatchSettings({ cf_inbound_enabled: e.target.checked });
+              setCfNotice(
+                tr(
+                  '已修改开关状态，请点击设置窗口底部「保存」使其生效',
+                  'Toggle changed — click Save at the bottom of Settings to apply'
+                )
+              );
+            }}
+            className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+          />
+        </label>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            {tr('入站专用收件邮箱', 'Dedicated inbound mailbox')}
+          </div>
+          <div className="flex flex-col sm:flex-row gap-1.5">
+            <input
+              type="email"
+              value={cfEmail}
+              onChange={(e) => setCfEmail(e.target.value)}
+              placeholder={tr('例如 catchall@example.com', 'e.g. catchall@example.com')}
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              className={`${inputClassName} font-mono`}
+            />
+            <input
+              type="text"
+              value={cfDisplayName}
+              onChange={(e) => setCfDisplayName(e.target.value)}
+              placeholder={tr('显示名（可选）', 'Display name (optional)')}
+              className={inputClassName}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!cfEmail.trim() || cfBusy === 'bind'}
+              onClick={() => void handleBindCFInboundAccount()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 dark:bg-orange-500/15 dark:hover:bg-orange-500/25 dark:text-orange-300 text-[11px] font-medium cursor-pointer disabled:opacity-45"
+            >
+              {cfBusy === 'bind' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+              <span>{tr('创建 / 绑定入站账号', 'Create / Bind Inbound Mailbox')}</span>
+            </button>
+            <button
+              type="button"
+              disabled={cfBusy === 'rotate'}
+              onClick={() => void handleRotateCFInboundSecret()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${cfBusy === 'rotate' ? 'animate-spin' : ''}`} />
+              <span>
+                {settings.has_cf_inbound_secret
+                  ? tr('轮换 HMAC 密钥', 'Rotate HMAC Secret')
+                  : tr('生成 HMAC 密钥', 'Generate HMAC Secret')}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed space-y-1">
+          <div>
+            {tr('当前入站目标账号：', 'Bound inbound mailbox:')}{' '}
+            <span className="font-medium text-slate-800 dark:text-slate-200">
+              {cfBoundAccount
+                ? cfBoundAccount.display_name
+                  ? `${cfBoundAccount.display_name} <${cfBoundAccount.email}>`
+                  : cfBoundAccount.email
+                : cfBoundAccountId > 0
+                ? `#${cfBoundAccountId}`
+                : tr('尚未绑定', 'Not bound yet')}
+            </span>
+          </div>
+          <div>
+            {tr('HMAC 密钥状态：', 'HMAC secret:')}{' '}
+            <span className="font-medium text-slate-800 dark:text-slate-200">
+              {settings.has_cf_inbound_secret
+                ? tr('已生成', 'Configured')
+                : tr('尚未生成', 'Not generated')}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-tg-input px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong">
+            <span className="min-w-0">
+              <span className="block text-[10.5px] text-slate-500 dark:text-slate-400">
+                {tr('入站 URL 提示', 'Inbound URL')}
+              </span>
+              <code className="font-mono text-[11px] text-slate-800 dark:text-slate-200 break-all">
+                POST {cfInboundUrl}
+              </code>
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                await copyText(cfInboundUrl);
+                triggerCopiedCfUrl(true, 1800);
+              }}
+              className="shrink-0 inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 cursor-pointer"
+            >
+              {copiedCfUrl ? (
+                <>
+                  <Check className="w-3 h-3" />
+                  <span>{tr('已复制', 'Copied')}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>{tr('复制', 'Copy')}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {cfSecret && (
+          <div className="p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 space-y-1.5">
+            <div className="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">
+              {tr(
+                '新 HMAC 密钥已生成（仅本次明文显示，请立即复制到 Cloudflare Worker 的共享密钥变量）：',
+                'New HMAC secret generated (shown once in plaintext — copy it into your Cloudflare Worker secret now):'
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2 bg-white dark:bg-tg-input px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800">
+              <code className="font-mono text-xs text-emerald-900 dark:text-emerald-200 break-all">
+                {cfSecret}
+              </code>
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyText(cfSecret);
+                  triggerCopiedCfSecret(true, 1800);
+                }}
+                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-medium cursor-pointer"
+              >
+                {copiedCfSecret ? (
+                  <>
+                    <Check className="w-3 h-3" />
+                    <span>{tr('已复制', 'Copied')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>{tr('复制密钥', 'Copy Secret')}</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="text-[10.5px] text-emerald-700/90 dark:text-emerald-300/90">
+              {tr(
+                '请在 Cloudflare Worker 中设置同一 KEY，签名头：X-MailLite-Timestamp / X-MailLite-Signature。',
+                'Set the same KEY in your Cloudflare Worker. Signed headers: X-MailLite-Timestamp / X-MailLite-Signature.'
+              )}
+            </div>
+          </div>
+        )}
+
+        {cfNotice && (
+          <div className="text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-white/[0.05] border border-slate-200 dark:border-white/[0.08] rounded-lg px-2.5 py-1.5">
+            {cfNotice}
+          </div>
         )}
       </div>
 

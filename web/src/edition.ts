@@ -6,6 +6,4 @@
  */
 export const IS_LITE_EDITION: boolean = import.meta.env.VITE_EDITION === 'lite';
 
-export const EDITION_GITHUB_REPO: string = IS_LITE_EDITION
-  ? 'jzPPP3333/maillite-onlyin'
-  : 'jzPPP3333/MailLite';
+export const EDITION_GITHUB_REPO: string = 'jzPPP3333/MailLite';

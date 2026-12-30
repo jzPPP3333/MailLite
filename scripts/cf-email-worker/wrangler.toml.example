@@ -1,0 +1,17 @@
+# 复制为 wrangler.toml 后按实际信息修改
+name = "maillite-cf-email-inbound"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# 如使用自定义域名或关闭 workers.dev，可按需取消注释
+# workers_dev = false
+
+# 普通环境变量可写在 [vars] 中，MAILLITE_INBOUND_SECRET 属于密钥，请使用：
+#   wrangler secret put MAILLITE_INBOUND_SECRET
+# 不要把 64 位十六进制密钥明文提交到仓库或写在本文件。
+[vars]
+MAILLITE_INBOUND_URL = "https://mail.example.com/api/v1/inbound/cf-email"
+# 可选：投递失败时兜底转发到的邮箱地址
+FALLBACK_FORWARD_TO = ""
+# 可选：设为 "true" 且未配置 FALLBACK_FORWARD_TO 时，对投递失败的邮件调用 message.setReject
+REJECT_ON_FAILURE = "false"

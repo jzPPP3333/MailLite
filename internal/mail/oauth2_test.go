@@ -1509,8 +1509,15 @@ func TestOutlookGraphTransportOAuthFlowRequestsAndCachesGraphScopes(t *testing.T
 		t.Fatal(err)
 	}
 	authScope := authU.Query().Get("scope")
-	if !strings.Contains(authScope, "graph.microsoft.com/Mail.ReadWrite") || !strings.Contains(authScope, "graph.microsoft.com/Mail.Send") {
-		t.Fatalf("Graph 传输授权必须申请 Graph 邮件读写与发信作用域，got scope=%q", authScope)
+	if !strings.Contains(authScope, "graph.microsoft.com/Mail.ReadWrite") {
+		t.Fatalf("Graph 传输授权必须申请 Graph Mail.ReadWrite 作用域，got scope=%q", authScope)
+	}
+	if config.IsLite {
+		if strings.Contains(authScope, "graph.microsoft.com/Mail.Send") {
+			t.Fatalf("Lite 纯收件版 Graph 传输授权不得申请 Mail.Send 发信作用域，got scope=%q", authScope)
+		}
+	} else if !strings.Contains(authScope, "graph.microsoft.com/Mail.Send") {
+		t.Fatalf("Full 版 Graph 传输授权必须申请 Graph Mail.Send 发信作用域，got scope=%q", authScope)
 	}
 	if strings.Contains(authScope, "outlook.office.com/IMAP") || strings.Contains(authScope, "outlook.office.com/SMTP") {
 		t.Fatalf("Graph 传输授权绝不能混入相互斥的 IMAP/SMTP 作用域，got scope=%q", authScope)

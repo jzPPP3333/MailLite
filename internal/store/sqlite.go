@@ -69,6 +69,12 @@ type SystemSettings struct {
 	DNDEnabled             bool                 `json:"dnd_enabled"`
 	DNDStart               string               `json:"dnd_start,omitempty"`
 	DNDEnd                 string               `json:"dnd_end,omitempty"`
+	CFInboundEnabled       bool                 `json:"cf_inbound_enabled"`
+	CFInboundSecret        string               `json:"cf_inbound_secret,omitempty"`
+	HasCFInboundSecret     bool                 `json:"has_cf_inbound_secret,omitempty"`
+	CFInboundAccountID     int64                `json:"cf_inbound_account_id,omitempty"`
+	CalendarFeedToken      string               `json:"calendar_feed_token,omitempty"`
+	HasCalendarFeedToken   bool                 `json:"has_calendar_feed_token,omitempty"`
 }
 
 // DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译与自动更新）
@@ -233,7 +239,7 @@ func (s *Store) Close() error {
 	return firstErr
 }
 
-const currentSchemaVersion = 9
+const currentSchemaVersion = 10
 
 type schemaMigration struct {
 	version int
@@ -252,6 +258,7 @@ var schemaMigrations = []schemaMigration{
 	{version: 7, name: "v1.3.19 encrypted_smtp_password for decoupled external SMTP", up: (*Store).migrateV7},
 	{version: 8, name: "v1.3.19 account sync_epoch for stale Graph cursor protection", up: (*Store).migrateV8},
 	{version: 9, name: "normalized mailbox sender_key direction and covering stats index", up: (*Store).migrateV9},
+	{version: 10, name: "v1.4 actions snooze tasks and calendar events", up: (*Store).migrateV10},
 }
 
 func (s *Store) migrate() error {
@@ -262,6 +269,7 @@ func (s *Store) migrate() error {
 	if userVersion >= currentSchemaVersion {
 		return nil
 	}
+	startVersion := userVersion
 	for _, m := range schemaMigrations {
 		if userVersion >= m.version {
 			continue
@@ -270,6 +278,12 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("数据库迁移 %s 失败: %w", m.name, err)
 		}
 		userVersion = m.version
+	}
+	// 存量 v8/v9 数据库在 v10 迁移后继续保留 v9 版本标记（迁移体幂等，下次启动会再次校验补齐）
+	if startVersion > 0 && startVersion < currentSchemaVersion {
+		if _, err := s.writeDB.Exec(`PRAGMA user_version = 9`); err != nil {
+			return fmt.Errorf("写入兼容版本号失败: %w", err)
+		}
 	}
 	return nil
 }
@@ -615,6 +629,96 @@ func (s *Store) migrateV9() error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交 v9 迁移事务失败: %w", err)
+	}
+	return nil
+}
+
+// migrateV10 在单个事务内幂等补齐稍后处理列、tasks 表、calendar_events 表，并提交 PRAGMA user_version = 10。
+func (s *Store) migrateV10() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return fmt.Errorf("开启 v10 迁移事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, c := range []struct {
+		col string
+		def string
+	}{
+		{"snoozed_until", "INTEGER NOT NULL DEFAULT 0"},
+		{"snooze_note", "TEXT NOT NULL DEFAULT ''"},
+		{"snoozed_back_at", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := ensureColumnTx(tx, "messages", c.col, c.def); err != nil {
+			return fmt.Errorf("补充列 messages.%s 失败: %w", c.col, err)
+		}
+	}
+
+	if _, err := tx.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_messages_snoozed ON messages(is_deleted, snoozed_until) WHERE is_deleted = 0 AND snoozed_until > 0;
+
+		CREATE TABLE IF NOT EXISTS tasks (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			message_id   INTEGER DEFAULT NULL REFERENCES messages(id) ON DELETE SET NULL,
+			account_id   INTEGER NOT NULL DEFAULT 0,
+			sender_key   TEXT    NOT NULL DEFAULT '',
+			title        TEXT    NOT NULL,
+			notes        TEXT    NOT NULL DEFAULT '',
+			priority     INTEGER NOT NULL DEFAULT 1,
+			status       TEXT    NOT NULL DEFAULT 'open',
+			due_at       INTEGER NOT NULL DEFAULT 0,
+			remind_at    INTEGER NOT NULL DEFAULT 0,
+			reminded_at  INTEGER NOT NULL DEFAULT 0,
+			source       TEXT    NOT NULL DEFAULT 'manual',
+			created_at   INTEGER NOT NULL,
+			updated_at   INTEGER NOT NULL,
+			completed_at INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS idx_tasks_status_due ON tasks(status, due_at, priority DESC, id DESC);
+		CREATE INDEX IF NOT EXISTS idx_tasks_message ON tasks(message_id) WHERE message_id IS NOT NULL;
+		CREATE INDEX IF NOT EXISTS idx_tasks_sender ON tasks(sender_key, status) WHERE sender_key != '';
+
+		CREATE TABLE IF NOT EXISTS calendar_events (
+			id              INTEGER PRIMARY KEY AUTOINCREMENT,
+			message_id      INTEGER DEFAULT NULL REFERENCES messages(id) ON DELETE SET NULL,
+			account_id      INTEGER NOT NULL DEFAULT 0,
+			sender_key      TEXT    NOT NULL DEFAULT '',
+			ics_uid         TEXT    NOT NULL DEFAULT '',
+			sequence        INTEGER NOT NULL DEFAULT 0,
+			method          TEXT    NOT NULL DEFAULT '',
+			title           TEXT    NOT NULL,
+			description     TEXT    NOT NULL DEFAULT '',
+			start_at        INTEGER NOT NULL,
+			end_at          INTEGER NOT NULL DEFAULT 0,
+			all_day         INTEGER NOT NULL DEFAULT 0,
+			timezone        TEXT    NOT NULL DEFAULT '',
+			location        TEXT    NOT NULL DEFAULT '',
+			meeting_url     TEXT    NOT NULL DEFAULT '',
+			meeting_vendor  TEXT    NOT NULL DEFAULT '',
+			organizer_name  TEXT    NOT NULL DEFAULT '',
+			organizer_email TEXT    NOT NULL DEFAULT '',
+			attendees_json  TEXT    NOT NULL DEFAULT '[]',
+			rsvp_status     TEXT    NOT NULL DEFAULT 'none',
+			source          TEXT    NOT NULL DEFAULT 'ics',
+			raw_ics         TEXT    NOT NULL DEFAULT '',
+			reminded_at     INTEGER NOT NULL DEFAULT 0,
+			created_at      INTEGER NOT NULL,
+			updated_at      INTEGER NOT NULL
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_account_uid ON calendar_events(account_id, ics_uid) WHERE ics_uid != '';
+		CREATE INDEX IF NOT EXISTS idx_calendar_time ON calendar_events(start_at, end_at);
+		CREATE INDEX IF NOT EXISTS idx_calendar_message ON calendar_events(message_id) WHERE message_id IS NOT NULL;
+	`); err != nil {
+		return fmt.Errorf("创建 v10 稍后处理/待办/日程 Schema 失败: %w", err)
+	}
+	if _, err := tx.Exec(`PRAGMA user_version = 10`); err != nil {
+		return fmt.Errorf("写入 v10 迁移版本号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交 v10 迁移事务失败: %w", err)
 	}
 	return nil
 }
@@ -1707,10 +1811,18 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	if cfg.WebhookSecret, err = decryptField("webhook_secret", cfg.WebhookSecret); err != nil {
 		return DefaultSettings(), err
 	}
+	if cfg.CFInboundSecret, err = decryptField("cf_inbound_secret", cfg.CFInboundSecret); err != nil {
+		return DefaultSettings(), err
+	}
+	if cfg.CalendarFeedToken, err = decryptField("calendar_feed_token", cfg.CalendarFeedToken); err != nil {
+		return DefaultSettings(), err
+	}
 	cfg.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
 	cfg.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
 	cfg.HasNtfyToken = strings.TrimSpace(cfg.NtfyToken) != ""
 	cfg.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
+	cfg.HasCFInboundSecret = strings.TrimSpace(cfg.CFInboundSecret) != ""
+	cfg.HasCalendarFeedToken = strings.TrimSpace(cfg.CalendarFeedToken) != ""
 	if cfg.IdleKeepaliveSec < 45 {
 		cfg.IdleKeepaliveSec = 55
 	}
@@ -1771,10 +1883,18 @@ func (s *Store) SaveSettings(cfg SystemSettings) error {
 	if toStore.WebhookSecret, err = s.vault.EncryptOptional(cfg.WebhookSecret); err != nil {
 		return err
 	}
+	if toStore.CFInboundSecret, err = s.vault.EncryptOptional(cfg.CFInboundSecret); err != nil {
+		return err
+	}
+	if toStore.CalendarFeedToken, err = s.vault.EncryptOptional(cfg.CalendarFeedToken); err != nil {
+		return err
+	}
 	toStore.GoogleClientID = strings.TrimSpace(cfg.GoogleClientID)
 	toStore.HasGoogleClientSecret = strings.TrimSpace(cfg.GoogleClientSecret) != ""
 	toStore.HasNtfyToken = strings.TrimSpace(cfg.NtfyToken) != ""
 	toStore.HasWebhookSecret = strings.TrimSpace(cfg.WebhookSecret) != ""
+	toStore.HasCFInboundSecret = strings.TrimSpace(cfg.CFInboundSecret) != ""
+	toStore.HasCalendarFeedToken = strings.TrimSpace(cfg.CalendarFeedToken) != ""
 
 	raw, err := json.Marshal(toStore)
 	if err != nil {

@@ -3,8 +3,19 @@ name: Publish GHCR Multi-Arch Images
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags:
+      - 'v*'
+      - 'onlyin-v*'
   workflow_dispatch:
+    inputs:
+      edition:
+        description: 'Edition track to build (full or lite)'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - lite
 
 env:
   REGISTRY: ghcr.io
@@ -32,25 +43,54 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute lowercase image name & version tags
+      - name: Compute lowercase image name, edition & version tags
         id: meta
+        shell: bash
         run: |
           IMAGE_LC=$(echo "${{ env.REGISTRY }}/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          OWNER_LC=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          LEGACY_ONLYIN_IMAGE="${{ env.REGISTRY }}/${OWNER_LC}/maillite-onlyin"
           REF_NAME="${{ github.ref_name }}"
           IS_TAG="${{ github.ref_type }}"
+          DISPATCH_EDITION="${{ inputs.edition }}"
 
-          if [ "$IS_TAG" = "tag" ]; then
+          EDITION="full"
+          PRIMARY_TAG=""
+          LEGACY_TAGS=""
+
+          if [[ "$IS_TAG" == "tag" && "$REF_NAME" == onlyin-v* ]]; then
+            EDITION="lite"
+            VER="${REF_NAME#onlyin-}"
+            CLEAN_VER="${VER#v}"
+            PRIMARY_TAG="${IMAGE_LC}:onlyin"
+            TAGS="${IMAGE_LC}:onlyin,${IMAGE_LC}:onlyin-${VER},${IMAGE_LC}:onlyin-${CLEAN_VER}"
+            LEGACY_TAGS="${LEGACY_ONLYIN_IMAGE}:latest ${LEGACY_ONLYIN_IMAGE}:${VER} ${LEGACY_ONLYIN_IMAGE}:${CLEAN_VER}"
+          elif [[ "$IS_TAG" == "tag" ]]; then
+            EDITION="full"
             VER="${REF_NAME}"
             CLEAN_VER="${REF_NAME#v}"
+            PRIMARY_TAG="${IMAGE_LC}:${VER}"
             TAGS="${IMAGE_LC}:latest,${IMAGE_LC}:full,${IMAGE_LC}:${VER},${IMAGE_LC}:${CLEAN_VER}"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "$DISPATCH_EDITION" == "lite" ]]; then
+            EDITION="lite"
+            SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+            VER="onlyin-main-${SHORT_SHA}"
+            PRIMARY_TAG="${IMAGE_LC}:onlyin"
+            TAGS="${IMAGE_LC}:onlyin"
+            LEGACY_TAGS="${LEGACY_ONLYIN_IMAGE}:latest"
           else
+            EDITION="full"
             SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
             VER="main-${SHORT_SHA}"
+            PRIMARY_TAG="${IMAGE_LC}:latest"
             TAGS="${IMAGE_LC}:latest,${IMAGE_LC}:full"
           fi
 
+          echo "edition=${EDITION}" >> "$GITHUB_OUTPUT"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+          echo "primary_tag=${PRIMARY_TAG}" >> "$GITHUB_OUTPUT"
+          echo "legacy_tags=${LEGACY_TAGS}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push linux/amd64 + linux/arm64 image
         uses: docker/build-push-action@v6
@@ -60,11 +100,21 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
-            EDITION=full
+            EDITION=${{ steps.meta.outputs.edition }}
             VERSION=${{ steps.meta.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=full
-          cache-to: type=gha,mode=max,scope=full
+          cache-from: type=gha,scope=${{ steps.meta.outputs.edition }}
+          cache-to: type=gha,mode=max,scope=${{ steps.meta.outputs.edition }}
+
+      - name: Mirror OnlyIn manifest to legacy ghcr.io/<owner>/maillite-onlyin package
+        if: steps.meta.outputs.edition == 'lite' && steps.meta.outputs.legacy_tags != ''
+        continue-on-error: true
+        shell: bash
+        run: |
+          for target_tag in ${{ steps.meta.outputs.legacy_tags }}; do
+            echo "Mirroring multi-arch manifest ${{ steps.meta.outputs.primary_tag }} -> ${target_tag}"
+            docker buildx imagetools create -t "${target_tag}" "${{ steps.meta.outputs.primary_tag }}"
+          done

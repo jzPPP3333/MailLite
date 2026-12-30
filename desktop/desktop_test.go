@@ -2336,6 +2336,10 @@ func TestUnloadMainWindowToReuseKeepsWindowForReload(t *testing.T) {
 }
 
 func TestNormalizeHostResumeRouteAndEffectiveWindowRoute(t *testing.T) {
+	defaultFallbackRoute := "/"
+	if config.IsLite {
+		defaultFallbackRoute = "/tg"
+	}
 	cases := []struct {
 		in      string
 		want    string
@@ -2346,9 +2350,9 @@ func TestNormalizeHostResumeRouteAndEffectiveWindowRoute(t *testing.T) {
 		{"/tg?sender=no-reply%40accounts.google.com", "/tg?sender=no-reply%40accounts.google.com", true, "/tg"},
 		{"/?ui=classic&message_id=123", "/?ui=classic&message_id=123", true, "/"},
 		{"/?ui=classic&message_id=123#frag", "/?ui=classic&message_id=123", true, "/"},
-		{"//evil.example.com/tg", "", false, "/"},
-		{"/admin?x=1", "", false, "/"},
-		{"/tg\nSet-Cookie:x", "", false, "/"},
+		{"//evil.example.com/tg", "", false, defaultFallbackRoute},
+		{"/admin?x=1", "", false, defaultFallbackRoute},
+		{"/tg\nSet-Cookie:x", "", false, defaultFallbackRoute},
 	}
 	for _, tc := range cases {
 		got, ok := normalizeHostResumeRoute(tc.in)

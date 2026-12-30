@@ -1000,6 +1000,12 @@ func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFo
 		verifyURL = otp.ExtractVerifyURL(subject, textBody, htmlBody)
 	}
 	rawSize := int64(len(textBody) + len(htmlBody))
+	calendarEvents := make([]store.CalendarEventInput, 0)
+	if direction == "inbound" {
+		if ev := extractLinkMeetingEvent(subject, textBody, htmlBody, receivedAt); ev != nil {
+			calendarEvents = append(calendarEvents, *ev)
+		}
+	}
 
 	return store.MessageInsert{
 		AccountID:           acc.ID,
@@ -1032,6 +1038,7 @@ func (w *AccountWorker) buildGraphMessageInsert(acc *store.Account, spec graphFo
 		DKIMStatus:          dkimStatus,
 		Transport:           "graph",
 		RemoteID:            strings.TrimSpace(msg.ID),
+		CalendarEvents:      calendarEvents,
 	}
 }
 

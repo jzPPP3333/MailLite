@@ -99,12 +99,10 @@ func DetectRuntimeEnv() RuntimeInfo {
 	appBundle := DetectMacAppBundleRoot(exePath)
 	portable := isDesktopPortableExe(exePath)
 	canSelf := false
-	if !config.IsLite {
-		if method == InstallStandalone {
-			canSelf = true
-		} else if method == InstallDesktop {
-			canSelf = canDesktopSelfUpdate(exePath, appBundle, portable)
-		}
+	if method == InstallStandalone {
+		canSelf = true
+	} else if method == InstallDesktop {
+		canSelf = canDesktopSelfUpdate(exePath, appBundle, portable)
 	}
 
 	return RuntimeInfo{
@@ -170,18 +168,18 @@ func BuildUpgradeCommand(method InstallMethod, edition, goos string) string {
 		return "brew update && brew upgrade maillite"
 	case InstallDesktop:
 		if isLite {
-			return "https://github.com/jzPPP3333/maillite-onlyin/releases/latest"
+			return "https://github.com/jzPPP3333/MailLite/releases"
 		}
 		return "https://github.com/jzPPP3333/MailLite/releases/latest"
 	default:
 		if goos == "windows" {
 			if isLite {
-				return "https://github.com/jzPPP3333/maillite-onlyin/releases/latest (download maillite-onlyin-*-windows-*.zip)"
+				return "https://github.com/jzPPP3333/MailLite/releases (download maillite-onlyin-*-windows-*.zip)"
 			}
 			return "https://github.com/jzPPP3333/MailLite/releases/latest (download maillite-full-*-windows-*.zip)"
 		}
 		if isLite {
-			return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/maillite-onlyin/main/install.sh | sh"
+			return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh | sh"
 		}
 		return "curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install.sh | sh"
 	}
@@ -338,9 +336,12 @@ func isPathWithinDir(baseDir, targetPath string) bool {
 	return true
 }
 
-// NormalizeTag 统一补齐前导 v
+// NormalizeTag 剥离可选 onlyin- 前缀并统一补齐前导 v
 func NormalizeTag(v string) string {
 	s := strings.TrimSpace(v)
+	if len(s) >= len("onlyin-") && strings.EqualFold(s[:len("onlyin-")], "onlyin-") {
+		s = strings.TrimSpace(s[len("onlyin-"):])
+	}
 	if s == "" {
 		return "v0.0.0"
 	}
@@ -458,6 +459,9 @@ func compareNumericIdent(a, b string) int {
 
 func parseSemVer(raw string) (major, minor, patch int, prerelease string) {
 	s := strings.TrimSpace(raw)
+	if len(s) >= len("onlyin-") && strings.EqualFold(s[:len("onlyin-")], "onlyin-") {
+		s = strings.TrimSpace(s[len("onlyin-"):])
+	}
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
 	if idx := strings.IndexByte(s, '+'); idx >= 0 {
 		s = s[:idx]
