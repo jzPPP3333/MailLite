@@ -147,11 +147,11 @@ export function shouldClearSelectedMessageOnScopeChange(params: {
     nextHasContact,
   } = params;
 
-  if (prevAccountId === nextAccountId) {
-    return false;
-  }
   if (prevHasContact && !nextHasContact) {
     return true;
+  }
+  if (prevAccountId === nextAccountId) {
+    return false;
   }
   if (nextAccountId > 0) {
     if (!currentMessageAccountId || currentMessageAccountId <= 0) {

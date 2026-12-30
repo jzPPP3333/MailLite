@@ -529,10 +529,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       void loadThreadPage({ reset: true, offset: 0, silent: true });
       return;
     }
-    // 同一联系人切至某具体邮箱时，优先从当前已展示消息做 0ms 本地预过滤，避免清空闪烁
-    const prevLoadedSender = loadedScopeKeyRef.current.split('|')[0] || '';
+    // 同一联系人切至某具体邮箱且信箱过滤器未变时，优先从当前已展示消息做 0ms 本地预过滤，避免清空闪烁或错显旧信箱邮件
+    const [prevLoadedSender = '', , prevLoadedFilter = 'all'] =
+      loadedScopeKeyRef.current.split('|');
+    const currentQueryFilter = threadQueryFilter || 'all';
     if (
       prevLoadedSender === senderKey &&
+      prevLoadedFilter === currentQueryFilter &&
       selectedAccountId > 0 &&
       messagesDescRef.current.length > 0
     ) {

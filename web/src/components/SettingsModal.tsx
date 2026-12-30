@@ -484,6 +484,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const handleSyncPersistedPatch = useCallback(
+    (patch: Partial<SystemSettings>) => {
+      setSettings((prev) => ({ ...prev, ...patch }));
+      setSavedSnapshot((prev) => ({ ...prev, ...patch }));
+    },
+    []
+  );
+
   const handleReplaceSettings = useCallback((next: SystemSettings) => {
     const normalized = normalizeLoadedSettings(next);
     setSettings(normalized);
@@ -1111,6 +1119,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       highlightedAnchor={highlightedAnchor}
                       onAccountsChanged={onAccountsChanged}
                       onPatchSettings={handlePatchSettings}
+                      onSyncPersistedSettings={handleSyncPersistedPatch}
                       onLockedAuthIpsChange={(count) =>
                         setServerMeta((prev) => ({
                           ...prev,

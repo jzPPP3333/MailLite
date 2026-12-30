@@ -282,6 +282,27 @@ assert.equal(
   }),
   true
 );
+// 同账号（含全部邮箱 0 -> 0）退出联系人聚合时也必须清理旧邮件，避免右侧聚合视图反推旧联系人
+assert.equal(
+  shouldClearSelectedMessageOnScopeChange({
+    prevAccountId: 0,
+    nextAccountId: 0,
+    currentMessageAccountId: 1,
+    prevHasContact: true,
+    nextHasContact: false,
+  }),
+  true
+);
+assert.equal(
+  shouldClearSelectedMessageOnScopeChange({
+    prevAccountId: 2,
+    nextAccountId: 2,
+    currentMessageAccountId: 2,
+    prevHasContact: true,
+    nextHasContact: false,
+  }),
+  true
+);
 
 // 9. 单联系人邮件目录允许专项智能信箱联合过滤
 assert.equal(resolveContactMessageListFilter(true, 'unread'), 'unread');

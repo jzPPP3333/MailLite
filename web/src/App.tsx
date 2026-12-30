@@ -321,11 +321,16 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [threadRefreshToken, setThreadRefreshToken] = useState(0);
 
   const detailContactTargetRef = useRef<ClassicContactDrillTarget | null>(null);
+  const detailViewModeRef = useRef<ClassicDetailViewMode>(detailViewMode);
+  detailViewModeRef.current = detailViewMode;
+  const singleAnchorSeqRef = useRef<number>(0);
   const handleSelectMessageRef = useRef<
     ((msg: MessageSummary) => Promise<void> | void) | null
   >(null);
 
   const handleChangeDetailViewMode = useCallback((mode: ClassicDetailViewMode) => {
+    const anchorSeq = ++singleAnchorSeqRef.current;
+    detailViewModeRef.current = mode;
     setDetailViewMode(mode);
     writeClassicDetailViewMode(mode);
     // 聚合 → 单封无缝锚定：若尚未选中当前联系人的具体单封，自动加载其最新一封邮件，杜绝空白页或错显旧联系人
@@ -356,30 +361,56 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           true,
           cur.selectedFilter
         );
-        const localMatch = messagesRef.current.find((m) => {
-          if (cur.selectedAccountId > 0 && m.account_id !== cur.selectedAccountId) {
-            return false;
-          }
-          const mk = (
-            m.sender_key ||
-            computeConversationKey(m.direction, m.from_address, m.from_name, m.to_address)
-          )
-            .trim()
-            .toLowerCase();
-          return mk === targetKey;
-        });
+        const [loadedAccountRaw = '', , , loadedFilter = ''] =
+          messagesLoadedScopeRef.current.split('|');
+        const loadedScopeMatches =
+          cur.listViewMode === 'messages' &&
+          Number(loadedAccountRaw) === cur.selectedAccountId &&
+          loadedFilter === effectiveFilter;
+        const localMatch = loadedScopeMatches
+          ? messagesRef.current.find((m) => {
+              if (cur.selectedAccountId > 0 && m.account_id !== cur.selectedAccountId) {
+                return false;
+              }
+              const mk = (
+                m.sender_key ||
+                computeConversationKey(
+                  m.direction,
+                  m.from_address,
+                  m.from_name,
+                  m.to_address
+                )
+              )
+                .trim()
+                .toLowerCase();
+              return mk === targetKey;
+            })
+          : undefined;
         if (localMatch) {
           void handleSelectMessageRef.current?.(localMatch);
         } else {
+          const reqAccountId = cur.selectedAccountId;
           void api
             .listMessages({
-              account_id: cur.selectedAccountId,
+              account_id: reqAccountId,
               sender_key: targetKey,
               filter: effectiveFilter,
               limit: 1,
               offset: 0,
             })
             .then((res) => {
+              if (
+                anchorSeq !== singleAnchorSeqRef.current ||
+                detailViewModeRef.current !== 'single' ||
+                filterRef.current.selectedAccountId !== reqAccountId
+              ) {
+                return;
+              }
+              const latestTargetKey =
+                detailContactTargetRef.current?.senderKey?.trim().toLowerCase() || '';
+              if (latestTargetKey !== targetKey) {
+                return;
+              }
               const first = res.items?.[0];
               if (first) {
                 void handleSelectMessageRef.current?.(first);
@@ -1639,6 +1670,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       accountId = 0,
       source: ClassicFilterChangeSource = 'other'
     ) => {
+      singleAnchorSeqRef.current += 1;
       const cur = filterRef.current;
       const curContact = cur.activeContact;
       const curContactKey = curContact?.senderKey?.trim().toLowerCase() || '';
@@ -2148,6 +2180,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const handleSelectMessage = useCallback(
     async (msg: MessageSummary) => {
+      singleAnchorSeqRef.current += 1;
       const seq = ++detailReqSeqRef.current;
       setSelectedMessageId(msg.id);
       setThreadFocusNonce((n) => n + 1);
