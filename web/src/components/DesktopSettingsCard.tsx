@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   FolderOpen,
   HardDrive,
   Laptop,
@@ -7,8 +9,6 @@ import {
   RefreshCw,
   Server,
   ShieldAlert,
-  CheckCircle2,
-  AlertTriangle,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
@@ -23,8 +23,26 @@ import {
   type HostCloseAction,
   type HostState,
 } from '../platform/bridge';
+import {
+  SETTINGS_BTN_SECONDARY_CLS,
+  SETTINGS_INPUT_CLS,
+  SettingsBadge,
+  SettingsGroup,
+  SettingsRow,
+  SettingsSegmented,
+  SettingsToggle,
+} from './settings/SettingsUI';
 
-export const DesktopSettingsCard: React.FC = () => {
+export interface DesktopSettingsCardProps {
+  /** 控制显示桌面基础项、远程连接模式或全部 */
+  section?: 'general' | 'connection' | 'all';
+  highlightedAnchor?: string;
+}
+
+export const DesktopSettingsCard: React.FC<DesktopSettingsCardProps> = ({
+  section = 'all',
+  highlightedAnchor,
+}) => {
   const { tr } = useI18n();
   const [host, setHost] = useState<HostState>(() => getCachedHostState());
   const [saving, setSaving] = useState(false);
@@ -50,6 +68,9 @@ export const DesktopSettingsCard: React.FC = () => {
   }, []);
 
   if (!host.is_host) return null;
+
+  const showGeneral = section === 'general' || section === 'all';
+  const showConnection = section === 'connection' || section === 'all';
 
   const showMsg = (type: 'ok' | 'err', text: string) => {
     setFeedback({ type, text });
@@ -95,7 +116,10 @@ export const DesktopSettingsCard: React.FC = () => {
     try {
       const res = await pickAndMigrateDataDir();
       if (!res.ok) {
-        showMsg('err', res.error || tr('迁移数据目录失败', 'Failed to migrate data directory'));
+        showMsg(
+          'err',
+          res.error || tr('迁移数据目录失败', 'Failed to migrate data directory')
+        );
       } else if (!res.cancelled) {
         showMsg(
           'ok',
@@ -119,7 +143,10 @@ export const DesktopSettingsCard: React.FC = () => {
         remote_url: connMode === 'remote' ? remoteURL.trim() : undefined,
       });
       if (!res.ok) {
-        showMsg('err', res.error || tr('切换服务器模式失败', 'Failed to switch connection mode'));
+        showMsg(
+          'err',
+          res.error || tr('切换服务器模式失败', 'Failed to switch connection mode')
+        );
       } else {
         showMsg(
           'ok',
@@ -151,8 +178,8 @@ export const DesktopSettingsCard: React.FC = () => {
         showMsg(
           'ok',
           tr(
-            '已停用旧版后台服务并由桌面客户端单进程接管，可按需开启下方桌面开机自启',
-            'Legacy service unloaded and taken over by Desktop App. You can now enable Launch at Login below.'
+            '已停用旧版后台服务并由桌面客户端单进程接管，可按需开启桌面开机自启',
+            'Legacy service unloaded and taken over by Desktop App.'
           )
         );
       }
@@ -165,268 +192,249 @@ export const DesktopSettingsCard: React.FC = () => {
     host.mode === 'remote'
       ? tr('远程服务器', 'Remote Server')
       : host.mode === 'attach'
-      ? tr(`附着本机服务 :${host.port || 18888}`, `Attached :${host.port || 18888}`)
-      : tr(`本地单进程 :${host.port || 18888}`, `Local Kernel :${host.port || 18888}`);
+      ? tr(`附着本机 :${host.port || 18888}`, `Attached :${host.port || 18888}`)
+      : tr(`本地内核 :${host.port || 18888}`, `Local Kernel :${host.port || 18888}`);
+
+  const closeOptions: Array<{
+    key: HostCloseAction;
+    title: string;
+    desc: string;
+  }> = [
+    {
+      key: 'hide',
+      title: tr('隐藏至托盘', 'Hide to Tray'),
+      desc: tr('保留界面，点击托盘秒开', 'Instant resume from tray'),
+    },
+    {
+      key: 'destroy_webview',
+      title: tr('省内存挂机', 'Low-Memory Standby'),
+      desc: tr('仅留 Go 内核 (~30-50MB)', 'Go engine only (~30-50MB)'),
+    },
+    {
+      key: 'quit',
+      title: tr('直接退出', 'Quit App'),
+      desc: tr('停止收信与托盘常驻', 'Stop sync and exit'),
+    },
+  ];
+
+  const feedbackBanner = feedback ? (
+    <div
+      className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-[11px] border ${
+        feedback.type === 'ok'
+          ? 'bg-emerald-50/80 text-emerald-700 dark:bg-emerald-950/35 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/50'
+          : 'bg-rose-50/80 text-rose-700 dark:bg-rose-950/35 dark:text-rose-300 border-rose-200/80 dark:border-rose-800/50'
+      }`}
+    >
+      {feedback.type === 'ok' ? (
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+      ) : (
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+      )}
+      <span>{feedback.text}</span>
+    </div>
+  ) : null;
 
   return (
-    <div className="rounded-2xl border border-blue-200/80 dark:border-blue-500/25 bg-blue-50/45 dark:bg-blue-950/20 p-4 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-            <Laptop className="w-4 h-4" />
-          </span>
-          <div>
-            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {tr('桌面客户端设置', 'Desktop App Preferences')}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {tr(
-                '系统托盘常驻、省内存模式、自定义数据目录与多端服务器连接',
-                'Tray behavior, low-memory standby, data directory & remote sync'
+    <div className="space-y-5">
+      {showGeneral && (
+        <SettingsGroup
+          id="settings-general-desktop"
+          highlighted={highlightedAnchor === 'settings-general-desktop'}
+          title={tr('桌面客户端', 'Desktop App')}
+          action={
+            <div className="flex items-center gap-1.5">
+              <SettingsBadge tone="accent">{modeBadge}</SettingsBadge>
+              {host.portable && (
+                <SettingsBadge tone="success">
+                  {tr('便携模式', 'Portable')}
+                </SettingsBadge>
               )}
             </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-100 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 tabular-nums">
-            {modeBadge}
-          </span>
-          {host.portable && (
-            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-              {tr('绿色便携模式', 'Portable')}
-            </span>
+          }
+          footer={feedbackBanner}
+        >
+          {(host.attached_notice || host.cli_autostart_warn) && (
+            <div className="px-3.5 py-2.5 space-y-2">
+              {host.attached_notice && (
+                <div className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                  <ShieldAlert className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft shrink-0 mt-0.5" />
+                  <span>{host.attached_notice}</span>
+                </div>
+              )}
+
+              {host.cli_autostart_warn && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3 py-2 rounded-lg bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-700/40 text-[11px] text-amber-900 dark:text-amber-200">
+                  <div className="flex items-start gap-2 leading-relaxed">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      {tr(
+                        '检测到旧版命令行自启服务，桌面端已自动附着复用；可一键停用旧服务改由桌面端托管。',
+                        'Legacy CLI LaunchAgent detected and attached. Take over to let the desktop app own startup.'
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={takingOver || saving}
+                    onClick={() => void handleTakeoverCLIService()}
+                    className="shrink-0 inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {takingOver && <RefreshCw className="w-3 h-3 animate-spin" />}
+                    <span>{tr('一键接管', 'Take Over')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
-        </div>
-      </div>
 
-      {host.attached_notice && (
-        <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-white/80 dark:bg-tg-canvas/80 border border-blue-200/70 dark:border-blue-500/20 text-[11px] text-slate-600 dark:text-slate-300">
-          <ShieldAlert className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-          <span>{host.attached_notice}</span>
-        </div>
-      )}
-
-      {host.cli_autostart_warn && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700/40 text-[11px] text-amber-900 dark:text-amber-200">
-          <div className="flex items-start gap-2 leading-relaxed">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <span>
-              {tr(
-                '检测到本机仍安装了旧版命令行 LaunchAgent 自启服务，桌面端已自动附着复用它；点击右侧按钮即可一键停用旧服务并改由桌面端直接托管。',
-                'Legacy CLI LaunchAgent detected and safely attached. Click Take Over Now to unload the legacy agent and let the desktop app own startup.'
-              )}
-            </span>
-          </div>
-          <button
-            type="button"
-            disabled={takingOver || saving}
-            onClick={() => void handleTakeoverCLIService()}
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium cursor-pointer disabled:opacity-50 transition-colors"
+          <SettingsRow
+            icon={<Laptop className="w-4 h-4" />}
+            title={tr('关闭主窗口时', 'When closing main window')}
+            description={tr(
+              '选择关闭按钮触发的托盘常驻、省内存或退出行为',
+              'Choose tray standby, low-memory mode or full exit'
+            )}
           >
-            {takingOver && <RefreshCw className="w-3 h-3 animate-spin" />}
-            <span>{tr('一键停用并由桌面端接管', 'Take Over Now')}</span>
-          </button>
-        </div>
-      )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {closeOptions.map((item) => {
+                const active = (host.close_action || 'hide') === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleCloseAction(item.key)}
+                    className={`text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white dark:bg-tg-elevated border-tg-accent/70 ring-1 ring-tg-accent/25 dark:border-tg-accent-soft/70'
+                        : 'bg-white/60 dark:bg-tg-panel/50 border-slate-200/80 dark:border-tg-border-strong hover:border-slate-300 dark:hover:border-white/20'
+                    }`}
+                  >
+                    <div className="text-[12px] font-medium text-slate-900 dark:text-tg-text">
+                      {item.title}
+                    </div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-tg-muted mt-0.5">
+                      {item.desc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </SettingsRow>
 
-      {/* 关闭窗口策略 */}
-      <div className="space-y-1.5">
-        <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-          {tr('点击窗口关闭按钮时', 'When closing main window')}
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {(
-            [
-              {
-                key: 'hide',
-                title: tr('隐藏至托盘（秒开）', 'Hide to Tray'),
-                desc: tr('保留界面状态，点击托盘瞬间呼出', 'Instant resume from tray'),
-              },
-              {
-                key: 'destroy_webview',
-                title: tr('销毁界面省内存挂机', 'Free WebView Memory'),
-                desc: tr('仅留 Go 邮箱内核常驻 (~30-50MB)', 'Keep Go engine only (~30-50MB)'),
-              },
-              {
-                key: 'quit',
-                title: tr('直接退出应用', 'Quit MailLite'),
-                desc: tr('停止收信与托盘常驻', 'Stop sync and exit completely'),
-              },
-            ] as const
-          ).map((item) => {
-            const active = (host.close_action || 'hide') === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                disabled={saving}
-                onClick={() => void handleCloseAction(item.key)}
-                className={`text-left px-3 py-2 rounded-xl border transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-white dark:bg-tg-canvas border-blue-500 ring-1 ring-blue-500/30'
-                    : 'bg-white/60 dark:bg-tg-canvas/50 border-slate-200/80 dark:border-tg-border-strong hover:border-slate-300 dark:hover:border-white/25'
-                }`}
-              >
-                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  {item.title}
-                </div>
-                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  {item.desc}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+          {host.autostart_support && (
+            <SettingsRow
+              icon={<Power className="w-4 h-4" />}
+              title={tr('开机自动启动', 'Launch at Login')}
+              description={tr(
+                '登录系统后自动在后台监听新邮件与验证码',
+                'Automatically listen for new mail and OTP codes after login'
+              )}
+              control={
+                <SettingsToggle
+                  checked={Boolean(host.autostart)}
+                  disabled={saving}
+                  ariaLabel={tr('开机自动启动', 'Launch at Login')}
+                  onChange={() => void handleToggleAutostart()}
+                />
+              }
+            />
+          )}
 
-      {/* 开机自启 */}
-      {host.autostart_support && (
-        <div className="flex items-center justify-between gap-3 pt-1">
-          <div className="flex items-center gap-2 min-w-0">
-            <Power className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                {tr('开机自动启动（跨平台）', 'Launch at Login')}
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                {tr(
-                  '登录系统后自动在后台监听新邮件与验证码',
-                  'Automatically listen for new mail and OTP codes after login'
+          <SettingsRow
+            icon={<HardDrive className="w-4 h-4" />}
+            title={tr('本地数据与缓存目录', 'Data & Cache Directory')}
+            description={
+              <span className="font-mono break-all select-text">
+                {host.data_dir || '~/.mailbox-hub'}
+              </span>
+            }
+            control={
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void openHostDataDir()}
+                  className={SETTINGS_BTN_SECONDARY_CLS}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>{tr('打开', 'Open')}</span>
+                </button>
+                {!host.portable && (
+                  <button
+                    type="button"
+                    disabled={migrating}
+                    onClick={() => void handleMigrateDir()}
+                    className={SETTINGS_BTN_SECONDARY_CLS}
+                  >
+                    {migrating && <RefreshCw className="w-3 h-3 animate-spin" />}
+                    <span>{tr('迁移...', 'Move...')}</span>
+                  </button>
                 )}
               </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleToggleAutostart()}
-            className={`relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
-              host.autostart ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform mt-0.5 ${
-                host.autostart ? 'translate-x-4.5' : 'translate-x-0.5'
-              }`}
-            />
-          </button>
-        </div>
+            }
+          />
+        </SettingsGroup>
       )}
 
-      {/* 自定义数据目录 / 便携目录 */}
-      <div className="space-y-2 pt-2 border-t border-blue-200/60 dark:border-blue-500/20">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200">
-            <HardDrive className="w-3.5 h-3.5 text-slate-500" />
-            <span>{tr('本地数据与缓存目录', 'Data & Cache Directory')}</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => void openHostDataDir()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-tg-canvas border border-slate-200 dark:border-tg-border-strong text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer"
-            >
-              <FolderOpen className="w-3 h-3" />
-              <span>{tr('打开目录', 'Open Folder')}</span>
-            </button>
-            {!host.portable && (
-              <button
-                type="button"
-                disabled={migrating}
-                onClick={() => void handleMigrateDir()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-60"
-              >
-                {migrating && <RefreshCw className="w-3 h-3 animate-spin" />}
-                <span>{tr('更改并迁移...', 'Move Data...')}</span>
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-tg-canvas/80 border border-slate-200/70 dark:border-tg-border font-mono text-[11px] text-slate-600 dark:text-slate-300 break-all select-text">
-          {host.data_dir || '~/.mailbox-hub'}
-        </div>
-      </div>
-
-      {/* 本地 / 远程服务器切换 */}
-      <div className="space-y-2 pt-2 border-t border-blue-200/60 dark:border-blue-500/20">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200">
-            <Server className="w-3.5 h-3.5 text-slate-500" />
-            <span>{tr('连接模式（支持直连 NAS / Docker 多端同步）', 'Connection Mode (Local / Remote NAS)')}</span>
-          </div>
-          <div className="inline-flex rounded-lg bg-white dark:bg-tg-canvas p-0.5 border border-slate-200 dark:border-tg-border-strong">
-            <button
-              type="button"
-              onClick={() => setConnMode('local')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                connMode === 'local'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {tr('本机内核', 'Local')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConnMode('remote')}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                connMode === 'remote'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              {tr('远程服务器', 'Remote')}
-            </button>
-          </div>
-        </div>
-
-        {connMode === 'remote' && (
-          <div className="flex items-center gap-2">
-            <input
-              type="url"
-              value={remoteURL}
-              onChange={(e) => setRemoteURL(e.target.value)}
-              placeholder="https://mail.your-nas.com"
-              className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input text-xs text-slate-900 dark:text-tg-text outline-none focus:border-blue-500"
-            />
-            <button
-              type="button"
-              disabled={saving || !remoteURL.trim()}
-              onClick={() => void handleApplyConnection()}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0"
-            >
-              {tr('应用连接', 'Connect')}
-            </button>
-          </div>
-        )}
-
-        {connMode === 'local' && host.mode === 'remote' && (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleApplyConnection()}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
-          >
-            {tr('切回本机内置内核', 'Switch Back to Local Kernel')}
-          </button>
-        )}
-      </div>
-
-      {feedback && (
-        <div
-          className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/40'
-              : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-700/40'
-          }`}
+      {showConnection && (
+        <SettingsGroup
+          id="settings-network-remote"
+          highlighted={highlightedAnchor === 'settings-network-remote'}
+          title={tr('桌面端连接模式', 'Desktop Connection Mode')}
+          footer={!showGeneral ? feedbackBanner : undefined}
         >
-          {feedback.type === 'ok' ? (
-            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
+          <SettingsRow
+            icon={<Server className="w-4 h-4" />}
+            title={tr('服务端运行方式', 'Server Backend Mode')}
+            description={tr(
+              '默认使用本机内置内核，也可直连自托管 NAS / Docker 实现多端同步',
+              'Use embedded local kernel or connect to a remote NAS / Docker host'
+            )}
+            control={
+              <SettingsSegmented
+                value={connMode}
+                onChange={setConnMode}
+                options={[
+                  { value: 'local', label: tr('本机内核', 'Local') },
+                  { value: 'remote', label: tr('远程服务器', 'Remote') },
+                ]}
+              />
+            }
+          >
+            {connMode === 'remote' && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="url"
+                  value={remoteURL}
+                  onChange={(e) => setRemoteURL(e.target.value)}
+                  placeholder="https://mail.your-nas.com"
+                  className={`${SETTINGS_INPUT_CLS} flex-1 font-mono`}
+                />
+                <button
+                  type="button"
+                  disabled={saving || !remoteURL.trim()}
+                  onClick={() => void handleApplyConnection()}
+                  className="px-3 py-1.5 rounded-lg bg-tg-accent hover:bg-tg-accent-hover text-white text-[11.5px] font-medium cursor-pointer disabled:opacity-50 shrink-0 mh-pressable"
+                >
+                  {tr('连接', 'Connect')}
+                </button>
+              </div>
+            )}
+
+            {connMode === 'local' && host.mode === 'remote' && (
+              <div>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleApplyConnection()}
+                  className="px-3 py-1.5 rounded-lg bg-tg-accent hover:bg-tg-accent-hover text-white text-[11.5px] font-medium cursor-pointer disabled:opacity-50 mh-pressable"
+                >
+                  {tr('切回本机内置内核', 'Switch Back to Local Kernel')}
+                </button>
+              </div>
+            )}
+          </SettingsRow>
+        </SettingsGroup>
       )}
     </div>
   );

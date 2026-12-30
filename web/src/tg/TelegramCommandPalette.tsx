@@ -88,6 +88,8 @@ import {
 import type { ActiveChatTarget } from './TelegramChatList';
 import { renderTGFolderIcon } from './TelegramFolderModal';
 import { SenderAvatar } from '../components/SenderAvatar';
+import { SearchHighlightText } from '../components/SearchHighlightText';
+import { extractSearchHighlightTerms } from '../utils/searchQuery';
 import {
   OFFICIAL_FEEDBACK_BOT_HANDLE,
   OFFICIAL_FEEDBACK_EMAIL,
@@ -242,6 +244,7 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
   const [searchingFTS, setSearchingFTS] = useState(false);
   const [remoteSenders, setRemoteSenders] = useState<SenderThread[]>([]);
   const [remoteMessages, setRemoteMessages] = useState<MessageSummary[]>([]);
+  const [ftsError, setFtsError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [pendingOutbox, setPendingOutbox] = useState<OutboxItemSummary[]>([]);
   const [batchTestStatus, setBatchTestStatus] = useState<{
@@ -287,6 +290,7 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
     setActiveIndex(0);
     setRemoteSenders([]);
     setRemoteMessages([]);
+    setFtsError(null);
     setCopiedCode(null);
     setBatchTestStatus(null);
     setPendingOutbox([]);
@@ -321,12 +325,14 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
     if (!kw) {
       setRemoteSenders([]);
       setRemoteMessages([]);
+      setFtsError(null);
       setSearchingFTS(false);
       return;
     }
 
     let cancelled = false;
     setSearchingFTS(true);
+    setFtsError(null);
     const timer = setTimeout(async () => {
       try {
         const [thRes, msgRes] = await Promise.all([
@@ -339,19 +345,25 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
           api.listMessages({
             account_id: accountScopeId,
             search: kw,
+            sort: 'relevance',
             limit: 12,
           }),
         ]);
         if (!cancelled) {
           setRemoteSenders(thRes.senders || []);
           setRemoteMessages(msgRes.items || []);
+          setFtsError(null);
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        if (!cancelled) {
+          setRemoteSenders([]);
+          setRemoteMessages([]);
+          setFtsError(err instanceof Error ? err.message : null);
+        }
       } finally {
         if (!cancelled) setSearchingFTS(false);
       }
-    }, 160);
+    }, 150);
 
     return () => {
       cancelled = true;
@@ -596,6 +608,8 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
             : m.from_name || m.from_address;
         const peerAddr =
           m.direction === 'outbound' ? m.to_address : m.from_address;
+        const snippetPreview =
+          kw && m.search_snippet ? m.search_snippet : m.snippet;
         list.push({
           id: `msg:${m.id}`,
           section: 'messages',
@@ -603,7 +617,7 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
             cleanPreviewText(m.subject) || tr('（无主题邮件）', '(No subject)'),
           subtitle: `${peerName}${
             m.otp_code ? ` · [${m.otp_code}]` : ''
-          } · ${cleanPreviewText(m.snippet)}`,
+          } · ${cleanPreviewText(snippetPreview)}`,
           badge: formatTGChatListTime(m.received_at),
           icon: (
             <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-tg-elevated text-tg-accent-ink dark:text-tg-accent-soft flex items-center justify-center shrink-0">
@@ -1795,6 +1809,15 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
           </div>
         )}
 
+        {ftsError && (
+          <div
+            role="alert"
+            className="mx-4 mb-2 px-3 py-2 rounded-xl border bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-[11px] flex items-center gap-2"
+          >
+            <span className="truncate">{ftsError}</span>
+          </div>
+        )}
+
         {/* 搜索结果与快捷指令滚动区 */}
         <div ref={listRef} className="flex-1 overflow-y-auto p-2 space-y-1">
           {entries.length === 0 ? (
@@ -1857,7 +1880,15 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
                           }
                           className="text-xs font-semibold truncate"
                         >
-                          {entry.title}
+                          {entry.section === 'messages' ||
+                          entry.section === 'threads' ? (
+                            <SearchHighlightText
+                              text={entry.title}
+                              terms={extractSearchHighlightTerms(query)}
+                            />
+                          ) : (
+                            entry.title
+                          )}
                         </div>
                         <div
                           data-privacy={
@@ -1873,7 +1904,15 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
                               : 'text-slate-500 dark:text-tg-subtle'
                           }`}
                         >
-                          {entry.subtitle}
+                          {entry.section === 'messages' ||
+                          entry.section === 'threads' ? (
+                            <SearchHighlightText
+                              text={entry.subtitle}
+                              terms={extractSearchHighlightTerms(query)}
+                            />
+                          ) : (
+                            entry.subtitle
+                          )}
                         </div>
                       </div>
                       {entry.badge && (

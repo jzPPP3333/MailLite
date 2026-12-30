@@ -341,6 +341,7 @@ interface TelegramMessageBodyProps {
   onOpenHTMLModal: () => void;
   onPreviewAttachment?: (att: Attachment) => void;
   prioritizeImages?: boolean;
+  highlightTerms?: readonly string[];
 }
 
 const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
@@ -350,7 +351,7 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
   transErr, copiedId, hideInlineOTPActions = false,
   hideAttachments = false, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
-  onPreviewAttachment, prioritizeImages = true,
+  onPreviewAttachment, prioritizeImages = true, highlightTerms,
 }) => {
   const onToggleExpandRef = useRef(onToggleExpand);
   onToggleExpandRef.current = onToggleExpand;
@@ -718,7 +719,7 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
                     : 'text-[#1d1d1f] dark:text-tg-text'
                 } text-[15px] leading-[1.6] whitespace-pre-wrap break-words`}
               >
-                {renderLinkedText(visiblePlainText)}
+                {renderLinkedText(visiblePlainText, highlightTerms)}
               </div>
             </div>
           )}
@@ -914,6 +915,7 @@ export function areTelegramMessageBodyPropsEqual(
     prev.hideAttachments === next.hideAttachments &&
     prev.hideInlineOTPActions === next.hideInlineOTPActions &&
     prev.prioritizeImages === next.prioritizeImages &&
+    prev.highlightTerms === next.highlightTerms &&
     isCopiedRelevantToMessage(prev.copiedId, prev.msg.id) ===
       isCopiedRelevantToMessage(next.copiedId, next.msg.id)
   );

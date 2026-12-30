@@ -25,10 +25,15 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   docker-multiarch:
     name: Build & Push (linux/amd64 + linux/arm64)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,13 +51,18 @@ jobs:
       - name: Compute lowercase image name, edition & version tags
         id: meta
         shell: bash
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG: ${{ github.ref_type }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          DISPATCH_EDITION: ${{ inputs.edition }}
         run: |
-          IMAGE_LC=$(echo "${{ env.REGISTRY }}/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          OWNER_LC=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          LEGACY_ONLYIN_IMAGE="${{ env.REGISTRY }}/${OWNER_LC}/maillite-onlyin"
-          REF_NAME="${{ github.ref_name }}"
-          IS_TAG="${{ github.ref_type }}"
-          DISPATCH_EDITION="${{ inputs.edition }}"
+          IMAGE_LC=$(echo "${REGISTRY}/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          OWNER_LC=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          LEGACY_ONLYIN_IMAGE="${REGISTRY}/${OWNER_LC}/maillite-onlyin"
 
           EDITION="full"
           PRIMARY_TAG=""
@@ -71,16 +81,16 @@ jobs:
             CLEAN_VER="${REF_NAME#v}"
             PRIMARY_TAG="${IMAGE_LC}:${VER}"
             TAGS="${IMAGE_LC}:latest,${IMAGE_LC}:full,${IMAGE_LC}:${VER},${IMAGE_LC}:${CLEAN_VER}"
-          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "$DISPATCH_EDITION" == "lite" ]]; then
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_EDITION" == "lite" ]]; then
             EDITION="lite"
-            SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+            SHORT_SHA=$(echo "$COMMIT_SHA" | cut -c1-7)
             VER="onlyin-main-${SHORT_SHA}"
             PRIMARY_TAG="${IMAGE_LC}:onlyin"
             TAGS="${IMAGE_LC}:onlyin"
             LEGACY_TAGS="${LEGACY_ONLYIN_IMAGE}:latest"
           else
             EDITION="full"
-            SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+            SHORT_SHA=$(echo "$COMMIT_SHA" | cut -c1-7)
             VER="main-${SHORT_SHA}"
             PRIMARY_TAG="${IMAGE_LC}:latest"
             TAGS="${IMAGE_LC}:latest,${IMAGE_LC}:full"
@@ -113,8 +123,12 @@ jobs:
         if: steps.meta.outputs.edition == 'lite' && steps.meta.outputs.legacy_tags != ''
         continue-on-error: true
         shell: bash
+        env:
+          PRIMARY_TAG: ${{ steps.meta.outputs.primary_tag }}
+          LEGACY_TAGS: ${{ steps.meta.outputs.legacy_tags }}
         run: |
-          for target_tag in ${{ steps.meta.outputs.legacy_tags }}; do
-            echo "Mirroring multi-arch manifest ${{ steps.meta.outputs.primary_tag }} -> ${target_tag}"
-            docker buildx imagetools create -t "${target_tag}" "${{ steps.meta.outputs.primary_tag }}"
+          read -ra TAG_ARR <<< "$LEGACY_TAGS"
+          for target_tag in "${TAG_ARR[@]}"; do
+            echo "Mirroring multi-arch manifest ${PRIMARY_TAG} -> ${target_tag}"
+            docker buildx imagetools create -t "${target_tag}" "${PRIMARY_TAG}"
           done

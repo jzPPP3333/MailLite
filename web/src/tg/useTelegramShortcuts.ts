@@ -365,6 +365,21 @@ export function useTelegramShortcuts(params: UseTelegramShortcutsParams) {
       };
 
       if (
+        !isEditable &&
+        !anyModalOpen &&
+        !paletteOpen &&
+        !ev.metaKey &&
+        !ev.ctrlKey &&
+        !ev.altKey &&
+        !ev.shiftKey &&
+        ev.key === '/'
+      ) {
+        ev.preventDefault();
+        window.dispatchEvent(new CustomEvent('maillite:focus-tg-search'));
+        return;
+      }
+
+      if (
         ev.altKey &&
         !anyModalOpen &&
         !paletteOpen &&

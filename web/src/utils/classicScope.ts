@@ -1,5 +1,167 @@
 import type { Account, MailFilter, OverviewCounts } from '../api/client';
 
+export type ClassicFilterChangeSource =
+  | 'account'
+  | 'smart_mailbox'
+  | 'clear_account'
+  | 'other';
+
+const CONTACT_SCOPED_SMART_FILTERS = new Set<MailFilter>([
+  'unread',
+  'otp',
+  'starred',
+  'sent',
+  'spam',
+]);
+
+const NON_CONTACT_SPECIAL_FILTERS = new Set<MailFilter>([
+  'feedback',
+  'tasks',
+  'calendar',
+  'meetings',
+  'snoozed',
+]);
+
+export function resolveContactMessageListFilter(
+  hasActiveContact: boolean,
+  selectedFilter: MailFilter
+): MailFilter {
+  if (!hasActiveContact) return selectedFilter;
+  if (CONTACT_SCOPED_SMART_FILTERS.has(selectedFilter)) {
+    return selectedFilter;
+  }
+  return 'all';
+}
+
+export function mergeSenderAccountIds(params: {
+  prevIds?: readonly number[] | null;
+  incomingIds?: readonly number[] | null;
+  fallbackAccountId?: number | null;
+  replaceAuthoritative?: boolean;
+}): number[] {
+  const {
+    prevIds,
+    incomingIds,
+    fallbackAccountId = 0,
+    replaceAuthoritative = false,
+  } = params;
+
+  const normalize = (list?: readonly number[] | null): number[] => {
+    const out: number[] = [];
+    if (!Array.isArray(list)) return out;
+    for (const raw of list) {
+      const id = Number(raw);
+      if (Number.isInteger(id) && id > 0 && !out.includes(id)) {
+        out.push(id);
+      }
+    }
+    return out;
+  };
+
+  const incomingClean = normalize(incomingIds);
+  if (replaceAuthoritative && incomingClean.length > 0) {
+    return incomingClean;
+  }
+
+  const merged = normalize(prevIds);
+  for (const id of incomingClean) {
+    if (!merged.includes(id)) merged.push(id);
+  }
+  const fb = Number(fallbackAccountId);
+  if (Number.isInteger(fb) && fb > 0 && !merged.includes(fb)) {
+    merged.push(fb);
+  }
+  return merged;
+}
+
+/**
+ * 判断左栏切换邮箱或智能信箱时，是否应保留当前聚合联系人（activeContact）：
+ * - 切回「全部邮箱」(nextAccountId === 0)：始终保留；
+ * - 切换到目标单邮箱(nextAccountId > 0)：
+ *   - 两个邮箱共同拥有该联系人（已知 account_ids 命中 nextAccountId）→ 不跳变，直接保留；
+ *   - 已知权威全局 account_ids 且明确不包含 nextAccountId → 立即跳变，清除 activeContact；
+ *   - 尚未掌握权威全局 account_ids（冷门联系人）→ 先乐观保留并标记 needsVerify，待轻量核验后决定保留或跳变；
+ * - 点击「全部收件」或行动项/反馈视图 → 退出联系人聚合回归全局视图；
+ * - 点击专项智能信箱（未读/验证码/星标/已发送/垃圾邮件）→ 在当前联系人内做二次过滤。
+ */
+export function resolveContactRetentionOnScopeChange(params: {
+  source: ClassicFilterChangeSource;
+  nextFilter: MailFilter;
+  nextAccountId: number;
+  hasActiveContact: boolean;
+  contactAccountIds?: readonly number[] | null;
+  contactAccountIdsAuthoritative?: boolean;
+}): { keepContact: boolean; needsVerify: boolean } {
+  const {
+    source,
+    nextFilter,
+    nextAccountId,
+    hasActiveContact,
+    contactAccountIds,
+    contactAccountIdsAuthoritative = false,
+  } = params;
+
+  if (!hasActiveContact) {
+    return { keepContact: false, needsVerify: false };
+  }
+  if (NON_CONTACT_SPECIAL_FILTERS.has(nextFilter)) {
+    return { keepContact: false, needsVerify: false };
+  }
+  if (source === 'other') {
+    return { keepContact: false, needsVerify: false };
+  }
+  if (source === 'smart_mailbox') {
+    if (nextFilter === 'all' || !CONTACT_SCOPED_SMART_FILTERS.has(nextFilter)) {
+      return { keepContact: false, needsVerify: false };
+    }
+  }
+
+  if (nextAccountId <= 0) {
+    return { keepContact: true, needsVerify: false };
+  }
+  if (Array.isArray(contactAccountIds) && contactAccountIds.includes(nextAccountId)) {
+    return { keepContact: true, needsVerify: false };
+  }
+  if (contactAccountIdsAuthoritative) {
+    return { keepContact: false, needsVerify: false };
+  }
+  return { keepContact: true, needsVerify: true };
+}
+
+/**
+ * 切换邮箱或退出联系人聚合时，判定是否必须清理当前已打开的单封邮件（selectedMessageId / detail），
+ * 防止跨邮箱残影及右栏聚合流找不到旧邮箱邮件 ID 触发无意义的连续翻页。
+ */
+export function shouldClearSelectedMessageOnScopeChange(params: {
+  prevAccountId: number;
+  nextAccountId: number;
+  currentMessageAccountId?: number | null;
+  prevHasContact: boolean;
+  nextHasContact: boolean;
+}): boolean {
+  const {
+    prevAccountId,
+    nextAccountId,
+    currentMessageAccountId = 0,
+    prevHasContact,
+    nextHasContact,
+  } = params;
+
+  if (prevHasContact && !nextHasContact) {
+    return true;
+  }
+  if (prevAccountId === nextAccountId) {
+    return false;
+  }
+  if (nextAccountId > 0) {
+    if (!currentMessageAccountId || currentMessageAccountId <= 0) {
+      return true;
+    }
+    return currentMessageAccountId !== nextAccountId;
+  }
+  return false;
+}
+
 /**
  * 点击左栏「智能信箱」按钮时解析目标筛选作用域：
  * - 点击「全部收件」(filter === 'all')：始终退出单个邮箱限定，回到全局「全部邮箱」(accountId = 0)；

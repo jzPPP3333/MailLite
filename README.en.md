@@ -55,7 +55,7 @@ This repository also maintains the read-only **`MailLite OnlyIn`** track (`onlyi
 
 - **Dual Views, Actions & Outbound Control**: Switch between `/` 3-pane and `/tg` chat with Snooze, tasks, `.ics` meetings/RSVP, private calendar feeds, and `/tg` Action Bot, plus aliases, external SMTP, 5s Undo Send, and scheduled send.
 - **Protocols, Cloudflare Inbound & Scale**: Supports `IMAP`, `Microsoft Graph`, Google / Microsoft OAuth2, and Cloudflare Email Routing HMAC webhooks, plus multi-column paste import, staggered checks, and ephemeral mode.
-- **Search Operators & Regex**: Indexes messages and attachment filenames via SQLite FTS5 with `from:`, `to:`, `has:`, `is:`, `filename:` operators, RE2 regex matching, saved searches, and the `?` cheatsheet.
+- **Search Operators & Regex**: Indexes messages and attachment names via FTS5 with `from:`, `to:`, `has:`, `is:`, `filename:`, and `newer_than:` operators, search assist with snippet highlights, RE2 regex, saved searches, and `?` cheatsheet.
 - **Local Privacy & Anti-Tracking**: Extracts 4–8 digit OTPs locally without LLM SDKs; sanitizes HTML, proxies remote images per account while stripping trackers, and supports DKIM-verified RFC 8058 unsubscribe, `/s#token` read-only shares, and `.mlbak` backups.
 - **Desktop & Notifications**: Wails v3 desktop app switches at runtime between `Local`, `Attach`, and `Remote` (NAS/Docker) with tray OTP copy; supports QR PWA, NTFY, HMAC Webhooks, Bark, Telegram Bot, quiet hours, and redacted OTP APIs.
 
@@ -91,7 +91,7 @@ brew install maillite && brew services start maillite
 <summary>Manual binary &amp; service</summary>
 
 ```bash
-tar -xzf maillite-full-v1.3.24-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
+tar -xzf maillite-full-v1.3.25-darwin-arm64.tar.gz && chmod +x maillite-full-darwin-arm64
 xattr -cr maillite-full-darwin-arm64
 ./maillite-full-darwin-arm64 serve --open        # Listens on 18888 (loopback guard active)
 ./maillite-full-darwin-arm64 service install     # macOS LaunchAgent: install | status | uninstall
@@ -213,6 +213,7 @@ Automatically disabled inside form inputs and during IME composition:
 | Key | Scope | Action |
 | --- | --- | --- |
 | `⌘K` / `Ctrl + K` | `/` & `/tg` | Search & command palette |
+| `/` | `/` & `/tg` | Focus search box |
 | `?` | `/` & `/tg` | Shortcuts & search operators cheatsheet |
 | `Alt + C` / `Option + C` | `/` & `/tg` | Copy OTP from current or latest email |
 | `Alt + F` / `Option + F` | `/` & `/tg` | Collapse or expand sidebar |
@@ -221,7 +222,7 @@ Automatically disabled inside form inputs and during IME composition:
 | `S` / `U` / `#` | `/` | Star / Read & Unread / Delete (5s Undo) |
 | `Alt + I` / `Alt + B` | `/tg` | Toggle right drawer / toggle left chat list |
 
-Search operators: `from:`, `to:`, `subject:"..."`, `has:attachment`, `has:otp`, `is:unread`, `-is:read`, `after:2026-01-01`, `filename:invoice`, `re:(?i)order-[0-9]{4}`.
+Search operators: `from:`, `to:`, `subject:"..."`, `has:attachment`, `has:otp`, `is:unread`, `-is:read`, `newer_than:7d`, `after:2026-01-01`, `filename:invoice`, `re:(?i)order-[0-9]{4}`.
 
 </details>
 
@@ -232,7 +233,7 @@ Supports multi-column paste parsing (`email----password` or with proxy/token col
 
 | Default Routing | Presets |
 | --- | --- |
-| **Via Proxy** | `Gmail` (password or native OAuth2), `Outlook / Hotmail / Microsoft 365` (OAuth2 + `IMAP` / `Microsoft Graph`), `iCloud Mail`, `Fastmail`, `Yahoo Mail`, `Yandex Mail`, `Zoho Mail` |
+| **Via Proxy** | `Gmail` (password or native OAuth2), `Outlook / Hotmail / Microsoft 365` (OAuth2 + `IMAP` / `Microsoft Graph`), `LINUX DO Mail` (`@linux.do`), `iCloud Mail`, `Fastmail`, `Yahoo Mail`, `Yandex Mail`, `Zoho Mail` |
 | **Direct** | `QQ Mail / Foxmail`, `NetEase 163 / 126 / yeah.net / 188.com / vip`, `Zoho China`, `Tencent Exmail`, `Alibaba Mail`, `Feishu Mail` |
 | **Custom** | Any `SSL/TLS` IMAP server and dedicated external SMTP relay, with per-account proxy overrides |
 

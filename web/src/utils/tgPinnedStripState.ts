@@ -1,6 +1,8 @@
 export const TG_PINNED_STRIP_COLLAPSED_KEY = 'mh_tg_pinned_strip_collapsed';
 export const TG_OTP_BOT_PINNED_KEY = 'mh_tg_otp_bot_pinned';
 export const TG_OTP_BOT_VIRTUAL_KEY = '__tg_otp_bot__';
+export const TG_ACTION_BOT_PINNED_KEY = 'mh_tg_action_bot_pinned';
+export const TG_ACTION_BOT_VIRTUAL_KEY = '__tg_action_bot__';
 export const TG_DISMISSED_OTP_PILL_ID_KEY = 'mh_tg_dismissed_otp_pill_id';
 export const TG_OTP_PILL_FRESH_WINDOW_MS = 15 * 60 * 1000;
 export const TG_OTP_PILL_CLOCK_SKEW_TOLERANCE_MS = 5 * 60 * 1000;
@@ -92,6 +94,7 @@ export interface PinnedStripVisibilityParams {
   showFeedbackBot: boolean;
   viewMode: 'sender' | 'channel';
   pinnedSendersCount: number;
+  showActionBot?: boolean;
 }
 
 /**
@@ -107,6 +110,7 @@ export function shouldShowPinnedStripRail(
   return (
     params.accountsCount > 0 ||
     params.otpTotalCount > 0 ||
+    params.showActionBot ||
     params.showFeedbackBot ||
     (params.viewMode === 'sender' && params.pinnedSendersCount > 0)
   );
@@ -117,6 +121,7 @@ export interface PinnedStripToggleHintParams {
   lastOtpCode?: string;
   otpUnreadCount?: number;
   feedbackUnreadCount?: number;
+  actionBadgeCount?: number;
   pinnedSendersCount?: number;
   tr: (zh: string, en: string) => string;
 }
@@ -133,6 +138,7 @@ export function buildPinnedStripToggleTitle(
     lastOtpCode = '',
     otpUnreadCount = 0,
     feedbackUnreadCount = 0,
+    actionBadgeCount = 0,
     pinnedSendersCount = 0,
     tr,
   } = params;
@@ -152,6 +158,9 @@ export function buildPinnedStripToggleTitle(
   const botUnread = Math.max(0, otpUnreadCount) + Math.max(0, feedbackUnreadCount);
   if (botUnread > 0) {
     extras.push(tr(`${botUnread} 条未读`, `${botUnread} unread`));
+  }
+  if (actionBadgeCount > 0) {
+    extras.push(tr(`${actionBadgeCount} 项待办`, `${actionBadgeCount} actions`));
   }
   if (pinnedSendersCount > 0) {
     extras.push(
@@ -1072,4 +1081,141 @@ export function findOTPBotTimeInsertIndex(
     return !Number.isFinite(ts) || ts <= botTs;
   });
   return idx === -1 ? timestamps.length : idx;
+}
+
+
+/**
+ * 解析「行动助手 Bot」在会话列表中的独立置顶偏好。
+ * 默认置顶（true）：进入纵向置顶对话框与顶部胶囊置顶栏；
+ * 用户显式取消置顶（"0" / "false"）后，回落到普通列表首位展示。
+ */
+export function parseActionBotPinned(raw: string | null): boolean {
+  if (raw === '0' || raw === 'false') return false;
+  if (raw === '1' || raw === 'true') return true;
+  return true;
+}
+
+export function serializeActionBotPinned(pinned: boolean): string {
+  return pinned ? '1' : '0';
+}
+
+/**
+ * 判断顶部横向快捷栏是否应展示「行动助手 Bot」槽位。
+ * 全部聊天视图始终展示；未读筛选下仅在存在待办/日程/稍后时展示；其余筛选与归档/自定义文件夹不展示。
+ */
+export function shouldShowActionBotInPinnedStrip(params: {
+  viewingArchived: boolean;
+  activeFolderId: number;
+  folder: 'all' | 'unread' | 'otp' | 'starred' | 'spam';
+  actionTotalCount: number;
+  accountsCount?: number;
+}): boolean {
+  if (params.viewingArchived || params.activeFolderId !== 0) return false;
+  if ((params.accountsCount ?? 1) <= 0 && params.actionTotalCount <= 0) {
+    return false;
+  }
+  if (params.folder === 'all') return true;
+  if (params.folder === 'unread') return params.actionTotalCount > 0;
+  return false;
+}
+
+/**
+ * 判断列表内联搜索关键词是否命中「行动助手 Bot」。
+ */
+export function matchesActionBotSearch(searchQuery: string): boolean {
+  const q = searchQuery.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = [
+    '行动助手',
+    '行动',
+    '行程',
+    '日程',
+    '待办',
+    '会议',
+    '稍后',
+    '提醒',
+    'action',
+    'assistant',
+    'task',
+    'tasks',
+    'calendar',
+    'event',
+    'events',
+    'meeting',
+    'snooze',
+    'itinerary',
+    'bot',
+  ]
+    .join(' ')
+    .toLowerCase();
+  return haystack.includes(q);
+}
+
+export interface ActionBotListPlacementParams {
+  viewMode: 'sender' | 'channel';
+  viewingArchived: boolean;
+  activeFolderId: number;
+  folder: 'all' | 'unread' | 'otp' | 'starred' | 'spam';
+  groupSortMode: 'time' | 'scene' | 'unread_first' | 'volume';
+  searchQuery: string;
+  /** 手动展开横向置顶栏且栏内展示行动助手入口（此时列表内去重隐藏） */
+  manualStripShowingActionBot: boolean;
+  /** 桌面端窄轨收起态：顶部无行动助手独立槽位，列表/置顶托盘保留展示 */
+  desktopCollapsed?: boolean;
+  accountsCount: number;
+  actionBotPinned: boolean;
+  actionTotalCount: number;
+}
+
+export interface ActionBotListPlacement {
+  showInPinnedDock: boolean;
+  showInMainList: boolean;
+  insertBeforeIndex: number;
+}
+
+/**
+ * 裁决「行动助手 Bot」在左侧会话列表中的落位。
+ */
+export function resolveActionBotListPlacement(
+  params: ActionBotListPlacementParams
+): ActionBotListPlacement {
+  const hidden: ActionBotListPlacement = {
+    showInPinnedDock: false,
+    showInMainList: false,
+    insertBeforeIndex: -1,
+  };
+  if (
+    params.viewMode !== 'sender' ||
+    params.viewingArchived ||
+    params.activeFolderId !== 0
+  ) {
+    return hidden;
+  }
+  if (params.manualStripShowingActionBot && !params.desktopCollapsed) {
+    return hidden;
+  }
+  if (params.accountsCount === 0 && params.actionTotalCount <= 0) {
+    return hidden;
+  }
+  if (
+    params.folder === 'starred' ||
+    params.folder === 'spam' ||
+    params.folder === 'otp'
+  ) {
+    return hidden;
+  }
+  if (params.folder === 'unread' && params.actionTotalCount <= 0) {
+    return hidden;
+  }
+  const trimmedSearch = params.searchQuery.trim();
+  if (trimmedSearch.length > 0 && !matchesActionBotSearch(params.searchQuery)) {
+    return hidden;
+  }
+  if (params.groupSortMode !== 'time') {
+    return { showInPinnedDock: false, showInMainList: true, insertBeforeIndex: 0 };
+  }
+  if (params.actionBotPinned && trimmedSearch.length === 0) {
+    return { showInPinnedDock: true, showInMainList: false, insertBeforeIndex: -1 };
+  }
+  return { showInPinnedDock: false, showInMainList: true, insertBeforeIndex: 0 };
 }

@@ -54,10 +54,18 @@ export class HiddenSSECoalescer {
   private historySyncProgress = new Map<number, HistorySyncProgressPayload>();
   private newMessage: MessageSummary | null = null;
   private outboxUpdated = new Map<number, OutboxItemSummary>();
+  private updateProgress: unknown = null;
+  private hasActionsChanged = false;
+  private actionsChangedPayload: unknown = null;
 
   // 返回 true 表示已纳入合并队列；返回 false 表示应立即按原始逻辑派发（一次性导航/宿主事件等）
   enqueue(pkt: SSEPacket): boolean {
     const payload = pkt.payload;
+    if (pkt.type === 'actions_changed') {
+      this.hasActionsChanged = true;
+      this.actionsChangedPayload = pkt.payload ?? null;
+      return true;
+    }
     if (!payload || typeof payload !== 'object') return false;
     switch (pkt.type) {
       case 'overview_counts':
@@ -101,6 +109,9 @@ export class HiddenSSECoalescer {
         this.outboxUpdated.set(id, item);
         return true;
       }
+      case 'update_progress':
+        this.updateProgress = payload;
+        return true;
       default:
         return false;
     }
@@ -114,6 +125,9 @@ export class HiddenSSECoalescer {
     const historyProgress = Array.from(this.historySyncProgress.values());
     const newestMessage = this.newMessage;
     const outboxItems = Array.from(this.outboxUpdated.values());
+    const latestProgress = this.updateProgress;
+    const hasActionsChanged = this.hasActionsChanged;
+    const actionsChangedPayload = this.actionsChangedPayload;
     this.clear();
 
     if (overviewCounts) handlers.onOverviewCounts(overviewCounts);
@@ -123,6 +137,20 @@ export class HiddenSSECoalescer {
     for (const payload of historyProgress) handlers.onHistorySyncProgress?.(payload);
     if (newestMessage) handlers.onNewMessage?.(newestMessage);
     for (const payload of outboxItems) handlers.onOutboxUpdated?.(payload);
+    if (hasActionsChanged && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('maillite:actions-changed', {
+          detail: actionsChangedPayload,
+        })
+      );
+    }
+    if (latestProgress && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('maillite:update-progress', {
+          detail: latestProgress,
+        })
+      );
+    }
   }
 
   clear(): void {
@@ -133,6 +161,9 @@ export class HiddenSSECoalescer {
     this.historySyncProgress.clear();
     this.newMessage = null;
     this.outboxUpdated.clear();
+    this.updateProgress = null;
+    this.hasActionsChanged = false;
+    this.actionsChangedPayload = null;
   }
 }
 
@@ -141,6 +172,12 @@ function dispatchSSEPacket(
   payload: unknown,
   cur: MailboxSSEHandlers
 ): void {
+  if (type === 'actions_changed') {
+    window.dispatchEvent(
+      new CustomEvent('maillite:actions-changed', { detail: payload ?? null })
+    );
+    return;
+  }
   if (!payload) return;
   const payloadIsObject = typeof payload === 'object';
   if (type === 'overview_counts') {
@@ -178,6 +215,12 @@ function dispatchSSEPacket(
   } else if (type === 'update_staged') {
     window.dispatchEvent(
       new CustomEvent('maillite:update-staged', {
+        detail: payload,
+      })
+    );
+  } else if (type === 'update_progress') {
+    window.dispatchEvent(
+      new CustomEvent('maillite:update-progress', {
         detail: payload,
       })
     );

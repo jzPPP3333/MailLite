@@ -558,6 +558,7 @@ func TestCalendarICSIngestSequenceConflictsRSVPAndExport(t *testing.T) {
 		OK          bool                `json:"ok"`
 		Event       store.CalendarEvent `json:"event"`
 		ReplyQueued bool                `json:"reply_queued"`
+		ReplyError  string              `json:"reply_error"`
 	}
 	status, raw = env.doJSON(http.MethodPost, fmt.Sprintf("/api/calendar/events/%d/rsvp", cfEvent.ID), map[string]any{
 		"status":     "tentative",
@@ -565,6 +566,9 @@ func TestCalendarICSIngestSequenceConflictsRSVPAndExport(t *testing.T) {
 	}, &cfRSVP)
 	if status != http.StatusOK || !cfRSVP.OK || cfRSVP.Event.RSVPStatus != "tentative" || cfRSVP.ReplyQueued {
 		t.Fatalf("CF 日程 RSVP 应仅更新状态不回信: status=%d body=%s", status, string(raw))
+	}
+	if cfRSVP.ReplyError != "Cloudflare 纯入站账号不支持外发邮件，仅更新本地 RSVP 状态" {
+		t.Fatalf("CF 日程 RSVP reply_error 异常: %q", cfRSVP.ReplyError)
 	}
 	queued, err := env.st.ListOutboxItems("", 10)
 	if err != nil || len(queued) != 0 {

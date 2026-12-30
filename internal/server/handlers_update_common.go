@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/updater"
@@ -39,6 +41,117 @@ func toStoreCustomSources(cleaned []updater.UpdateSource) []store.CustomUpdateSo
 	return out
 }
 
+func (s *Server) currentUpdateProgress() updater.UpdateProgress {
+	s.updateProgressMu.RLock()
+	p := s.updateProgress
+	s.updateProgressMu.RUnlock()
+	if p.Phase == "" {
+		p.Phase = "idle"
+	}
+	return p
+}
+
+func (s *Server) publishUpdateProgress(p updater.UpdateProgress) {
+	if !p.Active {
+		p.Cancellable = false
+	} else {
+		p.Cancellable = updater.IsCancellableUpdatePhase(p.Phase)
+	}
+	if p.UpdatedAt == "" {
+		p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	s.updateProgressMu.Lock()
+	s.updateProgress = p
+	s.updateProgressMu.Unlock()
+	if s.hub != nil {
+		s.hub.Broadcast("update_progress", p)
+	}
+}
+
+func (s *Server) currentPhaseUnlocked() string {
+	if s.updateProgress.Phase == "" {
+		return "idle"
+	}
+	return s.updateProgress.Phase
+}
+
+// beginUpdateTask 为一次更新/预下载任务创建可取消的派生 context 并登记取消句柄（复用 updateProgressMu，避免锁嵌套）
+func (s *Server) beginUpdateTask(parent context.Context) (ctx context.Context, token uint64, cleanup func()) {
+	ctx, cancel := context.WithCancel(parent)
+	s.updateProgressMu.Lock()
+	s.updateTaskToken++
+	token = s.updateTaskToken
+	s.updateTaskCancel = cancel
+	s.updateTaskCancelReq = false
+	s.updateProgressMu.Unlock()
+	cleanup = func() {
+		cancel()
+		s.updateProgressMu.Lock()
+		if s.updateTaskToken == token {
+			s.updateTaskCancel = nil
+			s.updateTaskCancelReq = false
+		}
+		s.updateProgressMu.Unlock()
+	}
+	return ctx, token, cleanup
+}
+
+func (s *Server) wasUpdateTaskCancelled(token uint64) bool {
+	s.updateProgressMu.RLock()
+	defer s.updateProgressMu.RUnlock()
+	return s.updateTaskToken == token && s.updateTaskCancelReq
+}
+
+func (s *Server) cancelActiveUpdateTask() (cancelled bool, notCancellable bool, phase string) {
+	s.updateProgressMu.Lock()
+	if !s.updateProgress.Active || s.updateTaskCancel == nil {
+		phase = s.currentPhaseUnlocked()
+		s.updateProgressMu.Unlock()
+		return false, false, phase
+	}
+	if !updater.IsCancellableUpdatePhase(s.updateProgress.Phase) {
+		phase = s.updateProgress.Phase
+		s.updateProgressMu.Unlock()
+		return false, true, phase
+	}
+	s.updateTaskCancelReq = true
+	cancelFn := s.updateTaskCancel
+	prevMode := s.updateProgress.Mode
+	prevVersion := s.updateProgress.Version
+	s.updateProgressMu.Unlock()
+
+	cancelFn()
+	s.publishUpdateProgress(updater.UpdateProgress{
+		Active:      false,
+		Cancellable: false,
+		Mode:        prevMode,
+		Phase:       "cancelled",
+		Version:     prevVersion,
+	})
+	return true, false, "cancelled"
+}
+
+func (s *Server) handleCancelUpdate(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "局域网免密访问模式下禁止取消更新任务")
+		return
+	}
+	cancelled, notCancellable, phase := s.cancelActiveUpdateTask()
+	if notCancellable {
+		writeError(w, http.StatusConflict, "已进入校验或安装阶段，无法取消")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"cancelled": cancelled,
+		"phase":     phase,
+	})
+}
+
+func (s *Server) handleGetUpdateProgress(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.currentUpdateProgress())
+}
+
 func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSettings) map[string]any {
 	rt := updater.DetectRuntimeEnv()
 	custom := toUpdaterCustomSources(cfg.CustomUpdateSources)
@@ -72,6 +185,7 @@ func (s *Server) buildUpdateConfigPayload(r *http.Request, cfg store.SystemSetti
 		"auto_update":     autoUpdate,
 		"can_auto_update": rt.CanSelfUpdate,
 		"staged_update":   staged,
+		"progress":        s.currentUpdateProgress(),
 	}
 }
 
@@ -95,9 +209,9 @@ func (s *Server) handleSaveUpdateConfig(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		SourceID      *string                `json:"source_id,omitempty"`
+		SourceID      *string                 `json:"source_id,omitempty"`
 		CustomSources *[]updater.UpdateSource `json:"custom_sources,omitempty"`
-		AutoUpdate    *bool                  `json:"auto_update,omitempty"`
+		AutoUpdate    *bool                   `json:"auto_update,omitempty"`
 	}
 	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, false, "无效的更新配置 JSON") {
 		return

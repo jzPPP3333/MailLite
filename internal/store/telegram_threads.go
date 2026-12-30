@@ -3,10 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 func sortSenderThreads(list []SenderThread, sortBy string) {
@@ -344,33 +344,21 @@ func normalizeSenderPeerFields(t *SenderThread, peerName, peerAddr, latestFromNa
 	return peerAddr
 }
 
-func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch string) (bool, error) {
+func appendSenderThreadSearchCondition(where *[]string, args *[]any, rawSearch string) (bool, ParsedSearchQuery, error) {
 	kw := strings.TrimSpace(rawSearch)
 	if kw == "" {
-		return false, nil
+		return false, ParsedSearchQuery{}, nil
 	}
-	aliasSub := fmt.Sprintf("(%s) IN (SELECT sender_key FROM sender_prefs WHERE custom_name != '' AND LOWER(custom_name) LIKE ?)", SenderKeyExpr)
-	termBuilder := func(term string) (string, []any) {
-		aliasLike := "%" + strings.ToLower(term) + "%"
-		if utf8.RuneCountInString(term) >= 3 {
-			escaped := ftsPhraseQuery(term)
-			return "(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?) OR a.email LIKE ? OR " + aliasSub + " OR EXISTS (SELECT 1 FROM attachments att JOIN attachments_fts fts ON fts.rowid = att.id WHERE att.message_id = m.id AND att.is_inline = 0 AND attachments_fts MATCH ?))",
-				[]any{escaped, "%" + term + "%", aliasLike, escaped}
-		}
-		like := "%" + term + "%"
-		return "(m.subject LIKE ? OR m.from_name LIKE ? OR m.from_address LIKE ? OR m.to_address LIKE ? OR m.cc_address LIKE ? OR m.text_body LIKE ? OR m.otp_code LIKE ? OR a.email LIKE ? OR " + aliasSub + " OR EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.is_inline = 0 AND att.filename LIKE ?))",
-			[]any{like, like, like, like, like, like, like, like, aliasLike, like}
-	}
-	conds, condArgs, err := buildSearchConditionsWithTermBuilder(kw, termBuilder)
+	conds, condArgs, parsed, err := buildSearchConditions(kw)
 	if err != nil {
-		return false, err
+		return false, parsed, err
 	}
 	if len(conds) == 0 {
-		return false, nil
+		return false, parsed, nil
 	}
 	*where = append(*where, conds...)
 	*args = append(*args, condArgs...)
-	return true, nil
+	return true, parsed, nil
 }
 
 func sortUniqueAccountIDs(ids []int64) []int64 {
@@ -500,12 +488,14 @@ func (s *Store) scanSenderThreads(
 	isSpamFilter := filterNorm == "spam"
 	filterSQL := ""
 	hasSearch := false
+	var parsedSearch ParsedSearchQuery
 	if !collectSidebar {
-		applied, sErr := appendSenderThreadSearchCondition(&where, &args, q.Search)
+		applied, parsed, sErr := appendSenderThreadSearchCondition(&where, &args, q.Search)
 		if sErr != nil {
 			return nil, sErr
 		}
 		hasSearch = applied
+		parsedSearch = parsed
 	}
 	if isSpamFilter && !collectSidebar {
 		// 垃圾箱视图只聚合垃圾箱内邮件，计数与消息流口径保持一致
@@ -555,17 +545,12 @@ func (s *Store) scanSenderThreads(
 				GROUP_CONCAT(DISTINCT m.account_id) AS account_ids_csv,
 				MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_name) != '' THEN m.from_name ELSE '' END) AS peer_name,
 				MAX(CASE WHEN m.direction != 'outbound' AND TRIM(m.from_address) != '' THEN m.from_address ELSE '' END) AS peer_addr,
-				MAX(printf('%%s|%%020d', COALESCE(m.received_at, ''), m.id)) AS latest_key
+				MAX(printf('%%s|%%020d', COALESCE(m.received_at, ''), m.id)) AS latest_key,
+				MAX(CASE WHEN m.is_read = 0 AND m.otp_code != '' AND m.received_at >= ? THEN printf('%%s|%%020d|%%s', COALESCE(m.received_at, ''), m.id, m.otp_code) ELSE '' END) AS fresh_otp_key
 			FROM messages m
 			JOIN accounts a ON a.id = m.account_id
 			WHERE %s
 			GROUP BY %s
-		),
-		fresh_otp AS (
-			SELECT %s AS sender_key, m.otp_code, ROW_NUMBER() OVER (PARTITION BY %s ORDER BY m.received_at DESC, m.id DESC) AS rn
-			FROM messages m
-			JOIN accounts a ON a.id = m.account_id
-			WHERE %s AND m.is_read = 0 AND m.otp_code != '' AND m.received_at >= ?
 		)
 		SELECT
 			agg.sender_key, agg.peer_name, agg.peer_addr,
@@ -577,23 +562,22 @@ func (s *Store) scanSenderThreads(
 			lm.id, lm.account_id, la.email, la.display_name,
 			la.provider, lm.direction, lm.from_name, lm.from_address,
 			lm.to_address, lm.subject, lm.snippet,
-			COALESCE(NULLIF(lm.otp_code, ''), fresh_otp.otp_code, ''),
+			lm.otp_code,
+			COALESCE(agg.fresh_otp_key, ''),
 			lm.verify_url,
 			lm.received_at, lm.is_read, lm.is_starred, lm.has_attachments
 		FROM agg
 		JOIN messages lm ON lm.id = CAST(SUBSTR(agg.latest_key, -20) AS INTEGER)
 		JOIN accounts la ON la.id = lm.account_id
-		LEFT JOIN fresh_otp ON fresh_otp.sender_key = agg.sender_key AND fresh_otp.rn = 1
 		LEFT JOIN sender_prefs sp ON sp.sender_key = agg.sender_key
 		WHERE 1=1%s
 		ORDER BY COALESCE(sp.is_pinned, 0) DESC, sp.pinned_at DESC, lm.received_at DESC, lm.id DESC
-	`, SenderKeyExpr, strings.Join(where, " AND "), SenderKeyExpr, SenderKeyExpr, SenderKeyExpr, strings.Join(where, " AND "), filterSQL)
+	`, SenderKeyExpr, strings.Join(where, " AND "), SenderKeyExpr, filterSQL)
 
 	freshCutoff := time.Now().Add(-15 * time.Minute).UTC()
-	queryArgs := make([]any, 0, len(args)*2+1)
-	queryArgs = append(queryArgs, args...)
-	queryArgs = append(queryArgs, args...)
+	queryArgs := make([]any, 0, len(args)+1)
 	queryArgs = append(queryArgs, freshCutoff)
+	queryArgs = append(queryArgs, args...)
 
 	queryCtx := context.Background()
 	var cancel context.CancelFunc
@@ -617,7 +601,7 @@ func (s *Store) scanSenderThreads(
 
 	for rows.Next() {
 		var t SenderThread
-		var peerName, peerAddr, rawOverride, rawSceneOverride, rawCustomName, accCSV, latestFromName, latestFromAddr, latestToAddr string
+		var peerName, peerAddr, rawOverride, rawSceneOverride, rawCustomName, accCSV, latestFromName, latestFromAddr, latestToAddr, freshOTPKey string
 		var pinned, muted, archived, blocked, unreadOTPCount, verifyCount, isRead, isStarred, hasAtt int
 		if err := rows.Scan(
 			&t.SenderKey, &peerName, &peerAddr, &pinned, &muted, &archived, &blocked, &rawOverride, &rawSceneOverride, &rawCustomName,
@@ -625,9 +609,14 @@ func (s *Store) scanSenderThreads(
 			&t.StarredCount, &t.AccountCount, &accCSV,
 			&t.LastMessageID, &t.LastAccountID, &t.LastAccountEmail, &t.LastAccountName, &t.LastAccountProvider,
 			&t.LastDirection, &latestFromName, &latestFromAddr, &latestToAddr, &t.LastSubject, &t.LastSnippet,
-			&t.LastOTPCode, &t.LastVerifyURL, &t.LastReceivedAt, &isRead, &isStarred, &hasAtt,
+			&t.LastOTPCode, &freshOTPKey, &t.LastVerifyURL, &t.LastReceivedAt, &isRead, &isStarred, &hasAtt,
 		); err != nil {
 			return nil, err
+		}
+		if t.LastOTPCode == "" && freshOTPKey != "" {
+			if lastSep := strings.LastIndexByte(freshOTPKey, '|'); lastSep >= 0 && lastSep+1 < len(freshOTPKey) {
+				t.LastOTPCode = freshOTPKey[lastSep+1:]
+			}
 		}
 
 		isArchived := archived != 0
@@ -759,6 +748,9 @@ func (s *Store) scanSenderThreads(
 		}
 		s.hydrateCrossAccountIDs(paged, cond, q.AccountID)
 	}
+	if hasSearch && len(paged) > 0 {
+		s.hydrateSenderThreadSearchContexts(queryCtx, paged, parsedSearch)
+	}
 
 	var triageCleanable *int
 	if collectSidebar {
@@ -776,6 +768,161 @@ func (s *Store) scanSenderThreads(
 		CustomFolders:   exportCustomFoldersFromSnapshots(snaps),
 		TriageCleanable: triageCleanable,
 	}, nil
+}
+
+// hydrateSenderThreadSearchContexts 为搜索命中的当前页联系人会话补齐命中上下文摘要与命中来源标签（仅查询本页 LastMessageID，零全表开销）。
+func (s *Store) hydrateSenderThreadSearchContexts(ctx context.Context, list []SenderThread, parsed ParsedSearchQuery) {
+	terms := parsed.collectSnippetTerms()
+	var compiledRegexps []*regexp.Regexp
+	for _, pat := range parsed.Regexps {
+		if re, err := compileCachedSQLiteRegexp(pat); err == nil {
+			compiledRegexps = append(compiledRegexps, re)
+		}
+	}
+	if len(terms) == 0 && len(parsed.From) == 0 && len(compiledRegexps) == 0 {
+		return
+	}
+
+	placeholders := make([]string, 0, len(list))
+	idArgs := make([]any, 0, len(list))
+	for i := range list {
+		if list[i].LastMessageID > 0 {
+			placeholders = append(placeholders, "?")
+			idArgs = append(idArgs, list[i].LastMessageID)
+		}
+	}
+	if len(idArgs) == 0 {
+		return
+	}
+
+	type extraRow struct {
+		textBody          string
+		translatedSubject string
+		translatedBody    string
+	}
+	extras := make(map[int64]extraRow, len(idArgs))
+	bodySQL := fmt.Sprintf(`
+		SELECT id, SUBSTR(text_body, 1, 65536), translated_subject, SUBSTR(translated_body, 1, 65536)
+		FROM messages
+		WHERE id IN (%s)
+	`, strings.Join(placeholders, ","))
+	if rows, err := s.readDB.QueryContext(ctx, bodySQL, idArgs...); err == nil {
+		for rows.Next() {
+			var id int64
+			var ex extraRow
+			if scanErr := rows.Scan(&id, &ex.textBody, &ex.translatedSubject, &ex.translatedBody); scanErr == nil {
+				extras[id] = ex
+			}
+		}
+		_ = rows.Close()
+	}
+
+	attsByMsg := make(map[int64][]string)
+	attSQL := fmt.Sprintf(`
+		SELECT message_id, filename
+		FROM attachments
+		WHERE is_inline = 0 AND message_id IN (%s)
+		ORDER BY id ASC
+	`, strings.Join(placeholders, ","))
+	if attRows, err := s.readDB.QueryContext(ctx, attSQL, idArgs...); err == nil {
+		for attRows.Next() {
+			var mid int64
+			var fn string
+			if scanErr := attRows.Scan(&mid, &fn); scanErr == nil && strings.TrimSpace(fn) != "" {
+				attsByMsg[mid] = append(attsByMsg[mid], fn)
+			}
+		}
+		_ = attRows.Close()
+	}
+
+	matchesAny := func(haystack string, checkTerms []string) bool {
+		if strings.TrimSpace(haystack) == "" {
+			return false
+		}
+		low := strings.ToLower(haystack)
+		for _, t := range checkTerms {
+			lt := strings.ToLower(strings.TrimSpace(t))
+			if lt != "" && strings.Contains(low, lt) {
+				return true
+			}
+		}
+		for _, re := range compiledRegexps {
+			if re.MatchString(haystack) {
+				return true
+			}
+		}
+		return false
+	}
+
+	fromCheckTerms := append(append([]string{}, terms...), parsed.From...)
+	for i := range list {
+		item := &list[i]
+		ex := extras[item.LastMessageID]
+		var fields []string
+		addField := func(f string) {
+			for _, existing := range fields {
+				if existing == f {
+					return
+				}
+			}
+			fields = append(fields, f)
+		}
+
+		if matchesAny(item.LastOTPCode, terms) {
+			addField("otp")
+		}
+		if matchesAny(item.LastSubject, terms) {
+			addField("subject")
+		}
+		if matchesAny(item.SenderName, fromCheckTerms) || matchesAny(item.SenderAddress, fromCheckTerms) {
+			addField("from")
+		}
+		if item.CustomName != "" && matchesAny(item.CustomName, fromCheckTerms) {
+			addField("alias")
+		}
+
+		var matchedAtt string
+		for _, fn := range attsByMsg[item.LastMessageID] {
+			if matchesAny(fn, terms) {
+				matchedAtt = fn
+				addField("attachment")
+				break
+			}
+		}
+
+		var translatedSnippet string
+		if ex.translatedSubject != "" && matchesAny(ex.translatedSubject, terms) {
+			addField("translated")
+			translatedSnippet = ex.translatedSubject
+		}
+		if ex.translatedBody != "" {
+			if snip, ok := extractSearchContextSnippet(ex.translatedBody, terms, compiledRegexps, 120); ok {
+				addField("translated")
+				if translatedSnippet == "" {
+					translatedSnippet = snip
+				}
+			}
+		}
+
+		var bodySnippet string
+		if ex.textBody != "" {
+			if snip, ok := extractSearchContextSnippet(ex.textBody, terms, compiledRegexps, 120); ok {
+				addField("body")
+				bodySnippet = snip
+			}
+		}
+
+		if bodySnippet != "" {
+			item.SearchSnippet = bodySnippet
+		} else if translatedSnippet != "" {
+			item.SearchSnippet = translatedSnippet
+		} else if matchedAtt != "" {
+			item.SearchSnippet = matchedAtt
+		}
+		if len(fields) > 0 {
+			item.SearchMatches = fields
+		}
+	}
 }
 
 // GetTGTriagePlan 生成 TeleMail 一分钟快速分拣计划（未读验证码 + 未置顶未星标未归档通知订阅源）

@@ -114,6 +114,18 @@ function assert(cond: unknown, msg: string): void {
       proton.proxyMode === 'direct',
     `proton.me should point to local Proton Bridge 127.0.0.1:1143`
   );
+
+  const linuxdo = inferLocalProviderByEmail('neo@linux.do');
+  assert(
+    linuxdo !== null &&
+      linuxdo.provider === 'linuxdo' &&
+      linuxdo.imapHost === 'mail.linux.do' &&
+      linuxdo.imapPort === 993 &&
+      linuxdo.proxyMode === 'auto_proxy' &&
+      linuxdo.authType === 'password' &&
+      linuxdo.matchedKnownDomain === true,
+    `linux.do should map to mail.linux.do:993 auto_proxy: ${JSON.stringify(linuxdo)}`
+  );
 }
 
 // 3. 未知自定义企业域名：绝不残留在 Gmail/QQ 旧主机，先回退 custom + imap.<domain> 等待 MX 修正

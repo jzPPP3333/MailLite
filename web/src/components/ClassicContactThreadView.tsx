@@ -28,6 +28,7 @@ import {
   type Account,
   type Attachment,
   type ChatBubbleMessage,
+  type MailFilter,
   type MessageDetail as MessageDetailType,
   type MessageSummary,
   type SenderThread,
@@ -37,10 +38,7 @@ import { useAnimeSlidingPill } from '../hooks/useAnimeMotion';
 import { useI18n } from '../i18n';
 import { useMailDisplayPrefs, type DefaultMailBodyMode } from '../mailPrefs';
 import type { ResolvedTheme } from '../theme';
-import {
-  runPaperRevealAnimation,
-  triggerMicroFeedback,
-} from '../utils/animeMotion';
+import { triggerMicroFeedback } from '../utils/animeMotion';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
   mergeClassicThreadMessagesDesc,
@@ -143,6 +141,9 @@ export interface ClassicContactThreadViewProps {
   senderThread?: SenderThread | null;
   accounts: Account[];
   selectedAccountId: number;
+  activeFilter?: MailFilter;
+  /** 左栏刚切邮箱且原联系人已退出、等待新列表首条目标落地期间冻结右栏，杜绝中间态双跳与无效请求 */
+  scopePending?: boolean;
   selectedMessageId: number | null;
   focusNonce: number;
   refreshToken: number;
@@ -153,6 +154,7 @@ export interface ClassicContactThreadViewProps {
   unreadCount?: number;
   accountCount?: number;
   isContactDrilled?: boolean;
+  onClearAccountScope?: () => void;
   onChangeDetailViewMode: (mode: ClassicDetailViewMode) => void;
   onChangeThreadStyle: (style: ClassicThreadStyle) => void;
   onBackMobile: () => void;
@@ -166,7 +168,10 @@ export interface ClassicContactThreadViewProps {
     action: 'mark_read' | 'mark_unread' | 'star' | 'unstar' | 'delete',
     ids: number[]
   ) => Promise<boolean | void> | boolean | void;
-  onMarkSenderRead?: (senderKey: string) => Promise<void> | void;
+  onMarkSenderRead?: (
+    senderKey: string,
+    accountIdOverride?: number
+  ) => Promise<void> | void;
   onOpenComposeWithDraft?: (params: {
     mode: ComposeMode;
     defaultAccountId?: number;
@@ -199,6 +204,8 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   senderThread = null,
   accounts,
   selectedAccountId,
+  activeFilter = 'all',
+  scopePending = false,
   selectedMessageId,
   focusNonce,
   refreshToken,
@@ -209,6 +216,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   unreadCount,
   accountCount,
   isContactDrilled = false,
+  onClearAccountScope,
   onChangeDetailViewMode,
   onChangeThreadStyle,
   onBackMobile,
@@ -240,6 +248,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const activeBubbleHeightPreset = resolveBubbleMaxHeightPresetKey(bubbleMaxHeight);
 
   const [messagesDesc, setMessagesDesc] = useState<ChatBubbleMessage[]>([]);
+  const [loadedScopeKey, setLoadedScopeKey] = useState<string>('');
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -267,7 +276,13 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   const [translateErrById, setTranslateErrById] = useState<Record<number, string>>({});
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const threadContentRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const messagesDescRef = useRef<ChatBubbleMessage[]>(messagesDesc);
+  messagesDescRef.current = messagesDesc;
+  const loadedScopeKeyRef = useRef<string>(loadedScopeKey);
+  loadedScopeKeyRef.current = loadedScopeKey;
+  const threadRevealAnimRef = useRef<Animation | null>(null);
   const reqSeqRef = useRef(0);
   const loadingOlderRef = useRef(false);
   const loadingDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -285,16 +300,26 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
   } | null>(null);
 
   const senderKey = contact?.senderKey?.trim().toLowerCase() || '';
-  const scopeKey = `${senderKey}|${selectedAccountId}`;
+  const threadQueryFilter = activeFilter === 'spam' ? 'spam' : undefined;
+  const scopeKey = `${senderKey}|${selectedAccountId}|${threadQueryFilter || 'all'}`;
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
+  const activeScopedAccount = useMemo(
+    () =>
+      selectedAccountId > 0
+        ? accounts.find((a) => a.id === selectedAccountId) || null
+        : null,
+    [accounts, selectedAccountId]
+  );
 
-  // 切换联系人线程即把上一线程已渲染的正文整批释放。子组件的登记发生在被动 effect，
-  // 这里用 layout effect 先落地新作用域，避免误释放新线程刚挂载的正文。
+  // 切换联系人线程且新作用域数据真正落地后，才释放上一线程已渲染的正文（避免过渡期间旧正文被提前卸载变白）
   useLayoutEffect(() => {
-    setRenderScope('classic:' + scopeKey);
-  }, [scopeKey]);
+    const activeRenderScope = loadedScopeKey || scopeKey;
+    setRenderScope('classic:' + activeRenderScope);
+  }, [loadedScopeKey, scopeKey]);
   const prevRevealedScopeRef = useRef<string>('');
+  const isScopeTransitioning =
+    scopePending || (Boolean(senderKey) && loadedScopeKey !== scopeKey);
 
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
   const detailModePill = useAnimeSlidingPill<HTMLDivElement>(
@@ -342,6 +367,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       }
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (loadingDelayTimerRef.current) clearTimeout(loadingDelayTimerRef.current);
+      threadRevealAnimRef.current?.cancel();
       // 卸载时仅保留当前联系人会话快照，释放其余联系人缓存
       classicThreadCache.pruneExcept(scopeKeyRef.current);
     };
@@ -414,13 +440,17 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         const res = await api.listTGMessages({
           sender_key: senderKey,
           account_id: selectedAccountId > 0 ? selectedAccountId : undefined,
+          filter: threadQueryFilter,
           limit: THREAD_PAGE_SIZE,
           offset: opts.offset,
         });
         if (seq !== reqSeqRef.current) return;
         setTotal(res.total);
+        setLoadedScopeKey(scopeKey);
         setMessagesDesc((prev) => {
-          const next = mergeClassicThreadMessagesDesc(prev, res.items, opts.reset);
+          const isSameScope = loadedScopeKeyRef.current === scopeKey;
+          const basePrev = opts.reset && !isSameScope ? [] : prev;
+          const next = mergeClassicThreadMessagesDesc(basePrev, res.items, opts.reset);
           const nextHasMore = next.length < res.total && res.items.length > 0;
           setHasMoreOlder(nextHasMore);
           classicThreadCache.set(scopeKey, {
@@ -450,11 +480,12 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         }
       }
     },
-    [senderKey, selectedAccountId, scopeKey]
+    [senderKey, selectedAccountId, threadQueryFilter, scopeKey]
   );
 
-  // 切换联系人或账号范围时重置局部 UI 状态并加载聚合往来流
+  // 切换联系人或账号范围时重置局部 UI 状态并加载聚合往来流（SWR 保留旧画面直到新数据就绪，彻底杜绝闪「暂无往来邮件」与白屏大跳）
   useEffect(() => {
+    if (scopePending) return;
     setBubbleCtxMenu(null);
     setMoreMenuOpen(false);
     setSelectionMode(false);
@@ -478,6 +509,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         loadingDelayTimerRef.current = null;
       }
       setLoading(false);
+      setLoadedScopeKey('');
       setMessagesDesc([]);
       setTotal(0);
       setHasMoreOlder(false);
@@ -489,6 +521,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
         clearTimeout(loadingDelayTimerRef.current);
         loadingDelayTimerRef.current = null;
       }
+      setLoadedScopeKey(scopeKey);
       setMessagesDesc(cached.items);
       setTotal(cached.total);
       setHasMoreOlder(cached.hasMoreOlder);
@@ -496,11 +529,32 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
       void loadThreadPage({ reset: true, offset: 0, silent: true });
       return;
     }
-    setMessagesDesc([]);
-    setTotal(0);
-    setHasMoreOlder(false);
+    // 同一联系人切至某具体邮箱且信箱过滤器未变时，优先从当前已展示消息做 0ms 本地预过滤，避免清空闪烁或错显旧信箱邮件
+    const [prevLoadedSender = '', , prevLoadedFilter = 'all'] =
+      loadedScopeKeyRef.current.split('|');
+    const currentQueryFilter = threadQueryFilter || 'all';
+    if (
+      prevLoadedSender === senderKey &&
+      prevLoadedFilter === currentQueryFilter &&
+      selectedAccountId > 0 &&
+      messagesDescRef.current.length > 0
+    ) {
+      const localScoped = messagesDescRef.current.filter(
+        (m) => m.account_id === selectedAccountId
+      );
+      if (localScoped.length > 0) {
+        setLoadedScopeKey(scopeKey);
+        setMessagesDesc(localScoped);
+        setTotal(localScoped.length);
+        setHasMoreOlder(false);
+        setLoading(false);
+        void loadThreadPage({ reset: true, offset: 0, silent: true });
+        return;
+      }
+    }
+    // 跨联系人或冷缓存切换：保留旧画面柔和过渡，绝不先 setMessagesDesc([]) 闪出空态图标
     void loadThreadPage({ reset: true, offset: 0, silent: false });
-  }, [scopeKey, senderKey, loadThreadPage]);
+  }, [scopePending, scopeKey, senderKey, selectedAccountId, loadThreadPage]);
 
   // 外部事件（SSE 新邮件、撤删恢复、同步完成、写信发送等）仅在 refreshToken 真正变化时静默刷新，杜绝切换联系人时双发请求
   useEffect(() => {
@@ -522,19 +576,47 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     }
   }, [orderedMessages.length]);
 
+  // 仅当新作用域数据真正就绪落地（loadedScopeKey === scopeKey）时，先在绘制前同步静默落位，再对内部消息容器播唯一一次轻柔浮现（不晃动外层底板）
   useLayoutEffect(() => {
-    if (!senderKey) {
-      prevRevealedScopeRef.current = '';
+    if (!senderKey || scopePending) {
+      if (!senderKey) prevRevealedScopeRef.current = '';
       return;
     }
+    if (loadedScopeKey !== scopeKey) return;
     if (prevRevealedScopeRef.current === scopeKey) return;
     prevRevealedScopeRef.current = scopeKey;
-    const handle = runPaperRevealAnimation(
-      scrollRef.current,
-      'classic-contact-thread'
-    );
-    return () => handle.cancel();
-  }, [scopeKey, senderKey]);
+
+    const sc = scrollRef.current;
+    if (sc && (!selectedMessageId || selectedMessageId <= 0)) {
+      sc.scrollTop = sc.scrollHeight;
+    }
+
+    const contentEl = threadContentRef.current;
+    if (
+      contentEl &&
+      typeof contentEl.animate === 'function' &&
+      !(
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      )
+    ) {
+      try {
+        threadRevealAnimRef.current?.cancel();
+        threadRevealAnimRef.current = contentEl.animate(
+          [
+            { opacity: 0.52, transform: 'translate3d(0, 6px, 0)' },
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+          ],
+          {
+            duration: 200,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+          }
+        );
+      } catch {
+        // ignore unsupported WAAPI errors
+      }
+    }
+  }, [scopePending, loadedScopeKey, scopeKey, senderKey, selectedMessageId]);
 
   const clearFlashHighlight = useCallback(() => {
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
@@ -571,7 +653,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   // 中栏目录切换同一联系人的不同邮件时，平滑定位并高亮对应气泡/卡片；不在首屏页时自动翻页补载
   useEffect(() => {
-    if (!senderKey || orderedMessages.length === 0) return;
+    if (!senderKey || scopePending || loadedScopeKey !== scopeKey || orderedMessages.length === 0) return;
     const latestMsg = orderedMessages[orderedMessages.length - 1];
     const latestId = latestMsg?.id || 0;
     const focusKey = `${scopeKey}:${selectedMessageId ?? 0}:${focusNonce}`;
@@ -639,13 +721,14 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     lastHandledFocusRef.current = focusKey;
     prevLatestIdRef.current = latestId;
     stickToBottomRef.current = true;
-    const raf = requestAnimationFrame(() => {
-      const sc = scrollRef.current;
-      if (sc) sc.scrollTop = sc.scrollHeight;
-    });
-    return () => cancelAnimationFrame(raf);
+    const sc = scrollRef.current;
+    if (sc && Math.abs(sc.scrollHeight - sc.clientHeight - sc.scrollTop) > 4) {
+      sc.scrollTop = sc.scrollHeight;
+    }
   }, [
     senderKey,
+    scopePending,
+    loadedScopeKey,
     scopeKey,
     selectedMessageId,
     focusNonce,
@@ -990,8 +1073,8 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
     setMessagesDesc((prev) =>
       prev.map((m) => (m.direction === 'outbound' ? m : { ...m, is_read: true }))
     );
-    await onMarkSenderRead(senderKey);
-  }, [senderKey, onMarkSenderRead, messagesDesc]);
+    await onMarkSenderRead(senderKey, selectedAccountId);
+  }, [senderKey, onMarkSenderRead, selectedAccountId, messagesDesc]);
 
   const handleSelectForBatch = useCallback((msg: ChatBubbleMessage) => {
     if (!onBatchAction) return;
@@ -1705,13 +1788,34 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>{tr('正在聚合此联系人的往来邮件...', 'Loading conversation history...')}</span>
           </div>
-        ) : orderedMessages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-xs text-[#8A8780] dark:text-[#7E7C76] gap-2">
+        ) : !isScopeTransitioning && !loading && orderedMessages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-xs text-[#8A8780] dark:text-[#7E7C76] gap-2.5 px-6 text-center">
             <MessageSquare className="w-8 h-8 opacity-30" />
-            <span>{tr('暂无往来邮件', 'No messages in this conversation')}</span>
+            <span>
+              {activeScopedAccount
+                ? tr(
+                    `在 ${activeScopedAccount.display_name || activeScopedAccount.email} 中暂无与 ${headerName} 的往来邮件`,
+                    `No messages with ${headerName} in ${activeScopedAccount.display_name || activeScopedAccount.email}`
+                  )
+                : tr('暂无往来邮件', 'No messages in this conversation')}
+            </span>
+            {activeScopedAccount && onClearAccountScope && (
+              <button
+                type="button"
+                onClick={onClearAccountScope}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-tg-accent/12 text-tg-accent-ink hover:bg-tg-accent/20 dark:bg-tg-elevated dark:text-tg-accent-soft dark:hover:bg-tg-hover transition-colors cursor-pointer"
+              >
+                {tr('查看全部邮箱中的往来邮件', 'View conversation across all mailboxes')}
+              </button>
+            )}
           </div>
         ) : (
-          <div className="max-w-3xl mx-auto space-y-3 pb-8">
+          <div
+            ref={threadContentRef}
+            className={`max-w-3xl mx-auto space-y-3 pb-8 transition-opacity duration-150 ${
+              isScopeTransitioning ? 'opacity-70' : 'opacity-100'
+            }`}
+          >
             {hasMoreOlder && (
               <div className="flex justify-center pb-1">
                 <button

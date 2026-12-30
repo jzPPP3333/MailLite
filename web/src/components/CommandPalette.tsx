@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   CheckCheck,
   Clock,
@@ -41,6 +42,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ApiRequestError,
   api,
   copyText,
   type Account,
@@ -50,6 +52,8 @@ import {
   type OverviewCounts,
   type SavedSearch,
 } from '../api/client';
+import { SearchHighlightText } from './SearchHighlightText';
+import { extractSearchHighlightTerms, pushRecentSearch } from '../utils/searchQuery';
 import { IS_LITE_EDITION } from '../edition';
 import { useModalPresence } from '../hooks/useAnimeMotion';
 import { usePrivacyMask } from '../hooks/usePrivacyMask';
@@ -81,6 +85,7 @@ import {
 } from './GitHubIcon';
 import { getProviderDotColor } from './ProviderBadge';
 import { DiagnosticLogModal } from './DiagnosticLogModal';
+import type { ClassicFilterChangeSource } from '../utils/classicScope';
 
 type SmartFilter = MailFilter;
 
@@ -95,7 +100,11 @@ interface CommandPaletteProps {
   resolvedTheme: ResolvedTheme;
   onClose: () => void;
   onSelectMessage: (msg: MessageSummary) => void;
-  onSelectFilter: (filter: SmartFilter, accountId?: number) => void;
+  onSelectFilter: (
+    filter: SmartFilter,
+    accountId?: number,
+    source?: ClassicFilterChangeSource
+  ) => void;
   onSyncAll: () => void;
   onMarkAllRead: () => void;
   onToggleSidebar: () => void;
@@ -112,6 +121,7 @@ interface CommandPaletteProps {
   currentSearch?: string;
   savedSearches?: SavedSearch[];
   onApplySavedSearch?: (search: SavedSearch) => void;
+  onApplySearchQuery?: (query: string) => void;
   onSaveCurrentSearch?: () => void | Promise<void>;
   onOpenShortcuts?: () => void;
 }
@@ -171,6 +181,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
   currentSearch = '',
   savedSearches = [],
   onApplySavedSearch,
+  onApplySearchQuery,
   onSaveCurrentSearch,
   onOpenShortcuts,
 }) => {
@@ -210,6 +221,8 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
   const [searchingFTS, setSearchingFTS] = useState(false);
   const [searchAllAccounts, setSearchAllAccounts] = useState(false);
   const [remoteMessages, setRemoteMessages] = useState<MessageSummary[]>([]);
+  const [remoteTotal, setRemoteTotal] = useState(0);
+  const [ftsError, setFtsError] = useState<string | null>(null);
   const [latestOTPMessage, setLatestOTPMessage] =
     useState<MessageSummary | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -263,6 +276,8 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     setQuery('');
     setActiveIndex(0);
     setRemoteMessages([]);
+    setRemoteTotal(0);
+    setFtsError(null);
     setCopiedCode(null);
     setBatchTestStatus(null);
     setSearchAllAccounts(false);
@@ -330,12 +345,15 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     const kw = query.trim();
     if (!kw) {
       setRemoteMessages([]);
+      setRemoteTotal(0);
+      setFtsError(null);
       setSearchingFTS(false);
       return;
     }
 
     let cancelled = false;
     setSearchingFTS(true);
+    setFtsError(null);
     const effectiveAccountId = searchAllAccounts ? 0 : selectedAccountId;
 
     const timer = setTimeout(async () => {
@@ -343,17 +361,30 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
         const res = await api.listMessages({
           account_id: effectiveAccountId,
           search: kw,
+          sort: 'relevance',
           limit: 12,
         });
         if (!cancelled) {
           setRemoteMessages(res.items || []);
+          setRemoteTotal(res.total || 0);
+          setFtsError(null);
         }
-      } catch {
-        if (!cancelled) setRemoteMessages([]);
+      } catch (err) {
+        if (!cancelled) {
+          setRemoteMessages([]);
+          setRemoteTotal(0);
+          setFtsError(
+            err instanceof ApiRequestError
+              ? err.message
+              : err instanceof Error
+              ? err.message
+              : null
+          );
+        }
       } finally {
         if (!cancelled) setSearchingFTS(false);
       }
-    }, 160);
+    }, 150);
 
     return () => {
       cancelled = true;
@@ -441,17 +472,20 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
       });
     }
 
+    const highlightTerms = extractSearchHighlightTerms(query);
     // 2. 邮件全文匹配 (有关键词走 FTS5，空关键词展示最近邮件)
     const msgSource = kw ? remoteMessages : recentMessages.slice(0, 6);
     for (const m of msgSource.slice(0, 10)) {
       const sender =
         m.from_name || m.from_address || tr('未知发件人', 'Unknown Sender');
+      const snippetPreview =
+        kw && m.search_snippet ? m.search_snippet : m.snippet;
       list.push({
         id: `msg:${m.id}`,
         section: 'messages',
         title: cleanText(m.subject) || tr('（无主题邮件）', '(No subject)'),
         subtitle: `${sender}${m.otp_code ? ` · [${m.otp_code}]` : ''}${
-          m.snippet ? ` · ${cleanText(m.snippet)}` : ''
+          snippetPreview ? ` · ${cleanText(snippetPreview)}` : ''
         }`,
         badge: formatLocalizedRelativeTime(m.received_at, isEn, {
           compactMinutes: true,
@@ -471,11 +505,45 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           </div>
         ),
         run: () => {
+          if (kw) pushRecentSearch(query.trim());
           onSelectMessage(m);
           onClose();
         },
       });
     }
+
+    if (kw && onApplySearchQuery && !ftsError) {
+      list.push({
+        id: 'apply-search-to-list',
+        section: 'messages',
+        title:
+          remoteTotal > 0
+            ? tr(
+                `在主列表中查看全部 ${remoteTotal} 封匹配邮件`,
+                `View all ${remoteTotal} matching emails in list`
+              )
+            : tr(
+                `在主列表中应用搜索「${query.trim()}」`,
+                `Apply search "${query.trim()}" in list`
+              ),
+        subtitle: tr(
+          '支持按相关度排序、组合快捷筛选与批量操作',
+          'Sort by relevance, refine filters, or batch-process results'
+        ),
+        badge: tr('回车展开', 'Open'),
+        icon: (
+          <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-tg-elevated text-tg-accent dark:text-tg-accent-soft flex items-center justify-center shrink-0">
+            <Search className="w-4 h-4" />
+          </div>
+        ),
+        run: () => {
+          pushRecentSearch(query.trim());
+          onApplySearchQuery(query.trim());
+          onClose();
+        },
+      });
+    }
+    void highlightTerms;
 
     // 单账号模式下搜不到邮件时，提供一键扩展到全账号搜索
     if (
@@ -663,7 +731,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           </div>
         ),
         run: () => {
-          onSelectFilter('all', activeAccount.id);
+          onSelectFilter('all', activeAccount.id, 'account');
           onClose();
         },
       });
@@ -684,7 +752,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           </div>
         ),
         run: () => {
-          onSelectFilter('unread', activeAccount.id);
+          onSelectFilter('unread', activeAccount.id, 'account');
           onClose();
         },
       });
@@ -740,7 +808,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           </div>
         ),
         run: () => {
-          onSelectFilter(targetFilter, acc.id);
+          onSelectFilter(targetFilter, acc.id, 'account');
           onClose();
         },
       });
@@ -1680,6 +1748,16 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           </kbd>
         </div>
 
+        {ftsError && (
+          <div
+            role="alert"
+            className="mx-4 mb-2 px-3 py-2 rounded-xl border bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 text-[11px] flex items-center gap-2"
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{ftsError}</span>
+          </div>
+        )}
+
         {batchTestStatus && (
           <div
             className={`mx-4 mb-2 px-3 py-2 rounded-xl border text-[11px] flex items-center gap-2 ${
@@ -1764,7 +1842,15 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
                         }
                         className="text-xs font-semibold truncate"
                       >
-                        {entry.title}
+                        {entry.section === 'messages' &&
+                        entry.id.startsWith('msg:') ? (
+                          <SearchHighlightText
+                            text={entry.title}
+                            terms={extractSearchHighlightTerms(query)}
+                          />
+                        ) : (
+                          entry.title
+                        )}
                       </div>
                       <div
                         data-privacy={
@@ -1780,7 +1866,15 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
                             : 'text-slate-500 dark:text-tg-subtle'
                         }`}
                       >
-                        {entry.subtitle}
+                        {entry.section === 'messages' &&
+                        entry.id.startsWith('msg:') ? (
+                          <SearchHighlightText
+                            text={entry.subtitle}
+                            terms={extractSearchHighlightTerms(query)}
+                          />
+                        ) : (
+                          entry.subtitle
+                        )}
                       </div>
                     </div>
                     {entry.badge && (

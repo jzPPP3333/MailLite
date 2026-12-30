@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  ApiRequestError,
   compareSemVerTags,
   copyText,
   formatBytes,
@@ -25,15 +26,28 @@ import {
   type ReleaseCheckInfo,
   type StagedUpdateInfo,
   type SystemVersionInfo,
+  type UpdateProgressInfo,
 } from '../api/client';
 import { IS_LITE_EDITION } from '../edition';
 import { useModalPresence } from '../hooks/useAnimeMotion';
 import {
   publishUpdateCheckResult,
   publishUpdateConfig,
+  publishUpdateProgress,
+  useUpdateProgress,
 } from '../hooks/useUpdateAvailability';
 import { useI18n } from '../i18n';
 import { openExternalUrl } from '../platform/bridge';
+import {
+  clampUpdateProgressPercent,
+  formatEtaDuration,
+  formatTransferSpeed,
+  isCancellableUpdatePhase,
+  resolveUpdateProgressPhaseLabel,
+  resolveUpdateStageCapsule,
+  shouldUseFocusedUpgradeView,
+  UPDATE_STAGED_EVENT,
+} from '../utils/updateAvailability';
 import {
   OFFICIAL_GITHUB_SOURCE,
   resolveUpdateChecksumNotice,
@@ -58,6 +72,16 @@ function safeHttpsUrl(
   fallback = GITHUB_RELEASES_URL
 ): string {
   return sanitizeHttpsExternalUrl(raw, fallback);
+}
+
+function formatProgressBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function selectLocalizedNotes(raw: string, isEn: boolean): string {
@@ -220,6 +244,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 }) => {
   const { isEn, tr } = useI18n();
   const { mounted, backdropRef, panelRef } = useModalPresence(open);
+  const updateProgress = useUpdateProgress();
   const [autoUpdate, setAutoUpdate] = useState<boolean>(false);
   const [canAutoUpdate, setCanAutoUpdate] = useState<boolean>(false);
   const [stagedUpdate, setStagedUpdate] = useState<StagedUpdateInfo | null>(null);
@@ -237,13 +262,25 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   );
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelNotice, setCancelNotice] = useState('');
+  const [renderedFocused, setRenderedFocused] = useState(false);
+  const [swapStage, setSwapStage] = useState<'idle' | 'exit' | 'enter'>('idle');
+  const swapStageRef = useRef<'idle' | 'exit' | 'enter'>('idle');
+  swapStageRef.current = swapStage;
 
   const pollTimerRef = useRef<number | null>(null);
   const pollCancelledRef = useRef<boolean>(false);
   const reloadTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const swapExitTimerRef = useRef<number | null>(null);
+  const swapEnterTimerRef = useRef<number | null>(null);
   const mountedRef = useRef<boolean>(true);
   const checkSeqRef = useRef<number>(0);
+  const lastProgressSignalAtRef = useRef<number>(0);
+  const progressDoneRefreshKeyRef = useRef<string>('');
+  const latestProgressRef = useRef<UpdateProgressInfo | null>(updateProgress);
+  latestProgressRef.current = updateProgress;
 
   const clearAllTimers = useCallback(() => {
     pollCancelledRef.current = true;
@@ -258,6 +295,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
+    }
+    if (swapExitTimerRef.current !== null) {
+      window.clearTimeout(swapExitTimerRef.current);
+      swapExitTimerRef.current = null;
+    }
+    if (swapEnterTimerRef.current !== null) {
+      window.clearTimeout(swapEnterTimerRef.current);
+      swapEnterTimerRef.current = null;
     }
   }, []);
 
@@ -315,12 +360,16 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       return;
     }
     let cancelled = false;
+    lastProgressSignalAtRef.current = 0;
+    progressDoneRefreshKeyRef.current = '';
     setUpgradedDone(false);
     setRestarting(false);
     setRestartingTargetVer('');
     setApplying(false);
     setShowNotes(false);
     setErrorMsg('');
+    setCancelling(false);
+    setCancelNotice('');
     if (initialVersionInfo) {
       setLocalInfo(initialVersionInfo);
     }
@@ -359,6 +408,148 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   }, [open, clearAllTimers]);
 
   useEffect(() => {
+    if (updateProgress) {
+      lastProgressSignalAtRef.current = Date.now();
+    }
+  }, [updateProgress]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onStaged = (ev: Event) => {
+      const detail = (ev as CustomEvent<StagedUpdateInfo>).detail;
+      if (detail && typeof detail === 'object') {
+        setStagedUpdate(detail);
+      }
+    };
+    window.addEventListener(UPDATE_STAGED_EVENT, onStaged as EventListener);
+    return () => {
+      window.removeEventListener(UPDATE_STAGED_EVENT, onStaged as EventListener);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !updateProgress) return;
+    if (updateProgress.mode !== 'auto' && updateProgress.mode !== 'stage') return;
+    if (updateProgress.phase !== 'done') return;
+    const key = `${updateProgress.mode}:${updateProgress.updated_at || ''}:${updateProgress.version || ''}`;
+    if (progressDoneRefreshKeyRef.current === key) return;
+    progressDoneRefreshKeyRef.current = key;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const cfg = await api.getUpdateConfig();
+        if (cancelled || !mountedRef.current) return;
+        publishUpdateConfig(cfg);
+        setStagedUpdate(cfg.staged_update || null);
+      } catch {
+        // 忽略刷新失败，下一次检查或事件会继续同步暂存包
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, updateProgress]);
+
+  const progressPollActive = Boolean(
+    open && (applying || updateProgress?.active)
+  );
+
+  useEffect(() => {
+    if (!progressPollActive) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (cancelled || !mountedRef.current) return;
+      if (Date.now() - lastProgressSignalAtRef.current <= 1200) return;
+      try {
+        const p = await api.getUpdateProgress();
+        if (cancelled || !mountedRef.current) return;
+        if (p && typeof p === 'object') {
+          publishUpdateProgress(p);
+        }
+      } catch {
+        // SSE 未断且网络波动时静默跳过，由下一轮轮询兜底
+      }
+    };
+    const timer = window.setInterval(() => {
+      void tick();
+    }, 900);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [progressPollActive]);
+
+  const focusedUpgradeMode = shouldUseFocusedUpgradeView({
+    applying,
+    restarting,
+    upgradedDone,
+    progress: updateProgress,
+  });
+
+  // 纯 GPU 两段式景深切换（遮罩稳住不动，旧卡 120ms 轻缩淡出 -> 新卡 210ms 居中轻盈浮现，0 重排、0 裁切、0 重挂载闪屏）
+  useEffect(() => {
+    if (!mounted) {
+      setRenderedFocused(focusedUpgradeMode);
+      setSwapStage('idle');
+      return;
+    }
+    if (!open) {
+      // 弹窗关闭退场期间保持当前视图，防止 150ms 退场动画途中突变
+      return;
+    }
+    if (focusedUpgradeMode === renderedFocused) {
+      if (swapStageRef.current === 'exit') {
+        if (swapExitTimerRef.current !== null) {
+          window.clearTimeout(swapExitTimerRef.current);
+          swapExitTimerRef.current = null;
+        }
+        setSwapStage('enter');
+        if (swapEnterTimerRef.current !== null) {
+          window.clearTimeout(swapEnterTimerRef.current);
+        }
+        swapEnterTimerRef.current = window.setTimeout(() => {
+          swapEnterTimerRef.current = null;
+          if (!mountedRef.current) return;
+          setSwapStage('idle');
+        }, 220);
+      }
+      return;
+    }
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      setRenderedFocused(focusedUpgradeMode);
+      setSwapStage('idle');
+      return;
+    }
+
+    if (swapExitTimerRef.current !== null) {
+      window.clearTimeout(swapExitTimerRef.current);
+      swapExitTimerRef.current = null;
+    }
+    if (swapEnterTimerRef.current !== null) {
+      window.clearTimeout(swapEnterTimerRef.current);
+      swapEnterTimerRef.current = null;
+    }
+
+    setSwapStage('exit');
+    swapExitTimerRef.current = window.setTimeout(() => {
+      swapExitTimerRef.current = null;
+      if (!mountedRef.current) return;
+      setRenderedFocused(focusedUpgradeMode);
+      setSwapStage('enter');
+      swapEnterTimerRef.current = window.setTimeout(() => {
+        swapEnterTimerRef.current = null;
+        if (!mountedRef.current) return;
+        setSwapStage('idle');
+      }, 220);
+    }, 120);
+  }, [open, mounted, focusedUpgradeMode, renderedFocused]);
+
+  useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.isComposing || ev.keyCode === 229) return;
@@ -366,7 +557,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         ev.preventDefault();
         ev.stopPropagation();
         ev.stopImmediatePropagation();
-        if (!applying && !restarting) {
+        if (!focusedUpgradeMode) {
           onClose();
         }
         return;
@@ -382,7 +573,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     return () => {
       window.removeEventListener('keydown', onKeyDown, { capture: true });
     };
-  }, [open, applying, restarting, onClose]);
+  }, [open, focusedUpgradeMode, onClose]);
 
   const handleToggleAutoUpdate = async () => {
     if (!canAutoUpdate || savingConfig || applying || restarting) {
@@ -427,14 +618,89 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     void openExternalUrl(url);
   };
 
+  const markLocalProgressCancelled = (mode?: string, version?: string) => {
+    const prev = latestProgressRef.current;
+    publishUpdateProgress({
+      active: false,
+      cancellable: false,
+      mode: mode || prev?.mode,
+      phase: 'cancelled',
+      version: version || prev?.version,
+      asset_name: prev?.asset_name,
+      downloaded_bytes: prev?.downloaded_bytes || 0,
+      total_bytes: prev?.total_bytes || 0,
+      percent: prev?.percent ?? -1,
+      speed_bytes_per_sec: 0,
+      eta_seconds: 0,
+    });
+  };
+
+  const handleCancelDownload = async () => {
+    if (cancelling) return;
+    const prev = latestProgressRef.current;
+    const wasApplying = applying || prev?.mode === 'apply';
+    setCancelling(true);
+    try {
+      const res = await api.cancelSystemUpdate();
+      if (!mountedRef.current) return;
+      if (res.cancelled || res.phase === 'cancelled') {
+        setCancelNotice(
+          tr(
+            '已取消本次下载，可随时重新升级',
+            'Download cancelled. You can retry anytime.'
+          )
+        );
+        setApplying(false);
+        setRestarting(false);
+        markLocalProgressCancelled(
+          wasApplying ? 'apply' : prev?.mode,
+          prev?.version
+        );
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof ApiRequestError && err.status === 409) {
+        setCancelNotice(
+          tr(
+            '已进入校验或安装阶段，暂时无法取消，请耐心等待完成。',
+            'Verification or installation has started; it can no longer be cancelled.'
+          )
+        );
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : tr('取消下载失败，请稍后重试', 'Failed to cancel download. Please try again.')
+        );
+      }
+    } finally {
+      if (mountedRef.current) {
+        setCancelling(false);
+      }
+    }
+  };
+
   const handleApplyUpdate = async () => {
     if (applying || restarting) return;
     setApplying(true);
     setErrorMsg('');
+    setCancelling(false);
+    setCancelNotice('');
     try {
       const res = await api.applySystemUpdate({
         source_id: OFFICIAL_GITHUB_SOURCE.id,
       });
+      if (res.cancelled) {
+        setApplying(false);
+        setCancelNotice(
+          tr(
+            '已取消本次下载，可随时重新升级',
+            'Download cancelled. You can retry anytime.'
+          )
+        );
+        markLocalProgressCancelled('apply', res.latest_version || undefined);
+        return;
+      }
       if (!res.updated) {
         setApplying(false);
         return;
@@ -504,6 +770,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       }
     } catch (err) {
       setApplying(false);
+      if (latestProgressRef.current?.phase === 'cancelled') {
+        setCancelNotice(
+          tr(
+            '已取消本次下载，可随时重新升级',
+            'Download cancelled. You can retry anytime.'
+          )
+        );
+        return;
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -545,6 +820,223 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     hasError: Boolean(errorMsg),
     fallbackReleasesUrl: GITHUB_RELEASES_URL,
   });
+
+  const progressVisible = Boolean(
+    applying ||
+      (updateProgress?.active && updateProgress.phase !== 'restarting')
+  );
+  const backgroundDownloadActive = Boolean(
+    updateProgress?.active &&
+      (updateProgress.mode === 'auto' || updateProgress.mode === 'stage') &&
+      updateProgress.phase !== 'restarting' &&
+      updateProgress.phase !== 'done'
+  );
+  const progressSnapshot: UpdateProgressInfo | null = progressVisible
+    ? updateProgress?.active
+      ? updateProgress
+      : {
+          active: true,
+          phase: 'checking',
+          downloaded_bytes: 0,
+          total_bytes: 0,
+          percent: -1,
+          speed_bytes_per_sec: 0,
+          eta_seconds: 0,
+          version: latestVersion !== '--' ? latestVersion : undefined,
+        }
+    : null;
+  const progressPhase = progressSnapshot?.phase || 'checking';
+  const progressVersion =
+    progressSnapshot?.version || (latestVersion !== '--' ? latestVersion : '');
+  const progressPct = clampUpdateProgressPercent(progressSnapshot?.percent);
+  const progressIndeterminate =
+    progressPct === null ||
+    progressPhase === 'checking' ||
+    progressPhase === 'checksum';
+  const progressPostDownloadWorking =
+    !progressIndeterminate &&
+    (progressPhase === 'verifying' ||
+      progressPhase === 'extracting' ||
+      progressPhase === 'applying');
+  const progressBarValue = progressIndeterminate
+    ? undefined
+    : progressPct ?? undefined;
+  const progressPhaseTitle = resolveUpdateProgressPhaseLabel(
+    progressPhase,
+    progressSnapshot?.mode,
+    tr
+  );
+  const progressPercentLabel =
+    progressPct !== null
+      ? `${progressPct}%`
+      : progressPhase === 'downloading'
+      ? tr('下载中...', 'Downloading...')
+      : tr('处理中...', 'Working...');
+  const progressDownloaded = progressSnapshot?.downloaded_bytes || 0;
+  const progressTotal = progressSnapshot?.total_bytes || 0;
+  let progressLeftText = '';
+  if (progressPhase === 'downloading') {
+    if (progressTotal > 0) {
+      progressLeftText = `${formatProgressBytes(progressDownloaded)} / ${formatProgressBytes(progressTotal)}`;
+    } else if (progressDownloaded > 0) {
+      progressLeftText = tr(
+        `已下载 ${formatProgressBytes(progressDownloaded)}`,
+        `Downloaded ${formatProgressBytes(progressDownloaded)}`
+      );
+    } else {
+      progressLeftText = tr('准备下载...', 'Starting download...');
+    }
+  } else if (progressPhase === 'verifying') {
+    progressLeftText =
+      progressSnapshot?.asset_name ||
+      tr('校验 SHA-256 完整性', 'Verifying SHA-256 integrity');
+  } else if (progressPhase === 'checksum') {
+    progressLeftText = tr('获取官方校验清单', 'Fetching official checksums');
+  } else if (progressPhase === 'checking') {
+    progressLeftText = tr('查询最新正式版', 'Checking latest release');
+  } else {
+    progressLeftText =
+      progressSnapshot?.asset_name ||
+      tr('准备安装新版本', 'Preparing installation');
+  }
+  const progressRightText = [
+    formatTransferSpeed(progressSnapshot?.speed_bytes_per_sec),
+    formatEtaDuration(progressSnapshot?.eta_seconds, tr),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const progressStepIndex =
+    progressPhase === 'checking' ||
+    progressPhase === 'checksum' ||
+    progressPhase === 'downloading'
+      ? 0
+      : progressPhase === 'verifying'
+      ? 1
+      : progressPhase === 'extracting' ||
+        progressPhase === 'applying' ||
+        progressPhase === 'restarting' ||
+        progressPhase === 'done'
+      ? 2
+      : 0;
+  const progressSteps = [
+    { key: 'download', label: tr('下载安装包', 'Download') },
+    { key: 'verify', label: tr('SHA-256 验签', 'SHA-256 Verify') },
+    { key: 'install', label: tr('安装准备', 'Install') },
+  ];
+
+  const effectiveFocusPhase = upgradedDone
+    ? 'done'
+    : restarting
+    ? 'restarting'
+    : updateProgress?.active
+    ? updateProgress.phase
+    : applying
+    ? 'checking'
+    : progressPhase;
+  const focusVersion =
+    restartingTargetVer ||
+    progressVersion ||
+    (latestVersion !== '--' ? latestVersion : '');
+  const focusHoldFull =
+    effectiveFocusPhase === 'verifying' ||
+    effectiveFocusPhase === 'extracting' ||
+    effectiveFocusPhase === 'applying' ||
+    effectiveFocusPhase === 'restarting' ||
+    effectiveFocusPhase === 'done';
+  const focusRawPct = clampUpdateProgressPercent(updateProgress?.percent);
+  const focusPercent: number | null = focusHoldFull ? 100 : focusRawPct;
+  const focusDownloaded = updateProgress?.downloaded_bytes || 0;
+  const focusTotal = updateProgress?.total_bytes || 0;
+  const focusIndeterminate =
+    !focusHoldFull &&
+    (focusPercent === null ||
+      effectiveFocusPhase === 'checking' ||
+      effectiveFocusPhase === 'checksum');
+  const focusAwaitingStream =
+    focusIndeterminate ||
+    (effectiveFocusPhase === 'downloading' &&
+      focusDownloaded <= 0 &&
+      (focusPercent === null || focusPercent <= 0));
+  const focusPostDownloadActive = focusHoldFull && !upgradedDone;
+  const focusBytesText =
+    focusTotal > 0
+      ? `${formatProgressBytes(focusDownloaded)} / ${formatProgressBytes(focusTotal)}`
+      : focusDownloaded > 0
+      ? formatProgressBytes(focusDownloaded)
+      : '';
+  const focusCancellable =
+    !restarting &&
+    !upgradedDone &&
+    (progressSnapshot?.cancellable ??
+      isCancellableUpdatePhase(effectiveFocusPhase)) &&
+    isCancellableUpdatePhase(effectiveFocusPhase);
+  const backgroundCancellable =
+    backgroundDownloadActive &&
+    (updateProgress?.cancellable ?? isCancellableUpdatePhase(progressPhase)) &&
+    isCancellableUpdatePhase(progressPhase);
+  const focusStageCapsule = resolveUpdateStageCapsule(
+    effectiveFocusPhase,
+    tr
+  );
+  const focusStagePillCls =
+    focusStageCapsule.tone === 'amber'
+      ? 'bg-amber-500/12 text-amber-700 border-amber-500/25 dark:bg-amber-400/15 dark:text-amber-300 dark:border-amber-400/25'
+      : focusStageCapsule.tone === 'indigo'
+      ? 'bg-indigo-500/12 text-indigo-700 border-indigo-500/25 dark:bg-indigo-400/15 dark:text-indigo-300 dark:border-indigo-400/25'
+      : focusStageCapsule.tone === 'emerald'
+      ? 'bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:bg-emerald-400/15 dark:text-emerald-300 dark:border-emerald-400/25'
+      : focusStageCapsule.tone === 'slate'
+      ? 'bg-slate-500/12 text-slate-600 border-slate-500/20 dark:bg-white/[0.08] dark:text-slate-300 dark:border-white/[0.1]'
+      : 'bg-blue-500/10 text-blue-700 border-blue-500/20 dark:bg-blue-500/15 dark:text-sky-300 dark:border-sky-400/25';
+  const focusStageDotCls =
+    focusStageCapsule.tone === 'amber'
+      ? 'bg-amber-500 dark:bg-amber-400'
+      : focusStageCapsule.tone === 'indigo'
+      ? 'bg-indigo-500 dark:bg-indigo-400'
+      : focusStageCapsule.tone === 'emerald'
+      ? 'bg-emerald-500 dark:bg-emerald-400'
+      : focusStageCapsule.tone === 'slate'
+      ? 'bg-slate-400'
+      : 'bg-sky-500 dark:bg-sky-400';
+  const focusVersionTransition =
+    currentVersion &&
+    currentVersion !== '--' &&
+    focusVersion &&
+    focusVersion !== currentVersion
+      ? `${currentVersion} → ${focusVersion}`
+      : focusVersion;
+  const focusTitle = upgradedDone
+    ? tr('升级完成', 'Upgrade Complete')
+    : restarting
+    ? tr('正在重启 MailLite', 'Restarting MailLite')
+    : tr('正在更新 MailLite', 'Updating MailLite');
+  const focusFootNote = isDesktopRuntime
+    ? tr(
+        '完成后自动重启客户端 · 本地邮箱数据完整保留',
+        'Restarts automatically when ready · Local mailboxes remain intact'
+      )
+    : tr(
+        '完成后自动重启恢复 · 本地邮箱数据完整保留',
+        'Restarts automatically when ready · Local mailboxes remain intact'
+      );
+  const focusLeftMetric =
+    effectiveFocusPhase === 'downloading'
+      ? focusBytesText || tr('准备下载...', 'Starting download...')
+      : effectiveFocusPhase === 'verifying'
+      ? tr('SHA-256 完整性校验', 'SHA-256 verification')
+      : effectiveFocusPhase === 'extracting' || effectiveFocusPhase === 'applying'
+      ? updateProgress?.asset_name || tr('原子替换安装中', 'Applying atomic update')
+      : effectiveFocusPhase === 'restarting'
+      ? tr('正在切换新版本', 'Switching to new version')
+      : effectiveFocusPhase === 'done'
+      ? tr('新版本已就绪', 'New version ready')
+      : tr('连接 GitHub 官方源', 'Connecting to GitHub');
+  const focusRightMetric = [
+    formatTransferSpeed(updateProgress?.speed_bytes_per_sec),
+    formatEtaDuration(updateProgress?.eta_seconds, tr),
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const methodLabel = (m?: InstallMethod) => {
     switch (m) {
@@ -602,22 +1094,136 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const primaryBtnCls =
     'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-slate-100 dark:text-slate-950 font-semibold text-xs whitespace-nowrap shadow-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed mh-pressable';
 
-  return (
+  const focusedContent = (
     <div
-      ref={backdropRef}
-      data-mh-modal-open={open ? '1' : undefined}
-      role="dialog"
-      aria-modal={open ? 'true' : undefined}
-      onClick={() => {
-        if (!applying && !restarting) onClose();
-      }}
-      className="fixed inset-0 z-[70] bg-black/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 desktop-no-drag"
+      data-update-focused-view="1"
+      className="p-6 bg-gradient-to-b from-white to-[#fafcff] dark:from-[#1a1e29] dark:to-[#12151d] ring-1 ring-inset ring-white/80 dark:ring-white/[0.06] space-y-5"
     >
-      <div
-        ref={panelRef}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[580px] rounded-2xl bg-slate-100/95 dark:bg-[#0b0d12] border border-slate-200 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
-      >
+      {/* 顶部居中：应用图标 + 主标题 + 版本跃迁胶囊 */}
+      <div className="flex flex-col items-center text-center gap-2.5">
+        <div
+          className={`p-[3px] rounded-[16px] transition-all duration-300 ${
+            upgradedDone
+              ? 'bg-gradient-to-br from-emerald-500/35 via-emerald-400/15 to-transparent shadow-[0_8px_22px_-6px_rgba(16,185,129,0.45)]'
+              : 'bg-gradient-to-br from-blue-500/35 via-sky-400/20 to-transparent mh-update-icon-halo'
+          }`}
+        >
+          <img
+            src="/icon-192.png"
+            alt="MailLite"
+            className="w-12 h-12 rounded-[13px] object-cover shadow-md shadow-blue-600/25 block"
+          />
+        </div>
+        <h3 className="text-[18px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug">
+          {focusTitle}
+        </h3>
+        {focusVersionTransition && (
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-blue-500/8 dark:bg-blue-500/14 border border-blue-500/15 dark:border-blue-400/20 text-blue-700 dark:text-blue-300 font-mono font-semibold text-[11px] tabular-nums">
+            {focusVersionTransition}
+          </span>
+        )}
+      </div>
+
+      {/* 中部进度区：大号百分比 + 融合阶段胶囊 + 无假蓝条微光进度轨 + 体积/速率行 */}
+      <div className="space-y-2.5 pt-0.5">
+        <div className="flex items-center justify-between gap-3">
+          <span className="font-mono text-[26px] font-bold leading-none tracking-tight tabular-nums text-slate-900 dark:text-white">
+            {focusPercent !== null ? `${focusPercent}%` : '0%'}
+          </span>
+          <span
+            data-update-stage-pill="1"
+            data-stage-phase={effectiveFocusPhase}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11.5px] font-semibold leading-none shrink-0 transition-colors ${focusStagePillCls}`}
+          >
+            {upgradedDone ? (
+              <Check className="w-3 h-3 shrink-0" />
+            ) : (
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${focusStageDotCls} ${
+                  focusStageCapsule.pulsing ? 'animate-pulse' : ''
+                }`}
+              />
+            )}
+            <span>{focusStageCapsule.label}</span>
+          </span>
+        </div>
+
+        <div
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={
+            focusAwaitingStream ? 0 : focusPercent ?? 0
+          }
+          className="relative h-[7px] w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-white/[0.08]"
+        >
+          {focusAwaitingStream && (
+            <div aria-hidden="true" className="mh-progress-shimmer" />
+          )}
+          <div
+            data-update-progress-fill="1"
+            className={`h-full rounded-full transition-[width,opacity] duration-300 ease-out ${
+              focusAwaitingStream ? 'opacity-0' : 'opacity-100'
+            } ${
+              upgradedDone
+                ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
+                : 'bg-gradient-to-r from-blue-600 to-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.45)]'
+            } ${focusPostDownloadActive ? 'animate-pulse' : ''}`}
+            style={{ width: `${focusAwaitingStream ? 0 : focusPercent ?? 0}%` }}
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-3 font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
+          <span className="truncate">{focusLeftMetric}</span>
+          {focusRightMetric && (
+            <span className="shrink-0">{focusRightMetric}</span>
+          )}
+        </div>
+      </div>
+
+      {/* 底部克制次级取消按钮 + 极淡安全说明 */}
+      <div className="space-y-2.5 pt-0.5">
+        {upgradedDone ? (
+          <div
+            data-update-done-bar="1"
+            className="w-full py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/12 border border-emerald-200/80 dark:border-emerald-400/25 text-emerald-700 dark:text-emerald-300 font-semibold text-xs text-center"
+          >
+            {tr('正在刷新界面...', 'Reloading interface...')}
+          </div>
+        ) : focusCancellable ? (
+          <button
+            type="button"
+            data-update-cancel-btn="1"
+            disabled={cancelling}
+            onClick={() => void handleCancelDownload()}
+            className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-600 border border-slate-200/90 hover:border-rose-200 dark:bg-white/[0.06] dark:hover:bg-rose-500/14 dark:text-slate-200 dark:hover:text-rose-300 dark:border-white/[0.09] dark:hover:border-rose-500/30 text-slate-700 font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed mh-pressable"
+          >
+            {cancelling
+              ? tr('正在取消...', 'Cancelling...')
+              : tr('取消下载', 'Cancel Download')}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled
+            data-update-cancel-btn="disabled"
+            className="w-full py-2.5 rounded-xl border border-slate-200/80 dark:border-white/[0.07] bg-slate-100/70 dark:bg-white/[0.03] text-slate-400 dark:text-slate-500 font-medium text-xs cursor-not-allowed"
+          >
+            {restarting
+              ? tr('正在重启并恢复服务...', 'Restarting...')
+              : tr('验证与替换中，请稍候...', 'Verifying & replacing...')}
+          </button>
+        )}
+
+        <p className="text-center text-[11px] text-slate-400 dark:text-slate-500">
+          {focusFootNote}
+        </p>
+      </div>
+    </div>
+  );
+
+  const normalContent = (
+    <div className="flex flex-col max-h-[90vh] w-full">
         {/* 顶栏 */}
         <div className="px-5 py-3.5 bg-white dark:bg-[#10131a] border-b border-slate-200/80 dark:border-white/[0.07] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -833,18 +1439,26 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     checking ||
                     applying ||
                     restarting ||
+                    backgroundDownloadActive ||
                     (!hasUpdate && !hasStagedNewer)
                   }
                   onClick={() => void handleApplyUpdate()}
                   className={primaryBtnCls}
                 >
-                  {applying ? (
+                  {backgroundDownloadActive || applying ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
                     <Download className="w-3.5 h-3.5 shrink-0" />
                   )}
                   <span className="truncate">
-                    {hasStagedNewer
+                    {backgroundDownloadActive
+                      ? progressPct !== null
+                        ? tr(
+                            `后台下载中 ${progressPct}%`,
+                            `Downloading ${progressPct}%`
+                          )
+                        : tr('后台下载中...', 'Downloading...')
+                      : hasStagedNewer
                       ? tr('重启安装', 'Restart')
                       : tr('立即升级', 'Update Now')}
                   </span>
@@ -952,24 +1566,134 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             </div>
           </div>
 
-          {/* 2. 执行态 / 验签提示 / 重启状态 */}
-          {applying && (
-            <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/60 flex items-center gap-3 text-blue-800 dark:text-blue-200">
-              <Loader2 className="w-4.5 h-4.5 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
-              <div className="space-y-0.5 min-w-0">
-                <div className="font-semibold text-xs">
-                  {tr(
-                    `正在从 GitHub 官方源下载 ${latestVersion} 并校验 SHA-256 签名...`,
-                    `Downloading ${latestVersion} from GitHub Official and verifying SHA-256...`
+          {cancelNotice && !errorMsg && (
+            <div
+              data-update-cancel-notice="1"
+              className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/90 dark:border-white/[0.08] flex items-center justify-between gap-3 text-[11.5px] text-slate-600 dark:text-slate-300"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
+                <span className="truncate">{cancelNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setCancelNotice('')}
+                aria-label={tr('关闭提示', 'Dismiss')}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 dark:hover:text-white dark:hover:bg-white/10 cursor-pointer shrink-0 mh-pressable"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* 2. 实时下载与安装进度面板 / 重启状态 */}
+          {progressSnapshot && (
+            <div
+              data-update-progress-card="1"
+              className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/60 text-blue-800 dark:text-blue-200 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
+                  <div className="font-semibold text-xs truncate">
+                    {progressPhaseTitle}
+                  </div>
+                  {progressVersion && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-blue-500/12 text-blue-700 dark:bg-blue-400/15 dark:text-blue-200 font-mono text-[10.5px] shrink-0">
+                      {progressVersion}
+                    </span>
                   )}
                 </div>
-                <div className="text-[11px] opacity-85">
-                  {tr(
-                    '安装包会先完成 64 位 SHA-256 完整性校验再执行原子替换，校验失败自动中止不损坏原程序。',
-                    'Full SHA-256 checksum verification runs before atomic replacement.'
-                  )}
-                </div>
+                <span className="font-mono font-bold text-lg tabular-nums tracking-tight shrink-0">
+                  {progressPercentLabel}
+                </span>
               </div>
+
+              <div
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progressBarValue}
+                className="relative h-2 w-full overflow-hidden rounded-full bg-blue-100/90 dark:bg-blue-950/70"
+              >
+                {(progressIndeterminate || progressPct === null || progressPct <= 0) && (
+                  <div aria-hidden="true" className="mh-progress-shimmer" />
+                )}
+                <div
+                  className={`h-full rounded-full bg-gradient-to-r from-blue-500 to-sky-400 transition-[width,opacity] duration-200 ease-out ${
+                    progressIndeterminate || progressPct === null || progressPct <= 0
+                      ? 'opacity-0'
+                      : 'opacity-100'
+                  } ${progressPostDownloadWorking ? 'animate-pulse' : ''}`}
+                  style={{
+                    width: `${
+                      progressIndeterminate || progressPct === null
+                        ? 0
+                        : progressPct
+                    }%`,
+                  }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 text-[11px] tabular-nums opacity-90">
+                <span className="truncate font-mono">{progressLeftText}</span>
+                {progressRightText && (
+                  <span className="shrink-0 font-mono">{progressRightText}</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap text-[10.5px]">
+                {progressSteps.map((step, idx) => {
+                  const stepDone =
+                    idx < progressStepIndex || progressPhase === 'done';
+                  const stepCurrent =
+                    idx === progressStepIndex && progressPhase !== 'done';
+                  return (
+                    <React.Fragment key={step.key}>
+                      {idx > 0 && (
+                        <span className="text-blue-400/60 dark:text-blue-300/40">
+                          →
+                        </span>
+                      )}
+                      <span
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-medium ${
+                          stepCurrent
+                            ? 'bg-blue-600 text-white dark:bg-blue-500'
+                            : stepDone
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-blue-500/10 text-blue-700/70 dark:text-blue-200/60'
+                        }`}
+                      >
+                        {stepDone && <Check className="w-3 h-3" />}
+                        {step.label}
+                      </span>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+
+              {backgroundCancellable && (
+                <div className="flex justify-end pt-0.5">
+                  <button
+                    type="button"
+                    data-update-inline-cancel-btn="1"
+                    disabled={cancelling}
+                    onClick={() => void handleCancelDownload()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10 font-medium text-[11px] cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed mh-pressable"
+                  >
+                    {cancelling ? (
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    ) : (
+                      <X className="w-3 h-3 shrink-0" />
+                    )}
+                    <span>
+                      {cancelling
+                        ? tr('正在取消...', 'Cancelling...')
+                        : tr('取消下载', 'Cancel Download')}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1105,6 +1829,41 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               </span>
             )}
           </div>
+        </div>
+    </div>
+  );
+
+  return (
+    <div
+      ref={backdropRef}
+      data-mh-modal-open={open ? '1' : undefined}
+      role="dialog"
+      aria-modal={open ? 'true' : undefined}
+      onClick={() => {
+        if (!focusedUpgradeMode) onClose();
+      }}
+      className="fixed inset-0 z-[70] bg-black/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 desktop-no-drag"
+    >
+      <div
+        ref={panelRef}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full flex items-center justify-center pointer-events-none"
+      >
+        <div
+          key={renderedFocused ? 'update-view-focused' : 'update-view-normal'}
+          className={`pointer-events-auto relative w-full rounded-[22px] ${
+            renderedFocused
+              ? 'max-w-[404px] bg-white dark:bg-[#141822]'
+              : 'max-w-[580px] bg-slate-100/95 dark:bg-[#0b0d12]'
+          } border border-slate-200/90 dark:border-white/[0.09] shadow-2xl overflow-hidden flex flex-col max-h-[90vh] ${
+            swapStage === 'exit'
+              ? 'mh-update-swap-exit'
+              : swapStage === 'enter'
+              ? 'mh-update-swap-enter'
+              : ''
+          }`}
+        >
+          {renderedFocused ? focusedContent : normalContent}
         </div>
       </div>
     </div>

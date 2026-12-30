@@ -72,7 +72,10 @@ jobs:
           sh ./scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > dist/RELEASE_NOTES.md
           if ! grep -Eq '^### ' dist/RELEASE_NOTES.md; then
             echo "CHANGELOG.md section not found for ${GITHUB_REF_NAME}; installing git-cliff fallback..."
-            curl -fsSL https://github.com/orhun/git-cliff/releases/download/v2.8.0/git-cliff-2.8.0-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /tmp
+            curl -fsSL -o /tmp/git-cliff-2.8.0.tar.gz \
+              https://github.com/orhun/git-cliff/releases/download/v2.8.0/git-cliff-2.8.0-x86_64-unknown-linux-gnu.tar.gz
+            echo "17da092783079c63a0fb14c24fbfa0d3b589e225c6ef01c93111e39cecbc88e8  /tmp/git-cliff-2.8.0.tar.gz" | sha256sum -c -
+            tar -xzf /tmp/git-cliff-2.8.0.tar.gz -C /tmp
             sudo install -m 0755 /tmp/git-cliff-2.8.0/git-cliff /usr/local/bin/git-cliff
             sh ./scripts/extract-release-notes.sh "${GITHUB_REF_NAME}" > dist/RELEASE_NOTES.md
           fi

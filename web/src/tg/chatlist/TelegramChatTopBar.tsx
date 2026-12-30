@@ -3,6 +3,7 @@ import React, {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -53,6 +54,14 @@ import {
   useMagneticMenuTrack,
   type OpticalCapsuleVisual,
 } from '../OpticalMailboxCapsule';
+import {
+  QUICK_SEARCH_CHIPS,
+  hasSearchOperatorToken,
+  parseActiveSearchChips,
+  pushRecentSearch,
+  removeSearchToken,
+  toggleSearchOperatorToken,
+} from '../../utils/searchQuery';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { getFolderColorStyles } from '../tgUtils';
 
@@ -77,6 +86,9 @@ interface TelegramChatTopBarProps {
   counts: OverviewCounts;
   triageBadgeCount: number;
   searchQuery: string;
+  searchError?: string | null;
+  searchTotal?: number;
+  searchLoading?: boolean;
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   syncingAll: boolean;
   sseConnected: boolean;
@@ -128,7 +140,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   const {
     viewMode, categoryCounts, folder, customFolders, activeFolderId,
     groupSortMode, viewingArchived, archived, accountScopeId, accounts, counts,
-    triageBadgeCount, searchQuery, searchInputRef, syncingAll, sseConnected,
+    triageBadgeCount, searchQuery, searchError = null, searchTotal = 0, searchLoading = false, searchInputRef, syncingAll, sseConnected,
     themeMode, resolvedTheme, canShowPinnedStrip = false, pinnedStripCollapsed = true,
     pinnedStripToggleTitle, otpBot, pinnedPreviewDots, desktopCollapsed = false,
     hideCollapseAnchor = false,
@@ -167,6 +179,29 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   }, [mailboxMenuOpen]);
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [tgLocalSearch, setTgLocalSearch] = useState(searchQuery);
+  const tgSearchComposingRef = useRef(false);
+  useEffect(() => {
+    if (!tgSearchComposingRef.current) {
+      setTgLocalSearch(searchQuery);
+    }
+  }, [searchQuery]);
+  useEffect(() => {
+    const onFocusTGSearch = () => {
+      setSearchOpen(true);
+      window.setTimeout(() => {
+        searchInputRef?.current?.focus();
+        searchInputRef?.current?.select();
+      }, 24);
+    };
+    window.addEventListener('maillite:focus-tg-search', onFocusTGSearch);
+    return () =>
+      window.removeEventListener('maillite:focus-tg-search', onFocusTGSearch);
+  }, [searchInputRef]);
+  const activeTGSearchChips = useMemo(
+    () => parseActiveSearchChips(searchQuery),
+    [searchQuery]
+  );
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [draggingFolderId, setDraggingFolderId] = useState<number | null>(null);
   const [dragOverFolderId, setDragOverFolderId] = useState<number | null>(null);
@@ -1571,37 +1606,62 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
         inert={!showInlineSearch || undefined}
       >
         <div className="classic-fold-clip">
-          <div className="px-3 pb-2">
+          <div className="px-3 pb-2 space-y-1.5">
             <div className="relative flex items-center">
               <Search className="w-3.5 h-3.5 text-[#8e8e93] absolute left-3 pointer-events-none" />
               <input
                 ref={searchInputRef}
                 type="text"
                 tabIndex={showInlineSearch ? 0 : -1}
-                value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
+                value={tgLocalSearch}
+                data-privacy="content"
+                onCompositionStart={() => {
+                  tgSearchComposingRef.current = true;
+                }}
+                onCompositionEnd={(e) => {
+                  tgSearchComposingRef.current = false;
+                  const next = e.currentTarget.value;
+                  setTgLocalSearch(next);
+                  onSearchChange(next);
+                }}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setTgLocalSearch(next);
+                  if (!tgSearchComposingRef.current) {
+                    onSearchChange(next);
+                  }
+                }}
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.nativeEvent.isComposing || tgSearchComposingRef.current || e.keyCode === 229) return;
                   if (e.key === 'Enter') {
                     e.preventDefault();
+                    if (tgLocalSearch.trim()) {
+                      pushRecentSearch(tgLocalSearch.trim());
+                    }
                     onSearchEnterFirst();
                   } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTgLocalSearch('');
                     onSearchChange('');
                     setSearchOpen(false);
                   }
                 }}
                 placeholder={tr(
-                  '过滤列表，或点 ⌘K 全文搜索...',
-                  'Filter list, or click ⌘K...'
+                  '搜索发件人、备注、正文或 from: / has:...',
+                  'Search sender, alias, body, or from: / has:...'
                 )}
                 className="tg-left-search-input w-full pl-8.5 pr-16 py-1.5 text-xs rounded-xl bg-black/[0.055] dark:bg-tg-input text-[#1d1d1f] dark:text-tg-text placeholder:text-[#8e8e93] border border-transparent focus:bg-white dark:focus:bg-tg-input focus:border-tg-accent outline-none transition-all"
               />
               <div className="absolute right-1.5 flex items-center gap-1">
-                {searchQuery && (
+                {tgLocalSearch && (
                   <button
                     type="button"
                     tabIndex={showInlineSearch ? 0 : -1}
-                    onClick={() => onSearchChange('')}
+                    onClick={() => {
+                      setTgLocalSearch('');
+                      onSearchChange('');
+                    }}
                     title={tr('清空关键词', 'Clear')}
                     className="p-0.5 text-[#8e8e93] hover:text-[#1d1d1f] dark:hover:text-white cursor-pointer"
                   >
@@ -1622,6 +1682,114 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 </button>
               </div>
             </div>
+            {/* TeleMail 紧凑一键快捷筛选芯片（平滑随搜索框同轨展开） */}
+            <div className="flex flex-wrap items-center gap-1">
+              {QUICK_SEARCH_CHIPS.slice(0, 6).map((chip) => {
+                const active = hasSearchOperatorToken(tgLocalSearch, chip.token);
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    tabIndex={showInlineSearch ? 0 : -1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      const exclusive =
+                        chip.group === 'date'
+                          ? ['newer_than:7d', 'newer_than:30d']
+                          : undefined;
+                      const next = toggleSearchOperatorToken(
+                        tgLocalSearch,
+                        chip.token,
+                        exclusive
+                      );
+                      setTgLocalSearch(next);
+                      onSearchChange(next);
+                    }}
+                    className={`px-2 py-[2px] rounded-full text-[10.5px] font-medium border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-tg-accent/15 text-tg-accent-ink border-tg-accent/35 dark:bg-tg-accent/25 dark:text-tg-accent-soft dark:border-tg-accent/45'
+                        : 'bg-black/[0.04] text-[#57554F] border-transparent hover:bg-black/[0.08] dark:bg-white/[0.06] dark:text-tg-muted dark:hover:bg-white/[0.11]'
+                    }`}
+                  >
+                    {tr(chip.labelZh, chip.labelEn)}
+                  </button>
+                );
+              })}
+            </div>
+            {/* TeleMail 搜索状态栏：命中计数 + 活跃算子芯片 + 跨邮箱快捷切换 + 报错内联提示 */}
+            {searchQuery.trim() !== '' && (
+              <div className="space-y-1 pt-0.5">
+                <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-[#6e6e73] dark:text-[#a1a1aa]">
+                  <span className="tabular-nums truncate">
+                    {searchLoading
+                      ? tr('正在检索...', 'Searching...')
+                      : viewMode === 'sender'
+                      ? tr(`找到 ${searchTotal} 个匹配会话`, `${searchTotal} matching chats`)
+                      : tr(`找到 ${searchTotal} 个频道`, `${searchTotal} matching channels`)}
+                  </span>
+                  {accountScopeId > 0 && (
+                    <button
+                      type="button"
+                      tabIndex={showInlineSearch ? 0 : -1}
+                      onClick={() => onChangeAccountScope(0)}
+                      className="shrink-0 px-1.5 py-[1px] rounded-full text-[10.5px] font-medium bg-black/[0.05] hover:bg-black/[0.1] text-[#3a3a3c] dark:bg-white/[0.1] dark:hover:bg-white/[0.16] dark:text-[#e5e5ea] transition-colors cursor-pointer"
+                    >
+                      {tr('搜全部邮箱', 'Search all')}
+                    </button>
+                  )}
+                </div>
+
+                {activeTGSearchChips.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {activeTGSearchChips.map((chip, idx) => (
+                      <span
+                        key={`${chip.rawToken}-${idx}`}
+                        className={`inline-flex items-center gap-1 pl-2 pr-1 py-[1px] rounded-full text-[10.5px] font-medium border ${
+                          chip.kind === 'exclude'
+                            ? 'bg-rose-500/10 text-rose-700 border-rose-500/20 dark:bg-rose-500/18 dark:text-rose-200 dark:border-rose-400/30'
+                            : chip.kind === 'date'
+                            ? 'bg-amber-500/10 text-amber-800 border-amber-500/20 dark:bg-amber-500/18 dark:text-amber-200 dark:border-amber-400/30'
+                            : 'bg-tg-accent/12 text-tg-accent-ink border-tg-accent/25 dark:bg-tg-accent/22 dark:text-[#b6daff] dark:border-tg-accent/35'
+                        }`}
+                      >
+                        <span
+                          data-privacy={chip.kind === 'scope' ? 'identity' : 'content'}
+                          className="max-w-[132px] truncate"
+                        >
+                          {tr(chip.labelZh, chip.labelEn)}
+                        </span>
+                        <button
+                          type="button"
+                          tabIndex={showInlineSearch ? 0 : -1}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            const next = removeSearchToken(
+                              tgLocalSearch,
+                              chip.rawToken
+                            );
+                            setTgLocalSearch(next);
+                            onSearchChange(next);
+                          }}
+                          aria-label={tr('移除条件', 'Remove filter')}
+                          className="p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/15 cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {searchError && (
+                  <div
+                    role="alert"
+                    className="px-2 py-1 rounded-lg bg-rose-500/12 border border-rose-500/25 text-[11px] text-rose-700 dark:text-rose-200 break-words"
+                  >
+                    {searchError}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

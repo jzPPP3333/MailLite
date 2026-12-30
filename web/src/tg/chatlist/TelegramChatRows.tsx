@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, Archive, ArchiveRestore, ArrowUp, Ban, Bell, BellOff, Check, CheckCheck, CheckSquare,
-  Copy, Download, FolderPlus, KeyRound, Link2, MoreVertical, Paperclip, Pencil, Pin, PinOff,
+  Copy, Download, FolderPlus, KeyRound, Link2, ListTodo, MoreVertical, Paperclip, Pencil, Pin, PinOff,
   Radio, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Star,
 } from 'lucide-react';
 import {
@@ -13,9 +13,11 @@ import { useI18n } from '../../i18n';
 import { CompactAccountLabelText } from '../../components/CompactAccountLabelText';
 import { resolveAccountCompactLabel } from '../../utils/accountCompactLabel';
 import { parseAccountConnectionError } from '../../utils/accountError';
-import type { ActiveChatTarget } from '../TelegramChatList';
+import type { ActiveChatTarget, TelegramActiveChatTarget } from '../TelegramChatList';
 import { renderTGFolderIcon } from '../TelegramFolderModal';
 import { SenderAvatar } from '../../components/SenderAvatar';
+import { SearchHighlightText } from '../../components/SearchHighlightText';
+import { formatSearchMatchBadge } from '../../utils/searchQuery';
 import {
   getOfficialFeedbackBotName,
   isOfficialFeedbackEmail,
@@ -82,12 +84,15 @@ interface TelegramSenderRowProps {
   selectionMode?: boolean;
   checked?: boolean;
   onToggleSelect?: (senderKey: string, shiftKey: boolean) => void;
+  highlightTerms?: readonly string[];
+  isSearching?: boolean;
 }
 
 export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
   item, selected, isSwiped, primaryFolder, groupSortMode, accounts = [], accountsCount,
   accountScopeId, onSelectChat, onPrefetchChat, onSwipeChange, onOpenContextMenu,
   onMarkSenderRead, onPrefAction, selectionMode = false, checked = false, onToggleSelect,
+  highlightTerms = [], isSearching = false,
 }) => {
   const { tr } = useI18n();
   const touchStartRef = useRef<{ x: number; y: number; key: string } | null>(null);
@@ -396,7 +401,10 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                   item.unread_count > 0 ? 'font-bold' : 'font-semibold'
                 }`}
               >
-                {displaySenderName}
+                <SearchHighlightText
+                  text={displaySenderName}
+                  terms={highlightTerms}
+                />
               </span>
               {isFeedbackBot && (
                 <span className="shrink-0 px-1.5 py-[0.5px] rounded-[4px] bg-tg-accent/14 text-tg-accent-ink dark:bg-tg-accent/25 dark:text-tg-accent-soft text-[9.5px] font-bold tracking-wider uppercase">
@@ -429,6 +437,8 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                 className={`text-[11px] tabular-nums ${
                   isPeopleUnread
                     ? 'text-tg-accent dark:text-tg-accent-soft font-semibold'
+                    : selected
+                    ? 'text-[#486581] dark:text-[#b4c8de]'
                     : 'text-[#86868b] dark:text-tg-subtle'
                 }`}
               >
@@ -489,11 +499,15 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
             </div>
           </div>
 
-          {/* 第二行：消息摘要 + 频次徽标 / 跨邮箱徽标 / 未读角标 */}
+          {/* 第二行：消息摘要（搜索态优先展示后端精准上下文片段 + 命中来源微标 + 清晰选中态对比度） */}
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <div
               className={`text-[12.5px] truncate flex items-center gap-1 min-w-0 ${
-                item.unread_count > 0
+                selected
+                  ? item.unread_count > 0
+                    ? 'text-[#1c2b3a] dark:text-[#eef5fc]'
+                    : 'text-[#3a526a] dark:text-[#c7d8ea]'
+                  : item.unread_count > 0
                   ? 'text-[#3a3a3c] dark:text-[#d1d1d6]'
                   : 'text-[#86868b] dark:text-tg-subtle'
               }`}
@@ -501,11 +515,38 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
               {item.last_direction === 'outbound' && (
                 <span
                   title={tr('你是最后写信的人', 'You sent the last message')}
-                  className="inline-flex items-center shrink-0 text-[#86868b] dark:text-tg-subtle"
+                  className={`inline-flex items-center shrink-0 ${
+                    selected
+                      ? 'text-[#486581] dark:text-[#b4c8de]'
+                      : 'text-[#86868b] dark:text-tg-subtle'
+                  }`}
                 >
                   <ArrowUp className="w-3 h-3 stroke-[2.2]" />
                 </span>
               )}
+              {(() => {
+                const badgeField =
+                  isSearching &&
+                  highlightTerms.length > 0 &&
+                  Array.isArray(item.search_matches)
+                    ? item.search_matches.find(
+                        (f) =>
+                          f === 'attachment' ||
+                          f === 'translated' ||
+                          f === 'alias' ||
+                          (f === 'body' &&
+                            !item.search_matches?.includes('subject'))
+                      )
+                    : undefined;
+                const badgeText = badgeField
+                  ? formatSearchMatchBadge(badgeField, tr)
+                  : '';
+                return badgeText ? (
+                  <span className="shrink-0 px-1.5 py-[0.5px] rounded bg-amber-500/16 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200 text-[9.5px] font-medium">
+                    {badgeText}
+                  </span>
+                ) : null;
+              })()}
               {item.last_otp_code && (
                 <span
                   data-privacy="otp"
@@ -519,12 +560,34 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
               )}
               {item.last_has_attachments && <Paperclip className="w-3 h-3 shrink-0 opacity-75" />}
               <span data-privacy="content" className="truncate">
-                {cleanPreviewText(item.last_subject) || cleanPreviewText(item.last_snippet) || tr('（无主题）', '(No subject)')}
+                <SearchHighlightText
+                  text={
+                    (isSearching && highlightTerms.length > 0 && item.search_snippet
+                      ? cleanPreviewText(item.search_snippet)
+                      : '') ||
+                    cleanPreviewText(item.last_subject) ||
+                    cleanPreviewText(item.last_snippet) ||
+                    tr('（无主题）', '(No subject)')
+                  }
+                  terms={highlightTerms}
+                />
               </span>
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {groupSortMode === 'volume' && (
+              {isSearching && (
+                <span
+                  title={tr(`当前搜索命中 ${item.total_count} 封邮件`, `${item.total_count} matching messages`)}
+                  className={`shrink-0 text-[10px] px-1.5 py-[1px] rounded-full font-semibold tabular-nums ${
+                    selected
+                      ? 'bg-tg-accent/18 text-tg-accent-ink dark:bg-tg-accent/35 dark:text-[#d6eaff]'
+                      : 'bg-amber-500/14 text-amber-800 dark:bg-amber-400/18 dark:text-amber-200'
+                  }`}
+                >
+                  {tr(`命中 ${item.total_count}`, `${item.total_count} hit`)}
+                </span>
+              )}
+              {!isSearching && groupSortMode === 'volume' && (
                 <span
                   title={tr(`历史往来邮件共 ${item.total_count} 封`, `${item.total_count} total messages`)}
                   className="shrink-0 text-[10px] px-1.5 py-[1px] rounded-full font-semibold tabular-nums bg-black/[0.06] dark:bg-white/[0.1] text-[#6e6e73] dark:text-tg-muted"
@@ -539,7 +602,7 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                     `此发件人横跨你的 ${item.account_count} 个收件邮箱 · 最近收件: ${item.last_account_email}`,
                     `Across ${item.account_count} of your mailboxes · Latest: ${item.last_account_email}`
                   )}
-                  className="shrink-0 text-[10px] px-1.5 py-[1px] rounded font-medium tabular-nums bg-tg-accent/10 dark:bg-white/[0.1] text-tg-accent-ink dark:text-tg-accent-soft"
+                  className="shrink-0 text-[10px] px-1.5 py-[1px] rounded font-medium tabular-nums bg-tg-accent/10 dark:bg-white/[0.12] text-tg-accent-ink dark:text-tg-accent-soft"
                 >
                   {tr(`跨 ${item.account_count} 邮箱`, `${item.account_count} boxes`)}
                 </span>
@@ -556,13 +619,18 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
                   {item.unread_count > 99 ? '99+' : item.unread_count}
                 </span>
               ) : (
+                !isSearching &&
                 accountsCount > 1 &&
                 accountScopeId === 0 &&
                 (item.account_count || 0) <= 1 && (
                   <span
                     data-allhub-sender-account={item.last_account_email}
                     title={tr(`关联收件邮箱: ${item.last_account_email}`, `Received by: ${item.last_account_email}`)}
-                    className="shrink-0 inline-flex items-center text-[10px] px-1.5 py-[1px] rounded max-w-[152px] min-w-0 overflow-hidden bg-black/[0.05] dark:bg-white/[0.07] text-[#86868b] dark:text-tg-faint"
+                    className={`shrink-0 inline-flex items-center text-[10px] px-1.5 py-[1px] rounded max-w-[152px] min-w-0 overflow-hidden ${
+                      selected
+                        ? 'bg-[#1273de]/12 text-[#2d4a66] dark:bg-white/[0.14] dark:text-[#d2e3f5]'
+                        : 'bg-black/[0.05] text-[#6e6e73] dark:bg-white/[0.08] dark:text-[#a1a1aa]'
+                    }`}
                   >
                     <CompactAccountLabelText label={compactAccountLabel} />
                   </span>
@@ -591,7 +659,9 @@ export const TelegramSenderRow: React.FC<TelegramSenderRowProps> = React.memo(({
   prev.onPrefAction === next.onPrefAction &&
   prev.selectionMode === next.selectionMode &&
   prev.checked === next.checked &&
-  prev.onToggleSelect === next.onToggleSelect
+  prev.onToggleSelect === next.onToggleSelect &&
+  prev.highlightTerms === next.highlightTerms &&
+  prev.isSearching === next.isSearching
 );
 
 interface TelegramChannelRowProps {
@@ -1550,6 +1620,239 @@ export const TelegramOTPBotContextMenu: React.FC<TelegramOTPBotContextMenuProps>
       >
         <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
         <span>{tr('打开验证码速递 Bot', 'Open OTP Express Bot')}</span>
+      </button>
+    </div>
+  );
+};
+
+
+export interface ActionBotCountsSummary {
+  tasks_open?: number;
+  upcoming_events?: number;
+  upcoming_meetings?: number;
+  snoozed?: number;
+}
+
+export interface ActionBotContextMenuState {
+  x: number;
+  y: number;
+}
+
+interface TelegramActionBotRowProps {
+  selected: boolean;
+  isPinned: boolean;
+  counts?: ActionBotCountsSummary;
+  selectionMode?: boolean;
+  onSelectChat: (chat: TelegramActiveChatTarget) => void;
+  onPrefetchChat?: (chat: TelegramActiveChatTarget) => void;
+  onTogglePinned?: () => void;
+  onOpenContextMenu?: (e: React.MouseEvent) => void;
+}
+
+export const TelegramActionBotRow: React.FC<TelegramActionBotRowProps> = React.memo(({
+  selected,
+  isPinned,
+  counts,
+  selectionMode = false,
+  onSelectChat,
+  onPrefetchChat,
+  onTogglePinned,
+  onOpenContextMenu,
+}) => {
+  const { tr } = useI18n();
+  const totalTasks = counts?.tasks_open ?? 0;
+  const totalEvents = Math.max(
+    counts?.upcoming_events ?? 0,
+    counts?.upcoming_meetings ?? 0
+  );
+  const totalSnoozed = counts?.snoozed ?? 0;
+  const totalPending = totalTasks + totalEvents + totalSnoozed;
+  const botName = tr('行动助手', 'Action Assistant');
+  const hoverBtnCls =
+    'hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-[#6e6e73] hover:text-[#1d1d1f] dark:text-tg-muted dark:hover:text-white';
+  const dockBadgeLabel =
+    totalPending > 0 ? tr(`${totalPending} 项待办`, `${totalPending} actions`) : 'BOT';
+  const dockSubLabel = tr(
+    `待办 ${totalTasks} · 日程 ${totalEvents} · 稍后 ${totalSnoozed}`,
+    `${totalTasks} tasks · ${totalEvents} events · ${totalSnoozed} snoozed`
+  );
+
+  return (
+    <div
+      data-dock-slot="1"
+      data-dock-title={botName}
+      data-dock-badge={dockBadgeLabel}
+      data-dock-sub={dockSubLabel}
+      data-pinned-outer={isPinned ? '1' : undefined}
+      data-tg-action-bot-row="1"
+      className="tg-sender-row-outer relative rounded-[10px]"
+    >
+      <div
+        data-dock-item="1"
+        data-tg-selected={selected ? '1' : undefined}
+        data-tg-pinned={isPinned ? '1' : undefined}
+        onContextMenu={(e) => onOpenContextMenu?.(e)}
+        onPointerDown={(e) => {
+          if (e.button === 0 && !selected) {
+            onPrefetchChat?.({ kind: 'action_bot' });
+          }
+        }}
+        onClick={() => onSelectChat({ kind: 'action_bot' })}
+        className="tg-chat-row flex items-center gap-2.5 px-2.5 py-2 rounded-[10px] cursor-pointer"
+      >
+        <div className="relative shrink-0">
+          <div className="w-10.5 h-10.5 rounded-full bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-white shadow-2xs shrink-0">
+            <ListTodo className="w-4.5 h-4.5" />
+          </div>
+          {isPinned && totalPending === 0 && (
+            <span
+              aria-hidden="true"
+              className="tg-row-rail-pin pointer-events-none absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-white dark:bg-tg-elevated border border-black/[0.08] dark:border-white/[0.12] text-[#86868b] dark:text-tg-muted flex items-center justify-center shadow-2xs"
+            >
+              <Pin className="w-2 h-2 rotate-45" />
+            </span>
+          )}
+          {totalPending > 0 && (
+            <span
+              aria-hidden="true"
+              className="tg-row-rail-badge pointer-events-none absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-sky-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums border-[1.5px] border-[var(--tg-badge-ring-bg,var(--tg-row-bg))] shadow-2xs"
+            >
+              {totalPending > 99 ? '99+' : totalPending}
+            </span>
+          )}
+        </div>
+
+        <div className="tg-row-detail-col min-w-0 flex-1 overflow-hidden">
+          <div className="relative flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="text-[13.5px] truncate font-semibold text-[#1d1d1f] dark:text-tg-text">
+                {botName}
+              </span>
+              <span className="shrink-0 px-1.5 py-[0.5px] rounded-[4px] bg-sky-500/14 text-sky-700 dark:bg-sky-500/24 dark:text-sky-300 text-[9.5px] font-bold tracking-wider uppercase">
+                BOT
+              </span>
+            </div>
+
+            <div className="tg-chat-row-time flex items-center gap-1 shrink-0">
+              {isPinned && (
+                <Pin className="w-3 h-3 rotate-45 text-tg-accent/85 dark:text-tg-accent-soft/90" />
+              )}
+            </div>
+
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`${
+                selectionMode ? 'hidden' : 'hidden md:flex'
+              } tg-chat-row-actions items-center gap-0.5 pl-4 absolute right-0 top-1/2 -translate-y-1/2 z-10`}
+            >
+              {onTogglePinned && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTogglePinned();
+                  }}
+                  title={
+                    isPinned
+                      ? tr('取消置顶（回普通栏）', 'Unpin (return to regular list)')
+                      : tr('置顶到置顶对话框', 'Pin to pinned dialogs')
+                  }
+                  className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
+                >
+                  {isPinned ? (
+                    <PinOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Pin className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+
+              {onOpenContextMenu && (
+                <button
+                  type="button"
+                  onClick={(e) => onOpenContextMenu(e)}
+                  title={tr('更多选项', 'More options')}
+                  className={`p-1 rounded-md transition-colors cursor-pointer ${hoverBtnCls}`}
+                >
+                  <MoreVertical className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-0.5 flex items-center justify-between gap-2">
+            <div className="text-[12.5px] truncate flex items-center gap-1 min-w-0 text-[#86868b] dark:text-tg-subtle">
+              <span className="tabular-nums truncate">{dockSubLabel}</span>
+            </div>
+            {totalPending > 0 && (
+              <span className="shrink-0 min-w-[18px] h-[18px] px-1.5 rounded-full bg-sky-600 text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">
+                {totalPending > 99 ? '99+' : totalPending}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+interface TelegramActionBotContextMenuProps {
+  ctxMenu: ActionBotContextMenuState;
+  isPinned: boolean;
+  onClose: () => void;
+  onTogglePinned: () => void;
+  onSelectActionBot: () => void;
+}
+
+export const TelegramActionBotContextMenu: React.FC<TelegramActionBotContextMenuProps> = ({
+  ctxMenu,
+  isPinned,
+  onClose,
+  onTogglePinned,
+  onSelectActionBot,
+}) => {
+  const { tr } = useI18n();
+  const menuItemCls =
+    'w-full px-3 py-1.5 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer';
+
+  return (
+    <div
+      style={{ left: ctxMenu.x, top: ctxMenu.y }}
+      onClick={(e) => e.stopPropagation()}
+      className="fixed z-50 w-56 p-1.5 rounded-2xl tg-mac-menu text-xs text-[#1d1d1f] dark:text-tg-text tg-pop-in"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          onTogglePinned();
+          onClose();
+        }}
+        className={menuItemCls}
+      >
+        {isPinned ? (
+          <>
+            <PinOff className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
+            <span>{tr('取消置顶（回普通栏）', 'Unpin from pinned dock')}</span>
+          </>
+        ) : (
+          <>
+            <Pin className="w-3.5 h-3.5 text-tg-accent" />
+            <span>{tr('置顶到置顶对话框', 'Pin to pinned dialogs')}</span>
+          </>
+        )}
+      </button>
+
+      <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
+      <button
+        type="button"
+        onClick={() => {
+          onSelectActionBot();
+          onClose();
+        }}
+        className={menuItemCls}
+      >
+        <ListTodo className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+        <span>{tr('打开行动助手 Bot', 'Open Action Assistant Bot')}</span>
       </button>
     </div>
   );

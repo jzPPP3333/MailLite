@@ -18,7 +18,7 @@ export interface ActionSnoozePopoverProps {
   currentSnoozedUntil?: number;
   currentSnoozeNote?: string;
   onClose: () => void;
-  onDone?: (result: { cleared: boolean; snoozedUntil: number }) => void;
+  onDone?: (result: { cleared: boolean; snoozedUntil: number; note: string }) => void;
   onError?: (message: string) => void;
 }
 
@@ -76,7 +76,7 @@ export const ActionSnoozePopover: React.FC<ActionSnoozePopoverProps> = ({
     setErr('');
     try {
       await api.snoozeMessage(messageId, untilUnix, noteText.trim() || undefined);
-      onDone?.({ cleared: false, snoozedUntil: untilUnix });
+      onDone?.({ cleared: false, snoozedUntil: untilUnix, note: noteText.trim() });
       onClose();
     } catch (e: unknown) {
       const msg =
@@ -101,7 +101,7 @@ export const ActionSnoozePopover: React.FC<ActionSnoozePopoverProps> = ({
     setErr('');
     try {
       await api.clearMessageSnooze(messageId);
-      onDone?.({ cleared: true, snoozedUntil: 0 });
+      onDone?.({ cleared: true, snoozedUntil: 0, note: '' });
       onClose();
     } catch (e: unknown) {
       const msg =

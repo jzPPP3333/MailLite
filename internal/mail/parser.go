@@ -1573,6 +1573,7 @@ var publicMailboxDomains = map[string]struct{}{
 	"pm.me":          {},
 	"fastmail.com":   {},
 	"fastmail.fm":    {},
+	"linux.do":       {},
 	"zohomail.com":   {},
 	"zohomail.cn":    {},
 	"zohomail.eu":    {},

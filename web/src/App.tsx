@@ -114,7 +114,14 @@ import {
   pickFeedbackSenderAccountId,
 } from './utils/officialFeedback';
 import { findMatchingSavedSearch } from './utils/savedSearchMatch';
-import { resolveSidebarDisplayCounts } from './utils/classicScope';
+import {
+  mergeSenderAccountIds,
+  resolveContactMessageListFilter,
+  resolveContactRetentionOnScopeChange,
+  resolveSidebarDisplayCounts,
+  shouldClearSelectedMessageOnScopeChange,
+  type ClassicFilterChangeSource,
+} from './utils/classicScope';
 import {
   buildTaskTitleFromMessage,
   computeDefaultCalendarSlot,
@@ -268,6 +275,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     useState<ClassicContactDrillTarget | null>(null);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [searchSortMode, setSearchSortMode] = useState<'date' | 'relevance'>('date');
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<MessageSummary[]>(
     () => initialWarmMessages?.items ?? []
@@ -313,9 +322,106 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [threadFocusNonce, setThreadFocusNonce] = useState(0);
   const [threadRefreshToken, setThreadRefreshToken] = useState(0);
 
+  const detailContactTargetRef = useRef<ClassicContactDrillTarget | null>(null);
+  const detailViewModeRef = useRef<ClassicDetailViewMode>(detailViewMode);
+  detailViewModeRef.current = detailViewMode;
+  const singleAnchorSeqRef = useRef<number>(0);
+  const handleSelectMessageRef = useRef<
+    ((msg: MessageSummary) => Promise<void> | void) | null
+  >(null);
+
   const handleChangeDetailViewMode = useCallback((mode: ClassicDetailViewMode) => {
+    const anchorSeq = ++singleAnchorSeqRef.current;
+    detailViewModeRef.current = mode;
     setDetailViewMode(mode);
     writeClassicDetailViewMode(mode);
+    // 聚合 → 单封无缝锚定：若尚未选中当前联系人的具体单封，自动加载其最新一封邮件，杜绝空白页或错显旧联系人
+    if (mode === 'single') {
+      const target = detailContactTargetRef.current;
+      const curDetail = detailRef.current;
+      const curKey = curDetail
+        ? (
+            curDetail.sender_key ||
+            computeConversationKey(
+              curDetail.direction,
+              curDetail.from_address,
+              curDetail.from_name,
+              curDetail.to_address
+            )
+          )
+            .trim()
+            .toLowerCase()
+        : '';
+      const hasMatchingSingle =
+        Boolean(selectedMessageIdRef.current) &&
+        Boolean(curDetail) &&
+        (!target || curKey === target.senderKey.trim().toLowerCase());
+      if (!hasMatchingSingle && target?.senderKey) {
+        const cur = filterRef.current;
+        const targetKey = target.senderKey.trim().toLowerCase();
+        const effectiveFilter = resolveContactMessageListFilter(
+          true,
+          cur.selectedFilter
+        );
+        const [loadedAccountRaw = '', , , loadedFilter = ''] =
+          messagesLoadedScopeRef.current.split('|');
+        const loadedScopeMatches =
+          cur.listViewMode === 'messages' &&
+          Number(loadedAccountRaw) === cur.selectedAccountId &&
+          loadedFilter === effectiveFilter;
+        const localMatch = loadedScopeMatches
+          ? messagesRef.current.find((m) => {
+              if (cur.selectedAccountId > 0 && m.account_id !== cur.selectedAccountId) {
+                return false;
+              }
+              const mk = (
+                m.sender_key ||
+                computeConversationKey(
+                  m.direction,
+                  m.from_address,
+                  m.from_name,
+                  m.to_address
+                )
+              )
+                .trim()
+                .toLowerCase();
+              return mk === targetKey;
+            })
+          : undefined;
+        if (localMatch) {
+          void handleSelectMessageRef.current?.(localMatch);
+        } else {
+          const reqAccountId = cur.selectedAccountId;
+          void api
+            .listMessages({
+              account_id: reqAccountId,
+              sender_key: targetKey,
+              filter: effectiveFilter,
+              limit: 1,
+              offset: 0,
+            })
+            .then((res) => {
+              if (
+                anchorSeq !== singleAnchorSeqRef.current ||
+                detailViewModeRef.current !== 'single' ||
+                filterRef.current.selectedAccountId !== reqAccountId
+              ) {
+                return;
+              }
+              const latestTargetKey =
+                detailContactTargetRef.current?.senderKey?.trim().toLowerCase() || '';
+              if (latestTargetKey !== targetKey) {
+                return;
+              }
+              const first = res.items?.[0];
+              if (first) {
+                void handleSelectMessageRef.current?.(first);
+              }
+            })
+            .catch(() => null);
+        }
+      }
+    }
   }, []);
 
   const handleChangeThreadStyle = useCallback((style: ClassicThreadStyle) => {
@@ -575,6 +681,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     activeFolderId,
     activeContact,
     listViewMode,
+    contactSortMode,
     debouncedSearch,
   });
   filterRef.current = {
@@ -583,10 +690,33 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     activeFolderId,
     activeContact,
     listViewMode,
+    contactSortMode,
     debouncedSearch,
   };
   const accountsRef = useRef<Account[]>(accounts);
   accountsRef.current = accounts;
+  const detailRef = useRef<MessageDetailType | null>(detail);
+  detailRef.current = detail;
+  const authoritativeSenderAccountsRef = useRef<Map<string, number[]>>(
+    (() => {
+      const m = new Map<string, number[]>();
+      const warm = initialWarmTG?.response?.senders;
+      if (Array.isArray(warm)) {
+        for (const s of warm) {
+          const key = s.sender_key.trim().toLowerCase();
+          if (!key) continue;
+          const ids = mergeSenderAccountIds({
+            incomingIds: s.account_ids,
+            fallbackAccountId: s.last_account_id,
+            replaceAuthoritative: true,
+          });
+          if (ids.length > 0) m.set(key, ids);
+        }
+      }
+      return m;
+    })()
+  );
+  const contactRetentionVerifySeqRef = useRef(0);
 
   const getLiveDesktopSidebarCollapsed = useCallback(() => {
     if (typeof document !== 'undefined') {
@@ -619,7 +749,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     runDirectSidebarCollapseFlip({
       shellSelector: '.classic-sidebar-shell',
       nextCollapsed: collapsed,
-      durationMs: 300,
+      durationMs: 270,
       side: 'left',
       onCommitReactState: (finalCollapsed) => {
         if (sidebarCollapsedRef.current === finalCollapsed) {
@@ -707,15 +837,62 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     [prefetchMessageDetail]
   );
 
-  const mergeKnownSenders = useCallback((incoming: SenderThread[]) => {
-    if (incoming.length === 0) return;
-    setAllKnownSenders((prev) => {
-      const map = new Map<string, SenderThread>();
-      for (const p of prev) map.set(p.sender_key.toLowerCase(), p);
-      for (const s of incoming) map.set(s.sender_key.toLowerCase(), s);
-      return Array.from(map.values());
-    });
-  }, []);
+  const mergeKnownSenders = useCallback(
+    (
+      incoming: SenderThread[],
+      opts?: { isGlobalSnapshot?: boolean }
+    ) => {
+      if (incoming.length === 0) return;
+      const isGlobalSnapshot = Boolean(opts?.isGlobalSnapshot);
+      const authMap = authoritativeSenderAccountsRef.current;
+      for (const s of incoming) {
+        const key = s.sender_key.trim().toLowerCase();
+        if (!key) continue;
+        const prevIds = authMap.get(key);
+        const nextIds = mergeSenderAccountIds({
+          prevIds,
+          incomingIds: s.account_ids,
+          fallbackAccountId: s.last_account_id,
+          replaceAuthoritative: isGlobalSnapshot,
+        });
+        if (isGlobalSnapshot && nextIds.length > 0) {
+          authMap.set(key, nextIds);
+        } else if (prevIds && nextIds.length > prevIds.length) {
+          authMap.set(key, nextIds);
+        }
+      }
+      setAllKnownSenders((prev) => {
+        const map = new Map<string, SenderThread>();
+        for (const p of prev) map.set(p.sender_key.trim().toLowerCase(), p);
+        for (const s of incoming) {
+          const key = s.sender_key.trim().toLowerCase();
+          if (!key) continue;
+          const existing = map.get(key);
+          const mergedAccountIds = mergeSenderAccountIds({
+            prevIds: existing?.account_ids,
+            incomingIds: s.account_ids,
+            fallbackAccountId: s.last_account_id,
+            replaceAuthoritative: isGlobalSnapshot,
+          });
+          map.set(key, {
+            ...existing,
+            ...s,
+            account_ids:
+              mergedAccountIds.length > 0
+                ? mergedAccountIds
+                : s.account_ids ?? existing?.account_ids,
+            account_count: Math.max(
+              mergedAccountIds.length,
+              s.account_count || 0,
+              isGlobalSnapshot ? 0 : existing?.account_count || 0
+            ),
+          });
+        }
+        return Array.from(map.values());
+      });
+    },
+    []
+  );
 
   const foldersReqSeqRef = useRef(0);
   const loadFolders = useCallback(async (overrideAccountId?: number) => {
@@ -790,8 +967,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           offset,
         });
         if (seq !== contactsReqSeqRef.current) return;
+        setSearchError(null);
         const incoming = res.senders || [];
-        mergeKnownSenders(incoming);
+        mergeKnownSenders(incoming, {
+          isGlobalSnapshot:
+            selectedAccountId === 0 &&
+            activeFolderId === 0 &&
+            mappedFilter === 'all' &&
+            !debouncedSearch,
+        });
         if (Array.isArray(res.custom_folders)) {
           setCustomFolders(res.custom_folders);
         }
@@ -850,8 +1034,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           );
           setContacts(appended);
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        if (seq === contactsReqSeqRef.current && debouncedSearch) {
+          if (err instanceof ApiRequestError) {
+            setSearchError(err.message);
+          }
+        }
       } finally {
         if (seq === contactsReqSeqRef.current) {
           if (resetOffset) {
@@ -929,21 +1117,27 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             : PAGE_SIZE;
 
         const scopedContact = listViewMode === 'contacts' ? null : activeContact;
+        const effectiveFilter = resolveContactMessageListFilter(
+          Boolean(scopedContact),
+          selectedFilter
+        );
         const msgScopeKey = `${selectedAccountId}|${
           scopedContact ? 0 : activeFolderId
-        }|${scopedContact?.senderKey || ''}|${
-          scopedContact ? 'all' : selectedFilter
-        }|${debouncedSearch}`;
+        }|${scopedContact?.senderKey || ''}|${effectiveFilter}|${debouncedSearch}|${
+          debouncedSearch ? searchSortMode : 'date'
+        }`;
         const res = await api.listMessages({
           account_id: selectedAccountId,
           folder_id: scopedContact ? undefined : activeFolderId,
           sender_key: scopedContact?.senderKey,
-          filter: scopedContact ? 'all' : selectedFilter,
+          filter: effectiveFilter,
           search: debouncedSearch,
+          sort: debouncedSearch ? searchSortMode : 'date',
           limit: requestLimit,
           offset,
         });
         if (seq !== listReqSeqRef.current) return;
+        setSearchError(null);
         hasWarmBootSnapshotRef.current = false;
         messagesLoadedScopeRef.current = msgScopeKey;
         setTotalMessages(res.total);
@@ -1016,6 +1210,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             setTotalMessages(0);
             setListExhausted(true);
             nextOffsetFloorRef.current = 0;
+          } else if (err instanceof ApiRequestError && debouncedSearch) {
+            setSearchError(err.message);
           } else if (!resetOffset) {
             setLoadMoreFailed(true);
           }
@@ -1039,6 +1235,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       activeContact,
       selectedFilter,
       debouncedSearch,
+      searchSortMode,
       prefetchMessageDetail,
     ]
   );
@@ -1063,7 +1260,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       .listTGThreads({ mode: 'sender', limit: 120, offset: 0 })
       .then((res) => {
         if (res.senders) {
-          mergeKnownSenders(res.senders);
+          mergeKnownSenders(res.senders, { isGlobalSnapshot: true });
           if (
             contactsReqSeqRef.current === 0 &&
             (!contactsLoadedScopeRef.current ||
@@ -1093,11 +1290,23 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   }, [selectedAccountId, loadOverview, loadFolders]);
 
   useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (!trimmed) {
+      setDebouncedSearch('');
+      setSearchError(null);
+      return;
+    }
     const t = setTimeout(() => {
-      setDebouncedSearch(searchInput.trim());
-    }, 220);
+      setDebouncedSearch(trimmed);
+    }, 200);
     return () => clearTimeout(t);
   }, [searchInput]);
+
+  const handleCommitSearch = useCallback((raw: string) => {
+    const trimmed = raw.trim();
+    setSearchInput(raw);
+    setDebouncedSearch(trimmed);
+  }, []);
 
   useEffect(() => {
     if (listViewMode === 'contacts') {
@@ -1134,11 +1343,15 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       if (!isDefaultScope) {
         hasWarmBootSnapshotRef.current = false;
       }
+      const effectiveFilter = resolveContactMessageListFilter(
+        Boolean(activeContact),
+        selectedFilter
+      );
       const msgScopeKey = `${selectedAccountId}|${
         activeContact ? 0 : activeFolderId
-      }|${activeContact?.senderKey || ''}|${
-        activeContact ? 'all' : selectedFilter
-      }|${debouncedSearch}`;
+      }|${activeContact?.senderKey || ''}|${effectiveFilter}|${debouncedSearch}|${
+        debouncedSearch ? searchSortMode : 'date'
+      }`;
       const canReuseCached =
         messagesLoadedScopeRef.current === msgScopeKey &&
         messagesRef.current.length > 0;
@@ -1154,6 +1367,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     activeContact,
     selectedFilter,
     debouncedSearch,
+    searchSortMode,
   ]);
 
   const historyRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -1296,6 +1510,54 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       invalidateWarmMessagesAndThreads();
       clearClassicThreadCache();
       setThreadRefreshToken((t) => t + 1);
+      const incomingSenderKeyForAcc = (
+        incoming.sender_key ||
+        computeConversationKey(
+          incoming.direction,
+          incoming.from_address,
+          incoming.from_name,
+          incoming.to_address
+        )
+      )
+        .trim()
+        .toLowerCase();
+      if (incomingSenderKeyForAcc && incoming.account_id > 0) {
+        const prevAuth = authoritativeSenderAccountsRef.current.get(
+          incomingSenderKeyForAcc
+        );
+        if (prevAuth && !prevAuth.includes(incoming.account_id)) {
+          authoritativeSenderAccountsRef.current.set(incomingSenderKeyForAcc, [
+            ...prevAuth,
+            incoming.account_id,
+          ]);
+        }
+        setAllKnownSenders((prev) => {
+          let changed = false;
+          const next = prev.map((s) => {
+            if (s.sender_key.trim().toLowerCase() !== incomingSenderKeyForAcc) {
+              return s;
+            }
+            const nextIds = mergeSenderAccountIds({
+              prevIds: s.account_ids,
+              fallbackAccountId: incoming.account_id,
+            });
+            if (
+              s.account_ids &&
+              nextIds.length === s.account_ids.length &&
+              nextIds.every((id, idx) => id === s.account_ids?.[idx])
+            ) {
+              return s;
+            }
+            changed = true;
+            return {
+              ...s,
+              account_ids: nextIds,
+              account_count: Math.max(nextIds.length, s.account_count || 0),
+            };
+          });
+          return changed ? next : prev;
+        });
+      }
       const matchAccount =
         cur.selectedAccountId === 0 ||
         cur.selectedAccountId === incoming.account_id;
@@ -1328,6 +1590,17 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           .trim()
           .toLowerCase();
         const matchContact = incomingSenderKey === cur.activeContact.senderKey;
+        const drillFilter = resolveContactMessageListFilter(
+          true,
+          cur.selectedFilter
+        );
+        const matchDrillFilter =
+          drillFilter === 'all' ||
+          (drillFilter === 'unread' && !incoming.is_read && !isOutbound && !isSpamBox) ||
+          (drillFilter === 'otp' && Boolean(incoming.otp_code)) ||
+          (drillFilter === 'starred' && Boolean(incoming.is_starred)) ||
+          (drillFilter === 'sent' && isOutbound) ||
+          (drillFilter === 'spam' && isSpamBox);
         const matchSearchDrill =
           !cur.debouncedSearch ||
           incoming.subject
@@ -1337,7 +1610,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             .toLowerCase()
             .includes(cur.debouncedSearch.toLowerCase()) ||
           incoming.otp_code.includes(cur.debouncedSearch);
-        if (matchAccount && matchContact && matchSearchDrill) {
+        if (matchAccount && matchContact && matchDrillFilter && matchSearchDrill) {
           const alreadyExists = messagesRef.current.some(
             (m) => m.id === incoming.id
           );
@@ -1421,20 +1694,157 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   });
 
   const handleSelectFilter = useCallback(
-    (filter: MailFilter, accountId = 0) => {
-      setSelectedFilter(filter);
-      setSelectedAccountId(accountId);
-      setActiveFolderId(0);
-      setActiveContact(null);
-      if (
+    (
+      filter: MailFilter,
+      accountId = 0,
+      source: ClassicFilterChangeSource = 'other'
+    ) => {
+      singleAnchorSeqRef.current += 1;
+      const cur = filterRef.current;
+      const curContact = cur.activeContact;
+      const curContactKey = curContact?.senderKey?.trim().toLowerCase() || '';
+
+      let knownAccountIds: number[] = [];
+      let accountIdsAuthoritative = false;
+      if (curContactKey) {
+        const authIds = authoritativeSenderAccountsRef.current.get(curContactKey);
+        if (authIds && authIds.length > 0) {
+          knownAccountIds = mergeSenderAccountIds({ prevIds: authIds });
+          accountIdsAuthoritative = true;
+        }
+        const knownThread = senderThreadByKeyRef.current.get(curContactKey);
+        if (knownThread) {
+          knownAccountIds = mergeSenderAccountIds({
+            prevIds: knownAccountIds,
+            incomingIds: knownThread.account_ids,
+            fallbackAccountId: knownThread.last_account_id,
+          });
+        }
+        if (
+          cur.selectedAccountId > 0 &&
+          (cur.listViewMode === 'contacts'
+            ? contactsRef.current.some(
+                (c) => c.sender_key.trim().toLowerCase() === curContactKey
+              )
+            : messagesRef.current.some((m) => m.account_id === cur.selectedAccountId))
+        ) {
+          knownAccountIds = mergeSenderAccountIds({
+            prevIds: knownAccountIds,
+            fallbackAccountId: cur.selectedAccountId,
+          });
+        }
+      }
+
+      const retention = resolveContactRetentionOnScopeChange({
+        source,
+        nextFilter: filter,
+        nextAccountId: accountId,
+        hasActiveContact: Boolean(curContact),
+        contactAccountIds: knownAccountIds,
+        contactAccountIdsAuthoritative: accountIdsAuthoritative,
+      });
+
+      const currentMsgAccountId =
+        detailRef.current?.account_id ??
+        (selectedMessageIdRef.current
+          ? messagesRef.current.find((m) => m.id === selectedMessageIdRef.current)
+              ?.account_id ?? 0
+          : 0);
+
+      const clearSelectedMsg = shouldClearSelectedMessageOnScopeChange({
+        prevAccountId: cur.selectedAccountId,
+        nextAccountId: accountId,
+        currentMessageAccountId: currentMsgAccountId,
+        prevHasContact: Boolean(curContact),
+        nextHasContact: retention.keepContact,
+      });
+
+      contactRetentionVerifySeqRef.current += 1;
+
+      const forceMessagesMode =
         filter === 'feedback' ||
         filter === 'spam' ||
         filter === 'sent' ||
-        isActionFilter(filter)
-      ) {
+        isActionFilter(filter);
+
+      if (cur.listViewMode === 'contacts' && !forceMessagesMode) {
+        const mappedFilter =
+          filter === 'unread' || filter === 'otp' || filter === 'starred'
+            ? filter
+            : 'all';
+        const nextContactScope = `${accountId}|0|${mappedFilter}|${cur.contactSortMode}|${cur.debouncedSearch}`;
+        if (contactsLoadedScopeRef.current !== nextContactScope) {
+          // 同步标记加载态（不清空旧列表），让中栏等待新数据到达后再播唯一一次平滑叠化，杜绝先闪旧列表再硬切新列表的双跳
+          setContactsLoading(true);
+        }
+      }
+
+      setSelectedFilter(filter);
+      setSelectedAccountId(accountId);
+      setActiveFolderId(0);
+      if (!retention.keepContact) {
+        setActiveContact(null);
+      }
+      if (clearSelectedMsg) {
+        detailReqSeqRef.current += 1;
+        setDetail(null);
+        setSelectedMessageId(null);
+      }
+      if (forceMessagesMode) {
         setListViewMode('messages');
       }
       setMobileReading(false);
+
+      // 冷门联系人尚未掌握权威全局 account_ids 时，极速探测目标邮箱是否存在该联系人：
+      // 有则补录并保持不跳变，无则自动跳变退出该联系人。
+      if (
+        retention.keepContact &&
+        retention.needsVerify &&
+        curContactKey &&
+        accountId > 0
+      ) {
+        const verifySeq = contactRetentionVerifySeqRef.current;
+        void api
+          .listMessages({
+            account_id: accountId,
+            sender_key: curContactKey,
+            filter: 'all',
+            limit: 1,
+            offset: 0,
+          })
+          .then((res) => {
+            if (verifySeq !== contactRetentionVerifySeqRef.current) return;
+            const latest = filterRef.current;
+            if (
+              latest.selectedAccountId !== accountId ||
+              latest.activeContact?.senderKey?.trim().toLowerCase() !==
+                curContactKey
+            ) {
+              return;
+            }
+            if (res.total > 0) {
+              setAllKnownSenders((prev) =>
+                prev.map((s) =>
+                  s.sender_key.trim().toLowerCase() === curContactKey
+                    ? {
+                        ...s,
+                        account_ids: mergeSenderAccountIds({
+                          prevIds: s.account_ids,
+                          fallbackAccountId: accountId,
+                        }),
+                      }
+                    : s
+                )
+              );
+              return;
+            }
+            setActiveContact(null);
+            detailReqSeqRef.current += 1;
+            setDetail(null);
+            setSelectedMessageId(null);
+          })
+          .catch(() => null);
+      }
     },
     []
   );
@@ -1799,6 +2209,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const handleSelectMessage = useCallback(
     async (msg: MessageSummary) => {
+      singleAnchorSeqRef.current += 1;
       const seq = ++detailReqSeqRef.current;
       setSelectedMessageId(msg.id);
       setThreadFocusNonce((n) => n + 1);
@@ -2904,12 +3315,19 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   );
 
   const handleMarkSenderRead = useCallback(
-    async (senderKey: string) => {
+    async (senderKey: string, accountIdOverride?: number) => {
       const skNorm = senderKey.trim().toLowerCase();
       if (!skNorm) return;
-      await api.messageAction('mark_sender_read', [], selectedAccountId, skNorm);
+      const targetAccountId =
+        typeof accountIdOverride === 'number' && accountIdOverride >= 0
+          ? accountIdOverride
+          : selectedAccountId;
+      await api.messageAction('mark_sender_read', [], targetAccountId, skNorm);
+      const matchTargetAccount = (accId: number) =>
+        targetAccountId === 0 || accId === targetAccountId;
       setMessages((prev) =>
         prev.map((m) => {
+          if (!matchTargetAccount(m.account_id)) return m;
           const mk = (
             m.sender_key ||
             computeConversationKey(m.direction, m.from_address, m.from_name, m.to_address)
@@ -2919,17 +3337,24 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           return mk === skNorm ? { ...m, is_read: true } : m;
         })
       );
-      setContacts((prev) =>
-        prev.map((c) =>
-          c.sender_key.toLowerCase() === skNorm ? { ...c, unread_count: 0 } : c
-        )
-      );
-      setAllKnownSenders((prev) =>
-        prev.map((c) =>
-          c.sender_key.toLowerCase() === skNorm ? { ...c, unread_count: 0 } : c
-        )
-      );
+      if (targetAccountId === 0 || targetAccountId === selectedAccountId) {
+        setContacts((prev) =>
+          prev.map((c) =>
+            c.sender_key.toLowerCase() === skNorm ? { ...c, unread_count: 0 } : c
+          )
+        );
+      } else if (filterRef.current.listViewMode === 'contacts') {
+        void loadContactsRef.current(true, true);
+      }
+      if (targetAccountId === 0) {
+        setAllKnownSenders((prev) =>
+          prev.map((c) =>
+            c.sender_key.toLowerCase() === skNorm ? { ...c, unread_count: 0 } : c
+          )
+        );
+      }
       detailCacheRef.current.patchAll((d) => {
+        if (!matchTargetAccount(d.account_id)) return d;
         const dk = (
           d.sender_key ||
           computeConversationKey(d.direction, d.from_address, d.from_name, d.to_address)
@@ -2939,7 +3364,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         return dk === skNorm ? { ...d, is_read: true } : d;
       });
       setDetail((prev) => {
-        if (!prev) return prev;
+        if (!prev || !matchTargetAccount(prev.account_id)) return prev;
         const pk = (
           prev.sender_key ||
           computeConversationKey(
@@ -3469,6 +3894,11 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
         if (!ev.shiftKey) {
           const lowKey = ev.key.toLowerCase();
+          if (ev.key === '/') {
+            ev.preventDefault();
+            window.dispatchEvent(new CustomEvent('maillite:focus-search'));
+            return;
+          }
           if (lowKey === 'j') {
             ev.preventDefault();
             stepSelectMessage(1);
@@ -3628,10 +4058,43 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       map.set(s.sender_key.trim().toLowerCase(), s);
     }
     for (const s of contacts) {
-      map.set(s.sender_key.trim().toLowerCase(), s);
+      const key = s.sender_key.trim().toLowerCase();
+      const existing = map.get(key);
+      const mergedAccountIds = mergeSenderAccountIds({
+        prevIds: existing?.account_ids,
+        incomingIds: s.account_ids,
+        fallbackAccountId: s.last_account_id,
+      });
+      map.set(key, {
+        ...existing,
+        ...s,
+        account_ids:
+          mergedAccountIds.length > 0
+            ? mergedAccountIds
+            : s.account_ids ?? existing?.account_ids,
+        account_count: Math.max(
+          mergedAccountIds.length,
+          s.account_count || 0,
+          existing?.account_count || 0
+        ),
+      });
     }
     return map;
   }, [allKnownSenders, contacts]);
+  const senderThreadByKeyRef = useRef(senderThreadByKey);
+  senderThreadByKeyRef.current = senderThreadByKey;
+
+  const activeContactAccountIds = useMemo<ReadonlySet<number> | null>(() => {
+    if (!activeContact) return null;
+    const key = activeContact.senderKey.trim().toLowerCase();
+    if (!key) return null;
+    const ids = mergeSenderAccountIds({
+      prevIds: authoritativeSenderAccountsRef.current.get(key),
+      incomingIds: senderThreadByKey.get(key)?.account_ids,
+      fallbackAccountId: senderThreadByKey.get(key)?.last_account_id,
+    });
+    return ids.length > 0 ? new Set<number>(ids) : null;
+  }, [activeContact, senderThreadByKey]);
 
   const pendingDetailSummary = useMemo(() => {
     if (selectedMessageId === null) return null;
@@ -3640,7 +4103,19 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   }, [selectedMessageId, detail, messages]);
 
   const detailContactTargetPrevRef = useRef<ClassicContactDrillTarget | null>(null);
+  const isWaitingFallbackScope =
+    !detail &&
+    !pendingDetailSummary &&
+    !activeContact &&
+    ((listViewMode === 'contacts' && contactsLoading) ||
+      (listViewMode !== 'contacts' && loadingList));
+
   const detailContactTarget = useMemo(() => {
+    // 切换左栏邮箱/筛选且原联系人已跳变退出、新列表尚在加载的 ~15ms 期间：
+    // 冻结上一个目标，绝不拿旧列表的 contacts[0]/messages[0] 当跳板导致右栏二次连跳
+    if (isWaitingFallbackScope && detailContactTargetPrevRef.current) {
+      return detailContactTargetPrevRef.current;
+    }
     const activeMail = detail || pendingDetailSummary;
     const fallbackContact =
       !activeMail && !activeContact && listViewMode === 'contacts'
@@ -3689,6 +4164,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     detailContactTargetPrevRef.current = next;
     return next;
   }, [
+    isWaitingFallbackScope,
     detail,
     pendingDetailSummary,
     activeContact,
@@ -3698,6 +4174,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     messages,
     contacts,
   ]);
+  detailContactTargetRef.current = detailContactTarget;
 
   const detailContactSenderThread = useMemo(() => {
     if (!detailContactTarget) return null;
@@ -3706,7 +4183,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   activeClassicScopeKeyRef.current =
     detailViewMode === 'thread' && detailContactTarget
-      ? `${detailContactTarget.senderKey.trim().toLowerCase()}|${selectedAccountId}`
+      ? `${detailContactTarget.senderKey.trim().toLowerCase()}|${selectedAccountId}|${
+          selectedFilter === 'spam' ? 'spam' : 'all'
+        }`
       : null;
 
   // 切后台/宿主不可见 60s 后裁剪大正文缓存，仅保留当前正在阅读的条目
@@ -3807,6 +4286,50 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       clearClassicThreadCache();
     };
   }, []);
+
+  handleSelectMessageRef.current = handleSelectMessage;
+
+  const handleSelectContactSubMessage = useCallback(
+    (msg: MessageSummary, contact: ClassicContactDrillTarget) => {
+      const normalizedKey = (contact.senderKey || '').trim().toLowerCase();
+      if (normalizedKey) {
+        setActiveContact({
+          senderKey: normalizedKey,
+          senderName: contact.senderName || contact.senderAddress || normalizedKey,
+          senderAddress: contact.senderAddress || normalizedKey,
+        });
+        if (!msg.is_read && msg.direction !== 'outbound') {
+          setContacts((prev) =>
+            prev.map((c) =>
+              c.sender_key.trim().toLowerCase() === normalizedKey
+                ? { ...c, unread_count: Math.max(0, c.unread_count - 1) }
+                : c
+            )
+          );
+        }
+      }
+      void handleSelectMessage(msg);
+    },
+    [handleSelectMessage]
+  );
+
+  const handleFilterContactInMessages = useCallback(
+    (contact: ClassicContactDrillTarget) => {
+      const normalizedKey = (contact.senderKey || '').trim().toLowerCase();
+      if (!normalizedKey) return;
+      setListViewMode('messages');
+      setActiveContact({
+        senderKey: normalizedKey,
+        senderName: contact.senderName || contact.senderAddress || normalizedKey,
+        senderAddress: contact.senderAddress || normalizedKey,
+      });
+      detailReqSeqRef.current += 1;
+      setDetail(null);
+      setSelectedMessageId(null);
+      handleChangeDetailViewMode('thread');
+    },
+    [handleChangeDetailViewMode]
+  );
 
   const handleOpenContactThread = useCallback(
     (msg: MessageSummary) => {
@@ -4074,6 +4597,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onCollapseDesktop={handleCollapseDesktopSidebar}
         onExpandDesktop={handleExpandDesktopSidebar}
         onSelectFilter={handleSelectFilter}
+        activeContactAccountIds={activeContactAccountIds}
         savedSearches={savedSearches}
         onSelectSavedSearch={handleSelectSavedSearch}
         onDeleteSavedSearch={handleDeleteSavedSearch}
@@ -4133,6 +4657,12 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           selectedMessageId={selectedMessageId}
           highlightedMessageId={highlightedMessageId}
           searchQuery={searchInput}
+          searchSortMode={searchSortMode}
+          onChangeSearchSortMode={setSearchSortMode}
+          searchError={searchError}
+          savedSearches={savedSearches}
+          onSelectSavedSearch={handleSelectSavedSearch}
+          onCommitSearch={handleCommitSearch}
           title={currentListTitle}
           themeMode={themeMode}
           resolvedTheme={resolvedTheme}
@@ -4189,6 +4719,9 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onToggleFolderMembership={handleToggleFolderMembership}
           activeContact={activeContact}
           onViewContactMessages={handleViewContactMessages}
+          onSelectContactSubMessage={handleSelectContactSubMessage}
+          onFilterContactInMessages={handleFilterContactInMessages}
+          contactSubMailRefreshToken={threadRefreshToken}
           onOpenContactThread={handleOpenContactThread}
           onExitContactDrill={handleExitContactDrill}
           onOpenInTelegram={onNavigateTelegram ? handleOpenInTelegram : undefined}
@@ -4245,6 +4778,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             senderThread={detailContactSenderThread}
             accounts={accounts}
             selectedAccountId={selectedAccountId}
+            activeFilter={selectedFilter}
+            scopePending={isWaitingFallbackScope}
             selectedMessageId={selectedMessageId}
             focusNonce={threadFocusNonce}
             refreshToken={threadRefreshToken}
@@ -4257,6 +4792,13 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             isContactDrilled={
               Boolean(activeContact) &&
               activeContact?.senderKey === detailContactTarget.senderKey
+            }
+            onClearAccountScope={() =>
+              handleSelectFilter(
+                selectedFilter === 'feedback' ? 'all' : selectedFilter,
+                0,
+                'clear_account'
+              )
             }
             onChangeDetailViewMode={handleChangeDetailViewMode}
             onChangeThreadStyle={handleChangeThreadStyle}
@@ -4464,6 +5006,10 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         currentSearch={searchInput}
         savedSearches={savedSearches}
         onApplySavedSearch={handleSelectSavedSearch}
+        onApplySearchQuery={(q) => {
+          handleCommitSearch(q);
+          window.dispatchEvent(new CustomEvent('maillite:focus-search', { detail: { focus: false } }));
+        }}
         onSaveCurrentSearch={handleSaveCurrentSearch}
         onOpenShortcuts={() => setShortcutsOpen(true)}
       />
@@ -4575,7 +5121,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
                   ? {
                       ...m,
                       snoozed_until: res.snoozedUntil,
-                      snooze_note: res.cleared ? '' : target.note || '',
+                      snooze_note: res.cleared ? '' : res.note,
                     }
                   : m
               )
@@ -4585,7 +5131,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
                 ? ({
                     ...prev,
                     snoozed_until: res.snoozedUntil,
-                    snooze_note: res.cleared ? '' : target.note || '',
+                    snooze_note: res.cleared ? '' : res.note,
                   } as MessageDetailType)
                 : prev
             );

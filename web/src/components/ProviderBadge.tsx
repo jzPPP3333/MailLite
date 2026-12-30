@@ -3,7 +3,7 @@ import { useI18n } from '../i18n';
 
 interface ProviderBadgeProps {
   provider: string;
-  size?: 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md';
 }
 
 function renderProviderSvg(provider: string): React.ReactNode | null {
@@ -86,6 +86,25 @@ function renderProviderSvg(provider: string): React.ReactNode | null {
           <circle cx="10" cy="10" r="1.9" className="fill-blue-600 dark:fill-blue-400" />
         </svg>
       );
+    case 'linuxdo':
+      return (
+        <svg viewBox="0 0 20 20" fill="none" className="w-full h-full">
+          <rect width="20" height="20" rx="5" className="fill-amber-50 dark:fill-amber-500/15" />
+          <path d="M4.72 8.13A5.6 5.6 0 0 1 15.28 8.13Z" fill="#1C1C1E" />
+          <path
+            d="M4.72 8.13H15.28A5.6 5.6 0 0 1 15.28 11.87H4.72A5.6 5.6 0 0 1 4.72 8.13Z"
+            fill="#F4F4F5"
+          />
+          <path d="M15.28 11.87A5.6 5.6 0 0 1 4.72 11.87Z" fill="#FFB003" />
+          <circle
+            cx="10"
+            cy="10"
+            r="5.6"
+            className="stroke-amber-900/20 dark:stroke-white/20"
+            strokeWidth="0.9"
+          />
+        </svg>
+      );
     case 'feishu':
       return (
         <svg viewBox="0 0 20 20" fill="none" className="w-full h-full">
@@ -162,11 +181,15 @@ export const ProviderBadge: React.FC<ProviderBadgeProps> = ({
   const svgNode = renderProviderSvg(provider);
 
   if (svgNode) {
+    const sizeCls =
+      size === 'md'
+        ? 'w-9 h-9 rounded-xl p-1'
+        : size === 'xs'
+        ? 'w-3.5 h-3.5 rounded-[4px]'
+        : 'w-5 h-5 rounded-[5px]';
     return (
       <span
-        className={`${
-          size === 'md' ? 'w-9 h-9 rounded-xl p-1' : 'w-5 h-5 rounded-[5px]'
-        } inline-flex items-center justify-center shrink-0 overflow-hidden select-none`}
+        className={`${sizeCls} inline-flex items-center justify-center shrink-0 overflow-hidden select-none`}
       >
         {svgNode}
       </span>
@@ -183,6 +206,16 @@ export const ProviderBadge: React.FC<ProviderBadgeProps> = ({
       >
         {label}
       </div>
+    );
+  }
+
+  if (size === 'xs') {
+    return (
+      <span
+        className={`w-3.5 h-3.5 rounded-[4px] text-[8px] leading-none font-extrabold flex items-center justify-center shrink-0 ${style.smClass}`}
+      >
+        {label}
+      </span>
     );
   }
 
@@ -210,6 +243,8 @@ export function getProviderDotColor(provider?: string): string {
       return 'bg-indigo-500';
     case 'zoho':
       return 'bg-emerald-500';
+    case 'linuxdo':
+      return 'bg-amber-500';
     default:
       return 'bg-amber-500';
   }
@@ -225,7 +260,7 @@ export const AccountStatusDot: React.FC<{ status: string; error?: string }> = ({
       return (
         <span
           title={tr('IMAP IDLE 实时监听中', 'IMAP IDLE Live Listening')}
-          className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
+          className="block w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
         />
       );
     case 'syncing':
@@ -233,21 +268,24 @@ export const AccountStatusDot: React.FC<{ status: string; error?: string }> = ({
       return (
         <span
           title={tr('正在同步邮件...', 'Syncing messages...')}
-          className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400 animate-ping shrink-0"
-        />
+          className="relative inline-flex w-1.5 h-1.5 shrink-0"
+        >
+          <span className="absolute inset-0 rounded-full bg-blue-500/75 dark:bg-blue-400/75 animate-ping" />
+          <span className="relative block w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />
+        </span>
       );
     case 'error':
       return (
         <span
           title={error || tr('连接异常', 'Connection error')}
-          className="w-1.5 h-1.5 rounded-full bg-rose-500 dark:bg-rose-400 shrink-0"
+          className="block w-1.5 h-1.5 rounded-full bg-rose-500 dark:bg-rose-400 shrink-0"
         />
       );
     default:
       return (
         <span
           title={tr('未启用或待机中', 'Disabled or idle')}
-          className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0"
+          className="block w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 shrink-0"
         />
       );
   }
