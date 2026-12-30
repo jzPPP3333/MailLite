@@ -110,6 +110,7 @@ function isSameProgressInfo(
 ): boolean {
   return (
     a.active === b.active &&
+    a.cancellable === b.cancellable &&
     a.mode === b.mode &&
     a.phase === b.phase &&
     a.version === b.version &&

@@ -120,8 +120,9 @@ type ApplyOptions struct {
 // UpdateProgress 描述自动更新与一键升级全链路的实时阶段进度
 type UpdateProgress struct {
 	Active           bool    `json:"active"`
+	Cancellable      bool    `json:"cancellable"`
 	Mode             string  `json:"mode,omitempty"` // "apply" | "stage" | "auto"
-	Phase            string  `json:"phase"`          // "idle" | "checking" | "checksum" | "downloading" | "verifying" | "extracting" | "applying" | "restarting" | "done" | "error"
+	Phase            string  `json:"phase"`          // "idle" | "checking" | "checksum" | "downloading" | "verifying" | "extracting" | "applying" | "restarting" | "done" | "error" | "cancelled"
 	Version          string  `json:"version,omitempty"`
 	AssetName        string  `json:"asset_name,omitempty"`
 	DownloadedBytes  int64   `json:"downloaded_bytes"`
@@ -134,10 +135,21 @@ type UpdateProgress struct {
 	UpdatedAt        string  `json:"updated_at,omitempty"`
 }
 
+// IsCancellableUpdatePhase 判断当前阶段是否允许用户中止下载（进入校验/安装/重启原子阶段后不可取消）
+func IsCancellableUpdatePhase(phase string) bool {
+	switch phase {
+	case "checking", "checksum", "downloading":
+		return true
+	default:
+		return false
+	}
+}
+
 func emitProgress(opts ApplyOptions, p UpdateProgress) {
 	if opts.OnProgress == nil {
 		return
 	}
+	p.Cancellable = IsCancellableUpdatePhase(p.Phase)
 	p.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	opts.OnProgress(p)
 }

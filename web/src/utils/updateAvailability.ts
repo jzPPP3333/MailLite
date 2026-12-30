@@ -340,6 +340,58 @@ export function formatEtaDuration(
   );
 }
 
+export function isCancellableUpdatePhase(phase?: string): boolean {
+  return phase === 'checking' || phase === 'checksum' || phase === 'downloading';
+}
+
+export function resolveUpdateStageShortLabel(
+  phase: string | undefined,
+  tr: (zh: string, en: string) => string
+): string {
+  switch (phase) {
+    case 'checking':
+      return tr('正在检查版本', 'Checking version');
+    case 'checksum':
+      return tr('获取校验清单', 'Fetching checksums');
+    case 'downloading':
+      return tr('正在下载', 'Downloading');
+    case 'verifying':
+      return tr('校验 SHA-256', 'Verifying SHA-256');
+    case 'extracting':
+      return tr('正在解压', 'Extracting');
+    case 'applying':
+      return tr('正在安装', 'Installing');
+    case 'restarting':
+      return tr('正在重启', 'Restarting');
+    case 'cancelled':
+      return tr('已取消', 'Cancelled');
+    case 'done':
+      return tr('升级完成', 'Upgrade complete');
+    case 'error':
+      return tr('更新失败', 'Update failed');
+    case 'idle':
+      return tr('准备就绪', 'Ready');
+    default:
+      return tr('处理中...', 'Working...');
+  }
+}
+
+export function shouldUseFocusedUpgradeView(params: {
+  applying: boolean;
+  restarting: boolean;
+  upgradedDone: boolean;
+  progress?: { active?: boolean; mode?: string; phase?: string } | null;
+}): boolean {
+  if (params.applying || params.restarting || params.upgradedDone) {
+    return true;
+  }
+  const p = params.progress;
+  if (p?.active && p.mode === 'apply') {
+    return true;
+  }
+  return false;
+}
+
 export function resolveUpdateProgressPhaseLabel(
   phase: string | undefined,
   mode: string | undefined,
@@ -347,6 +399,8 @@ export function resolveUpdateProgressPhaseLabel(
 ): string {
   const isBackground = mode === 'auto' || mode === 'stage';
   switch (phase) {
+    case 'cancelled':
+      return tr('已取消下载', 'Download cancelled');
     case 'checking':
       return isBackground
         ? tr('后台正在检查新版本...', 'Checking for updates in background...')
