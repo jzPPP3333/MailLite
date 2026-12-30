@@ -103,6 +103,9 @@ export function useTheme() {
     } catch {
       // ignore
     }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent<ThemeMode>('maillite:sync-theme', { detail: next }));
+    }
     if (isHostApp()) {
       void updateHostPrefs({ theme: next });
     }

@@ -6,9 +6,13 @@ import {
   Copy,
   ExternalLink,
   Loader2,
+  Moon,
   Power,
   QrCode,
+  Radio,
   Send,
+  Webhook,
+  Wifi,
 } from 'lucide-react';
 import {
   ApiRequestError,
@@ -17,7 +21,6 @@ import {
   type ServiceStatus,
   type SystemSettings,
 } from '../../api/client';
-import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import {
   getHostPlatform,
@@ -28,11 +31,20 @@ import {
 import { resolveDesktopNotifyUiState } from '../../utils/desktopNotifyState';
 import { PushChannelsSection } from './PushChannelsSection';
 import { useTimedValue } from './useTimedValue';
+import {
+  SETTINGS_BTN_SECONDARY_CLS,
+  SETTINGS_INPUT_CLS,
+  SettingsBadge,
+  SettingsDisclosureRow,
+  SettingsGroup,
+  SettingsRow,
+  SettingsToggle,
+} from './SettingsUI';
 
 export interface MobileAndNotifySectionProps {
-  part?: 'desktop' | 'mobile' | 'all';
+  part?: 'autostart' | 'notifications' | 'pairing' | 'desktop' | 'mobile' | 'all';
   settings: SystemSettings;
-  inputClassName: string;
+  inputClassName?: string;
   platform: string;
   isLoopback: boolean;
   dataDir: string;
@@ -42,6 +54,7 @@ export interface MobileAndNotifySectionProps {
   ntfyMasked?: string;
   webhookMasked?: string;
   serviceStatus: ServiceStatus | null;
+  highlightedAnchor?: string;
   onPatchSettings: (patch: Partial<SystemSettings>) => void;
   onReplaceSettings: (next: SystemSettings) => void;
   onLanUrlsChange: (urls: string[]) => void;
@@ -74,6 +87,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
   ntfyMasked = '',
   webhookMasked = '',
   serviceStatus,
+  highlightedAnchor,
   onPatchSettings,
   onReplaceSettings,
   onLanUrlsChange,
@@ -81,6 +95,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
   onError,
 }) => {
   const { tr } = useI18n();
+  const fieldCls = inputClassName || SETTINGS_INPUT_CLS;
   const isHost = useIsHostApp();
   const hostPlatform = getHostPlatform();
   const desktopNotifyUi = resolveDesktopNotifyUiState({
@@ -89,8 +104,13 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
     serverPlatform: platform,
     isLoopback,
   });
-  const showDesktop = part === 'desktop' || part === 'all';
-  const showMobile = part === 'mobile' || part === 'all';
+
+  const showAutostart = part === 'autostart' || part === 'desktop' || part === 'all';
+  const showDesktopNotify =
+    part === 'notifications' || part === 'desktop' || part === 'all';
+  const showPushAndDnd =
+    part === 'notifications' || part === 'mobile' || part === 'all';
+  const showPairing = part === 'pairing' || part === 'mobile' || part === 'all';
 
   const [testingDesktop, setTestingDesktop] = useState(false);
   const [desktopToast, triggerDesktopToast] = useTimedValue('');
@@ -111,10 +131,12 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
   const [copiedClaimUrl, triggerCopiedClaimUrl] = useTimedValue(false);
   const [copiedUrl, triggerCopiedUrl] = useTimedValue('');
 
+  const [ntfyOpen, setNtfyOpen] = useState(false);
   const [testingNtfy, setTestingNtfy] = useState(false);
   const [ntfyToast, triggerNtfyToast] = useTimedValue('');
   const [ntfyErr, setNtfyErr] = useState('');
 
+  const [webhookOpen, setWebhookOpen] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookToast, triggerWebhookToast] = useTimedValue('');
   const [webhookErr, setWebhookErr] = useState('');
@@ -198,7 +220,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
       }
       setNotifyPermDeniedMsg('');
       triggerDesktopToast(
-        tr('✓ 已触发系统测试通知', '✓ Test notification triggered'),
+        tr('已触发系统测试通知', 'Test notification triggered'),
         2200
       );
     } catch (e: unknown) {
@@ -231,7 +253,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
           onError(
             tr(
               '无法自动打开系统通知设置，请在系统设置中手动允许 MailLite 发送通知',
-              'Could not open System Notification Settings automatically. Please allow notifications for MailLite in System Settings manually.'
+              'Could not open System Notification Settings automatically.'
             )
           );
         }
@@ -318,7 +340,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
         public_url: settings.public_url,
       });
       triggerNtfyToast(
-        tr('✓ 测试通知已推送至 NTFY', '✓ Test notification sent to NTFY'),
+        tr('测试通知已推送至 NTFY', 'Test notification sent to NTFY'),
         3000
       );
     } catch (e: unknown) {
@@ -345,7 +367,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
         public_url: settings.public_url,
       });
       triggerWebhookToast(
-        tr('✓ 测试负载已发送至 Webhook', '✓ Test payload sent to Webhook'),
+        tr('测试负载已发送至 Webhook', 'Test payload sent to Webhook'),
         3000
       );
     } catch (e: unknown) {
@@ -360,198 +382,509 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
     }
   };
 
+  const ntfyConfigured = Boolean((settings.ntfy_url || '').trim());
+  const webhookConfigured = Boolean((settings.webhook_url || '').trim());
+
   return (
-    <>
-      {showDesktop && (
-        <>
-          {(isHost || platform === 'darwin') && (
-            <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-slate-800 dark:text-slate-200">
+    <div className="space-y-4">
+      {/* 非宿主模式的 macOS LaunchAgent 登录自启 */}
+      {showAutostart && !isHost && isLoopback && serviceStatus?.supported && (
+        <SettingsGroup
+          id="settings-general-desktop"
+          highlighted={highlightedAnchor === 'settings-general-desktop'}
+          title={tr('后台服务', 'Background Service')}
+        >
+          <SettingsRow
+            icon={<Power className="w-4 h-4" />}
+            title={tr('macOS 登录自动启动 (LaunchAgent)', 'Launch at Login (macOS)')}
+            description={
+              <span className="font-mono break-all">
+                {tr('数据目录：', 'Data dir: ')}
+                {dataDir}
+              </span>
+            }
+            control={
+              <SettingsToggle
+                checked={Boolean(serviceStatus.installed)}
+                disabled={togglingService}
+                ariaLabel={tr('登录自动启动', 'Launch at Login')}
+                onChange={() => void handleToggleService()}
+              />
+            }
+          />
+        </SettingsGroup>
+      )}
+
+      {/* 本机桌面通知 */}
+      {showDesktopNotify && (isHost || platform === 'darwin') && (
+        <SettingsGroup
+          id="settings-notify-desktop"
+          highlighted={highlightedAnchor === 'settings-notify-desktop'}
+          title={tr(desktopNotifyUi.cardTitleZh, desktopNotifyUi.cardTitleEn)}
+          action={
+            <div className="flex items-center gap-2">
+              {desktopToast && (
+                <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  {desktopToast}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={testingDesktop}
+                onClick={handleTestDesktopNotify}
+                className={SETTINGS_BTN_SECONDARY_CLS}
+              >
+                {testingDesktop ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Bell className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                )}
+                <span>{tr('测试弹窗', 'Test Alert')}</span>
+              </button>
+            </div>
+          }
+        >
+          {notifyPermDeniedMsg && (
+            <div className="px-3.5 py-2.5">
+              <div className="p-2.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <span>{notifyPermDeniedMsg}</span>
+                </div>
+                {desktopNotifyUi.canOpenSystemSettings && (
+                  <button
+                    type="button"
+                    disabled={openingNotifySettings}
+                    onClick={handleOpenSystemNotifySettings}
+                    className="shrink-0 inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {openingNotifySettings ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <ExternalLink className="w-3 h-3" />
+                    )}
+                    <span>{tr('系统通知设置', 'Notification Settings')}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <SettingsRow
+            title={tr(
+              desktopNotifyUi.toggleLabelZh,
+              desktopNotifyUi.toggleLabelEn
+            )}
+            control={
+              <SettingsToggle
+                checked={settings.desktop_notify}
+                ariaLabel={tr(
+                  desktopNotifyUi.toggleLabelZh,
+                  desktopNotifyUi.toggleLabelEn
+                )}
+                onChange={(next) => onPatchSettings({ desktop_notify: next })}
+              />
+            }
+          />
+
+          <SettingsRow
+            title={tr('弹窗附带提示音', 'Play notification sound')}
+            control={
+              <SettingsToggle
+                checked={settings.notify_sound}
+                disabled={!settings.desktop_notify}
+                ariaLabel={tr('弹窗附带提示音', 'Play notification sound')}
+                onChange={(next) => onPatchSettings({ notify_sound: next })}
+              />
+            }
+          />
+
+          <SettingsRow
+            title={tr(
+              '收到新验证码自动写入本机剪贴板',
+              'Auto-copy new OTP codes to clipboard'
+            )}
+            control={
+              <SettingsToggle
+                checked={settings.auto_copy_otp}
+                ariaLabel={tr(
+                  '收到新验证码自动写入本机剪贴板',
+                  'Auto-copy new OTP codes to clipboard'
+                )}
+                onChange={(next) => onPatchSettings({ auto_copy_otp: next })}
+              />
+            }
+          />
+        </SettingsGroup>
+      )}
+
+      {/* 免打扰时段 */}
+      {showPushAndDnd && (
+        <SettingsGroup
+          id="settings-notify-dnd"
+          highlighted={highlightedAnchor === 'settings-notify-dnd'}
+          title={tr('免打扰时段', 'Do Not Disturb')}
+        >
+          <SettingsRow
+            icon={<Moon className="w-4 h-4" />}
+            title={tr('定时静默全部外部推送', 'Quiet Hours for Push Channels')}
+            description={
+              settings.dnd_enabled
+                ? tr(
+                    `当前静默区间：${settings.dnd_start || '22:00'} – ${settings.dnd_end || '08:00'}（支持跨午夜）`,
+                    `Active window: ${settings.dnd_start || '22:00'} – ${settings.dnd_end || '08:00'} (overnight supported)`
+                  )
+                : tr(
+                    '开启后可在夜间或指定时段内暂停 Bark / Telegram / NTFY / Webhook 推送',
+                    'Silence external push channels during your chosen time window'
+                  )
+            }
+            control={
+              <SettingsToggle
+                checked={Boolean(settings.dnd_enabled)}
+                ariaLabel={tr('启用免打扰', 'Enable quiet hours')}
+                onChange={(checked) => {
+                  onPatchSettings({
+                    dnd_enabled: checked,
+                    dnd_start: settings.dnd_start || '22:00',
+                    dnd_end: settings.dnd_end || '08:00',
+                  });
+                }}
+              />
+            }
+          >
+            {settings.dnd_enabled && (
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-tg-muted">
+                    {tr('开始时间', 'Start')}
+                  </label>
+                  <input
+                    type="time"
+                    value={settings.dnd_start || '22:00'}
+                    onChange={(e) =>
+                      onPatchSettings({ dnd_start: e.target.value })
+                    }
+                    className={`${fieldCls} font-mono`}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-tg-muted">
+                    {tr('结束时间', 'End')}
+                  </label>
+                  <input
+                    type="time"
+                    value={settings.dnd_end || '08:00'}
+                    onChange={(e) =>
+                      onPatchSettings({ dnd_end: e.target.value })
+                    }
+                    className={`${fieldCls} font-mono`}
+                  />
+                </div>
+              </div>
+            )}
+          </SettingsRow>
+        </SettingsGroup>
+      )}
+
+      {/* 外部推送通道统一折叠列表（Bark / Telegram / NTFY / Webhook） */}
+      {showPushAndDnd && (
+        <SettingsGroup
+          id="settings-notify-channels"
+          highlighted={highlightedAnchor === 'settings-notify-channels'}
+          title={tr('外部推送通道', 'External Push Channels')}
+          footer={tr(
+            '点击任意通道行可展开填写密钥与发送测试；更改后点击底部「保存更改」生效。',
+            'Click any channel row to configure credentials and run a test; save changes below to apply.'
+          )}
+        >
+          <PushChannelsSection
+            settings={settings}
+            inputClassName={fieldCls}
+            barkMasked={barkMasked}
+            tgMasked={tgMasked}
+            onPatchSettings={onPatchSettings}
+            onError={onError}
+          />
+
+          {/* NTFY 推送 */}
+          <SettingsDisclosureRow
+            icon={<Radio className="w-4 h-4" />}
+            title={tr('NTFY 推送', 'NTFY Push')}
+            description={tr(
+              '支持自托管或 ntfy.sh 开源主题推送',
+              'Push via self-hosted NTFY or ntfy.sh topics'
+            )}
+            badge={
+              settings.ntfy_enabled ? (
+                <SettingsBadge tone="success">{tr('已启用', 'On')}</SettingsBadge>
+              ) : ntfyConfigured ? (
+                <SettingsBadge>{tr('已配置', 'Configured')}</SettingsBadge>
+              ) : undefined
+            }
+            open={ntfyOpen}
+            onToggleOpen={() => setNtfyOpen((v) => !v)}
+            rightSlot={
+              <SettingsToggle
+                checked={Boolean(settings.ntfy_enabled)}
+                ariaLabel={tr('启用 NTFY 推送', 'Enable NTFY push')}
+                onChange={(next) => {
+                  onPatchSettings({ ntfy_enabled: next });
+                  if (next && !ntfyOpen) setNtfyOpen(true);
+                }}
+              />
+            }
+          >
+            <div className="space-y-3 pl-6">
+              {ntfyErr && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400 break-words">
+                  {ntfyErr}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-tg-muted">
+                    {tr('Topic URL', 'Topic URL')}
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.ntfy_url || ''}
+                    onChange={(e) => {
+                      if (ntfyErr) setNtfyErr('');
+                      onPatchSettings({ ntfy_url: e.target.value });
+                    }}
+                    placeholder="https://ntfy.example.com/mail-lite"
+                    className={`${fieldCls} font-mono`}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-tg-muted">
+                    {tr('Access Token（选填）', 'Access Token (optional)')}
+                  </label>
+                  <input
+                    type="password"
+                    value={settings.ntfy_token || ''}
+                    onChange={(e) => {
+                      if (ntfyErr) setNtfyErr('');
+                      onPatchSettings({ ntfy_token: e.target.value });
+                    }}
+                    placeholder={
+                      ntfyMasked
+                        ? tr(`已存: ${ntfyMasked}（留空保留）`, `Saved: ${ntfyMasked}`)
+                        : tr('留空保留；输入 CLEAR 清空', 'Type CLEAR to remove')
+                    }
+                    className={`${fieldCls} font-mono`}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white/75 dark:bg-tg-panel/70 border border-slate-200/70 dark:border-tg-border">
+                <span className="text-[11.5px] text-slate-700 dark:text-tg-text">
                   {tr(
-                    desktopNotifyUi.cardTitleZh,
-                    desktopNotifyUi.cardTitleEn
+                    '仅推送含验证码 / 验证链接的邮件',
+                    'Only push OTP / verification mails'
                   )}
+                </span>
+                <SettingsToggle
+                  checked={Boolean(settings.ntfy_only_otp)}
+                  ariaLabel={tr('仅推送验证码邮件', 'OTP emails only')}
+                  onChange={(next) => onPatchSettings({ ntfy_only_otp: next })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  {ntfyToast}
                 </span>
                 <button
                   type="button"
-                  disabled={testingDesktop}
-                  onClick={handleTestDesktopNotify}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium cursor-pointer disabled:opacity-50"
+                  disabled={testingNtfy}
+                  onClick={handleTestNtfy}
+                  className={SETTINGS_BTN_SECONDARY_CLS}
                 >
-                  {testingDesktop ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+                  {testingNtfy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Bell className="w-3.5 h-3.5 text-amber-500" />
+                    <Send className="w-3.5 h-3.5" />
                   )}
-                  <span>{tr('测试弹窗', 'Test Alert')}</span>
+                  <span>{tr('发送测试', 'Test NTFY')}</span>
                 </button>
               </div>
-
-              {desktopToast && (
-                <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                  {desktopToast}
-                </div>
-              )}
-
-              {notifyPermDeniedMsg && (
-                <div className="p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <div className="flex items-start gap-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <span>{notifyPermDeniedMsg}</span>
-                  </div>
-                  {desktopNotifyUi.canOpenSystemSettings && (
-                    <button
-                      type="button"
-                      disabled={openingNotifySettings}
-                      onClick={handleOpenSystemNotifySettings}
-                      className="shrink-0 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50 transition-colors"
-                    >
-                      {openingNotifySettings ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <ExternalLink className="w-3 h-3" />
-                      )}
-                      <span>
-                        {tr(
-                          '打开系统通知设置',
-                          'Open Notification Settings'
-                        )}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
-                  {tr(
-                    desktopNotifyUi.toggleLabelZh,
-                    desktopNotifyUi.toggleLabelEn
-                  )}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.desktop_notify}
-                  onChange={(e) =>
-                    onPatchSettings({ desktop_notify: e.target.checked })
-                  }
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-                />
-              </label>
-
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
-                  {tr('弹窗附带提示音', 'Play notification sound')}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.notify_sound}
-                  onChange={(e) =>
-                    onPatchSettings({ notify_sound: e.target.checked })
-                  }
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-                />
-              </label>
-
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
-                  {tr(
-                    '收到新验证码自动写入本机剪贴板',
-                    'Auto-copy new OTP codes to local clipboard'
-                  )}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={settings.auto_copy_otp}
-                  onChange={(e) =>
-                    onPatchSettings({ auto_copy_otp: e.target.checked })
-                  }
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-                />
-              </label>
             </div>
-          )}
+          </SettingsDisclosureRow>
 
-          {!isHost && isLoopback && serviceStatus?.supported && (
-            <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                  {tr(
-                    'macOS 登录自动启动 (LaunchAgent)',
-                    'Launch at Login on macOS (LaunchAgent)'
-                  )}
+          {/* Webhook 推送 */}
+          <SettingsDisclosureRow
+            icon={<Webhook className="w-4 h-4" />}
+            title={tr('Webhook (HMAC-SHA256)', 'Webhook (HMAC-SHA256)')}
+            description={tr(
+              '以 JSON 签名事件回调至自定义服务或自动化工作流',
+              'Signed JSON event callback to custom endpoints'
+            )}
+            badge={
+              settings.webhook_enabled ? (
+                <SettingsBadge tone="success">{tr('已启用', 'On')}</SettingsBadge>
+              ) : webhookConfigured ? (
+                <SettingsBadge>{tr('已配置', 'Configured')}</SettingsBadge>
+              ) : undefined
+            }
+            open={webhookOpen}
+            onToggleOpen={() => setWebhookOpen((v) => !v)}
+            rightSlot={
+              <SettingsToggle
+                checked={Boolean(settings.webhook_enabled)}
+                ariaLabel={tr('启用 Webhook 推送', 'Enable Webhook push')}
+                onChange={(next) => {
+                  onPatchSettings({ webhook_enabled: next });
+                  if (next && !webhookOpen) setWebhookOpen(true);
+                }}
+              />
+            }
+          >
+            <div className="space-y-3 pl-6">
+              {webhookErr && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400 break-words">
+                  {webhookErr}
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  {tr('本地加密目录:', 'Encrypted data dir:')}{' '}
-                  <code className="font-mono">{dataDir}</code>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-tg-muted">
+                    Endpoint URL
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.webhook_url || ''}
+                    onChange={(e) => {
+                      if (webhookErr) setWebhookErr('');
+                      onPatchSettings({ webhook_url: e.target.value });
+                    }}
+                    placeholder="https://hooks.example.com/mail-lite"
+                    className={`${fieldCls} font-mono`}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-tg-muted">
+                    {tr('签名密钥 Secret（选填）', 'Signing Secret (optional)')}
+                  </label>
+                  <input
+                    type="password"
+                    value={settings.webhook_secret || ''}
+                    onChange={(e) => {
+                      if (webhookErr) setWebhookErr('');
+                      onPatchSettings({ webhook_secret: e.target.value });
+                    }}
+                    placeholder={
+                      webhookMasked
+                        ? tr(`已存: ${webhookMasked}（留空保留）`, `Saved: ${webhookMasked}`)
+                        : tr('留空保留；输入 CLEAR 清空', 'Type CLEAR to remove')
+                    }
+                    className={`${fieldCls} font-mono`}
+                  />
                 </div>
               </div>
 
-              <button
-                type="button"
-                disabled={togglingService}
-                onClick={handleToggleService}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium border transition-colors cursor-pointer shrink-0 ${
-                  serviceStatus.installed
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-300'
-                    : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200 dark:bg-tg-surface dark:border-tg-border-strong dark:text-tg-text'
-                }`}
-              >
-                <Power className="w-3.5 h-3.5" />
-                <span>
-                  {serviceStatus.installed
-                    ? tr('已开启自启', 'Auto-Start Enabled')
-                    : tr('开启开机自启', 'Enable Auto-Start')}
-                </span>
-              </button>
-            </div>
-          )}
-        </>
-      )}
-
-      {showMobile && (
-        <>
-          <div
-            className={`space-y-3 ${
-              IS_LITE_EDITION || showDesktop
-                ? 'pt-3.5 border-t border-slate-100 dark:border-slate-800'
-                : ''
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <QrCode className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                {tr(
-                  '手机扫码配对（支持添加到主屏幕）',
-                  'Mobile QR Pairing & PWA Home Screen'
-                )}
-              </span>
-            </div>
-
-            {isLoopback && (
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white/75 dark:bg-tg-panel/70 border border-slate-200/70 dark:border-tg-border">
+                <span className="text-[11.5px] text-slate-700 dark:text-tg-text">
                   {tr(
-                    '允许同一 Wi-Fi 或 Tailscale 组网下的手机访问',
-                    'Allow mobile access over local Wi-Fi or Tailscale'
+                    '仅推送含验证码 / 验证链接的邮件',
+                    'Only push OTP / verification mails'
                   )}
                 </span>
-                <input
-                  type="checkbox"
-                  checked={settings.allow_lan}
-                  onChange={(e) =>
-                    onPatchSettings({ allow_lan: e.target.checked })
-                  }
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
+                <SettingsToggle
+                  checked={Boolean(settings.webhook_only_otp)}
+                  ariaLabel={tr('仅推送验证码邮件', 'OTP emails only')}
+                  onChange={(next) => onPatchSettings({ webhook_only_otp: next })}
                 />
-              </label>
-            )}
+              </div>
 
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-tg-surface/70 border border-slate-200 dark:border-tg-border-strong space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  {webhookToast}
+                </span>
+                <button
+                  type="button"
+                  disabled={testingWebhook}
+                  onClick={handleTestWebhook}
+                  className={SETTINGS_BTN_SECONDARY_CLS}
+                >
+                  {testingWebhook ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>{tr('发送测试', 'Test Webhook')}</span>
+                </button>
+              </div>
+            </div>
+          </SettingsDisclosureRow>
+        </SettingsGroup>
+      )}
+
+      {/* 局域网与手机扫码配对 */}
+      {showPairing && (
+        <SettingsGroup
+          id="settings-network-pairing"
+          highlighted={highlightedAnchor === 'settings-network-pairing'}
+          title={tr('局域网与手机配对', 'LAN Access & Mobile Pairing')}
+        >
+          {isLoopback && (
+            <SettingsRow
+              icon={<Wifi className="w-4 h-4" />}
+              title={tr(
+                '允许局域网或 Tailscale 设备访问',
+                'Allow LAN & Tailscale Access'
+              )}
+              description={tr(
+                '允许同一 Wi-Fi 或组网下的手机浏览器直接连接本机服务',
+                'Allow phones on the same Wi-Fi or Tailscale network to connect'
+              )}
+              control={
+                <SettingsToggle
+                  checked={settings.allow_lan}
+                  ariaLabel={tr(
+                    '允许局域网或 Tailscale 设备访问',
+                    'Allow LAN & Tailscale Access'
+                  )}
+                  onChange={(next) => onPatchSettings({ allow_lan: next })}
+                />
+              }
+            />
+          )}
+
+          <SettingsRow
+            icon={<QrCode className="w-4 h-4" />}
+            title={tr('手机扫码登录（支持 PWA 主屏）', 'Mobile QR Pairing & PWA')}
+            description={tr(
+              '二维码仅含一次性随机票据（不含明文口令），单次扫描后自动建立 30 天加密会话',
+              'One-time ticket QR code (no plaintext PIN) that establishes a 30-day session'
+            )}
+            control={
+              <button
+                type="button"
+                disabled={pairingLoading}
+                onClick={handleCreatePairing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-tg-accent hover:bg-tg-accent-hover text-white text-[11.5px] font-medium cursor-pointer disabled:opacity-50 shrink-0 mh-pressable"
+              >
+                {pairingLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <QrCode className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {pairingData
+                    ? tr('刷新二维码', 'Refresh QR')
+                    : tr('生成二维码', 'Generate QR')}
+                </span>
+              </button>
+            }
+          >
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div className="sm:col-span-2">
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-tg-muted mb-1">
                     {tr('手机可达的服务地址', 'Reachable Server URL')}
                   </label>
                   {availableBaseUrls.length > 1 ? (
@@ -561,7 +894,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                         setHasCustomBaseUrl(true);
                         setPairingBaseUrl(e.target.value);
                       }}
-                      className={`${inputClassName} py-1.5 font-mono`}
+                      className={`${fieldCls} font-mono`}
                     >
                       {availableBaseUrls.map((u) => (
                         <option key={u} value={u}>
@@ -577,25 +910,22 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                         setHasCustomBaseUrl(true);
                         setPairingBaseUrl(e.target.value);
                       }}
-                      placeholder={tr(
-                        '例如 http://127.0.0.1:18888 或 https://mail.example.com',
-                        'e.g. http://127.0.0.1:18888 or https://mail.example.com'
-                      )}
-                      className={`${inputClassName} py-1.5 font-mono`}
+                      placeholder="http://192.168.x.x:18888"
+                      className={`${fieldCls} font-mono`}
                     />
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                    {tr('扫码后打开界面', 'Open View After Scan')}
+                  <label className="block text-[11px] font-medium text-slate-500 dark:text-tg-muted mb-1">
+                    {tr('扫码后默认视图', 'Default View')}
                   </label>
                   <select
                     value={pairingTarget}
                     onChange={(e) =>
                       setPairingTarget(e.target.value as '/tg' | '/')
                     }
-                    className={`${inputClassName} py-1.5`}
+                    className={fieldCls}
                   >
                     <option value="/tg">
                       {tr('TeleMail 对话流', 'TeleMail Chat')}
@@ -607,52 +937,26 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {tr(
-                    '二维码仅含一次性随机票据（不含明文口令），单次有效。',
-                    'QR code contains a one-time random ticket (no plaintext PIN) and expires after first scan.'
-                  )}
-                </span>
-                <button
-                  type="button"
-                  disabled={pairingLoading}
-                  onClick={handleCreatePairing}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium cursor-pointer"
-                >
-                  {pairingLoading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <QrCode className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {pairingData
-                      ? tr('刷新二维码', 'Refresh QR')
-                      : tr('生成扫码登录', 'Generate QR Login')}
-                  </span>
-                </button>
-              </div>
-
               {pairingData && (
-                <div className="p-3 rounded-xl bg-white dark:bg-tg-canvas border border-slate-200 dark:border-tg-border flex flex-col sm:flex-row items-center gap-3.5">
+                <div className="p-3 rounded-xl bg-white dark:bg-tg-panel border border-slate-200/80 dark:border-tg-border flex flex-col sm:flex-row items-center gap-3.5">
                   <img
                     src={`data:image/svg+xml;utf8,${encodeURIComponent(
                       pairingData.qr_svg
                     )}`}
                     alt={tr('手机扫码配对二维码', 'Mobile Pairing QR Code')}
-                    className="w-36 h-36 rounded-lg border border-slate-100 bg-white shrink-0"
+                    className="w-32 h-32 rounded-lg border border-slate-100 bg-white shrink-0"
                   />
-                  <div className="space-y-2 text-[11px] min-w-0 flex-1">
-                    <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                  <div className="space-y-1.5 text-[11px] min-w-0 flex-1">
+                    <div className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
                       {tr(
-                        `请在 ${pairingLeftSec} 秒内用手机相机扫码登录`,
-                        `Scan with your phone camera within ${pairingLeftSec}s`
+                        `请在 ${pairingLeftSec} 秒内用手机相机扫码`,
+                        `Scan with phone camera within ${pairingLeftSec}s`
                       )}
                     </div>
-                    <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+                    <p className="text-slate-500 dark:text-tg-muted leading-relaxed">
                       {tr(
-                        '扫码后自动建立 30 天加密会话。在 iOS Safari 点击「分享 → 添加到主屏幕」可作为独立应用打开。',
-                        'Signs in for 30 days automatically. In iOS Safari, tap Share → Add to Home Screen for a full-screen app icon.'
+                        '在 iOS Safari 中点击「分享 → 添加到主屏幕」即可像原生应用一样全屏使用。',
+                        'In iOS Safari, tap Share → Add to Home Screen for a full-screen app icon.'
                       )}
                     </p>
                     <button
@@ -661,23 +965,20 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
                         await copyText(pairingData.claim_url);
                         triggerCopiedClaimUrl(true, 1800);
                       }}
-                      className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1 text-tg-accent dark:text-tg-accent-soft hover:underline cursor-pointer"
                     >
                       {copiedClaimUrl ? (
                         <>
                           <Check className="w-3 h-3" />
                           <span>
-                            {tr('已复制一次性登录链接', 'One-time login link copied')}
+                            {tr('已复制一次性登录链接', 'One-time link copied')}
                           </span>
                         </>
                       ) : (
                         <>
                           <Copy className="w-3 h-3" />
                           <span>
-                            {tr(
-                              '复制一次性登录链接发到手机',
-                              'Copy one-time login link for phone'
-                            )}
+                            {tr('复制一次性登录链接', 'Copy one-time login link')}
                           </span>
                         </>
                       )}
@@ -687,331 +988,79 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
               )}
 
               {isLoopback && settings.allow_lan && lanUrls.length > 0 && (
-                <div className="space-y-1 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {tr('本机局域网 / Tailscale 地址：', 'Local LAN / Tailscale URLs:')}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-slate-500 dark:text-tg-muted">
+                    {tr('可用局域网 / Tailscale 地址', 'Local LAN / Tailscale URLs')}
                   </div>
-                  {lanUrls.map((u) => (
-                    <div
-                      key={u}
-                      className="flex items-center justify-between bg-white dark:bg-tg-canvas px-2.5 py-1 rounded-lg border border-slate-200 dark:border-tg-border"
-                    >
-                      <code className="font-mono text-blue-700 dark:text-blue-400 truncate">
-                        {u}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await copyText(u);
-                          triggerCopiedUrl(u, 1800);
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 hover:text-blue-600 cursor-pointer shrink-0"
+                  <div className="space-y-1">
+                    {lanUrls.map((u) => (
+                      <div
+                        key={u}
+                        className="flex items-center justify-between gap-2 bg-white dark:bg-tg-panel px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-tg-border"
                       >
-                        {copiedUrl === u ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-500" />
-                            <span>{tr('已复制', 'Copied')}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>{tr('复制', 'Copy')}</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  ))}
+                        <code className="font-mono text-[11px] text-slate-700 dark:text-tg-text truncate">
+                          {u}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await copyText(u);
+                            triggerCopiedUrl(u, 1800);
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-tg-accent dark:text-tg-muted dark:hover:text-tg-accent-soft cursor-pointer shrink-0"
+                        >
+                          {copiedUrl === u ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-500" />
+                              <span>{tr('已复制', 'Copied')}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>{tr('复制', 'Copy')}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
+          </SettingsRow>
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="font-medium text-slate-700 dark:text-slate-300">
-                  {tr(
-                    '外部反代域名或公网访问地址（选填）',
-                    'Public / Reverse Proxy URL (Optional)'
-                  )}
-                </label>
-                {Boolean(nonLoopbackOrigin) &&
-                  settings.public_url.trim().replace(/\/$/, '') !==
-                    nonLoopbackOrigin && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onPatchSettings({ public_url: nonLoopbackOrigin })
-                      }
-                      className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      {tr('填入当前域名', 'Use current origin')}
-                    </button>
-                  )}
-              </div>
-              <input
-                type="text"
-                value={settings.public_url}
-                onChange={(e) => onPatchSettings({ public_url: e.target.value })}
-                placeholder={tr(
-                  '例如 https://mail.example.com（用于通知跳转与公网扫码）',
-                  'e.g. https://mail.example.com (for push deep links & QR pairing)'
-                )}
-                className={`${inputClassName} py-1.5 font-mono`}
-              />
-            </div>
-          </div>
-
-          <PushChannelsSection
-            settings={settings}
-            inputClassName={inputClassName}
-            barkMasked={barkMasked}
-            tgMasked={tgMasked}
-            onPatchSettings={onPatchSettings}
-            onError={onError}
-          />
-
-          {/* 单版本 Full：NTFY / HMAC Webhook 推送通道（不引入 IS_LITE_EDITION 门控） */}
-          <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-4">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-emerald-500" />
-                  <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                    {tr('NTFY 推送', 'NTFY Push')}
-                  </span>
-                </div>
+          <SettingsRow
+            title={tr('外部反代 / 公网地址（选填）', 'Public / Reverse Proxy URL')}
+            description={tr(
+              '用于通知点击直达与公网扫码配对',
+              'Used for push notification deep links and public QR pairing'
+            )}
+            control={
+              Boolean(nonLoopbackOrigin) &&
+              settings.public_url.trim().replace(/\/$/, '') !==
+                nonLoopbackOrigin ? (
                 <button
                   type="button"
-                  disabled={testingNtfy}
-                  onClick={handleTestNtfy}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 font-medium cursor-pointer shrink-0 disabled:opacity-50"
+                  onClick={() =>
+                    onPatchSettings({ public_url: nonLoopbackOrigin })
+                  }
+                  className="text-[11px] text-tg-accent dark:text-tg-accent-soft hover:underline cursor-pointer"
                 >
-                  {testingNtfy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Send className="w-3.5 h-3.5" />
-                  )}
-                  <span>{tr('测试 NTFY', 'Test NTFY')}</span>
+                  {tr('填入当前域名', 'Use current origin')}
                 </button>
-              </div>
-              {ntfyToast && (
-                <div className="text-emerald-600 dark:text-emerald-400 font-medium">
-                  {ntfyToast}
-                </div>
-              )}
-              {ntfyErr && (
-                <div className="text-[11px] text-rose-600 dark:text-rose-400 break-words">
-                  {ntfyErr}
-                </div>
-              )}
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
-                  {tr('启用 NTFY 推送', 'Enable NTFY push')}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.ntfy_enabled)}
-                  onChange={(e) =>
-                    onPatchSettings({ ntfy_enabled: e.target.checked })
-                  }
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-                />
-              </label>
-              <div className="space-y-1">
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-                  {tr('Topic URL（自托管或 ntfy.sh）', 'Topic URL (self-hosted or ntfy.sh)')}
-                </label>
-                <input
-                  type="text"
-                  value={settings.ntfy_url || ''}
-                  onChange={(e) => {
-                    if (ntfyErr) setNtfyErr('');
-                    onPatchSettings({ ntfy_url: e.target.value });
-                  }}
-                  placeholder="https://ntfy.example.com/mail-lite"
-                  className={`${inputClassName} py-1.5 font-mono`}
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-                  {tr('Access Token（选填）', 'Access Token (optional)')}
-                </label>
-                <input
-                  type="password"
-                  value={settings.ntfy_token || ''}
-                  onChange={(e) => {
-                    if (ntfyErr) setNtfyErr('');
-                    onPatchSettings({ ntfy_token: e.target.value });
-                  }}
-                  placeholder={
-                    ntfyMasked
-                      ? tr(`已配置：${ntfyMasked}（留空保留）`, `Configured: ${ntfyMasked} (leave blank to keep)`)
-                      : tr('留空保留当前 Token；输入 CLEAR 清空', 'Leave blank to keep; type CLEAR to remove')
-                  }
-                  className={`${inputClassName} py-1.5 font-mono`}
-                />
-              </div>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
-                  {tr('仅推送含验证码 / 验证链接的邮件', 'Only push OTP / verification mails')}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.ntfy_only_otp)}
-                  onChange={(e) =>
-                    onPatchSettings({ ntfy_only_otp: e.target.checked })
-                  }
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-                />
-              </label>
-            </div>
-
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Send className="w-4 h-4 text-indigo-500" />
-                  <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                    {tr('Webhook 推送（HMAC-SHA256）', 'Webhook Push (HMAC-SHA256)')}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={testingWebhook}
-                  onClick={handleTestWebhook}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 dark:text-indigo-300 font-medium cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  {testingWebhook ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Send className="w-3.5 h-3.5" />
-                  )}
-                  <span>{tr('测试 Webhook', 'Test Webhook')}</span>
-                </button>
-              </div>
-              {webhookToast && (
-                <div className="text-emerald-600 dark:text-emerald-400 font-medium">
-                  {webhookToast}
-                </div>
-              )}
-              {webhookErr && (
-                <div className="text-[11px] text-rose-600 dark:text-rose-400 break-words">
-                  {webhookErr}
-                </div>
-              )}
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
-                  {tr('启用 Webhook 推送', 'Enable Webhook push')}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.webhook_enabled)}
-                  onChange={(e) =>
-                    onPatchSettings({ webhook_enabled: e.target.checked })
-                  }
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-                />
-              </label>
-              <div className="space-y-1">
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-                  {tr('Endpoint URL', 'Endpoint URL')}
-                </label>
-                <input
-                  type="text"
-                  value={settings.webhook_url || ''}
-                  onChange={(e) => {
-                    if (webhookErr) setWebhookErr('');
-                    onPatchSettings({ webhook_url: e.target.value });
-                  }}
-                  placeholder="https://hooks.example.com/mail-lite"
-                  className={`${inputClassName} py-1.5 font-mono`}
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-                  {tr('签名密钥 Secret（选填）', 'Signing Secret (optional)')}
-                </label>
-                <input
-                  type="password"
-                  value={settings.webhook_secret || ''}
-                  onChange={(e) => {
-                    if (webhookErr) setWebhookErr('');
-                    onPatchSettings({ webhook_secret: e.target.value });
-                  }}
-                  placeholder={
-                    webhookMasked
-                      ? tr(`已配置：${webhookMasked}（留空保留）`, `Configured: ${webhookMasked} (leave blank to keep)`)
-                      : tr('留空保留当前 Secret；输入 CLEAR 清空', 'Leave blank to keep; type CLEAR to remove')
-                  }
-                  className={`${inputClassName} py-1.5 font-mono`}
-                />
-              </div>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
-                  {tr('仅推送含验证码 / 验证链接的邮件', 'Only push OTP / verification mails')}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.webhook_only_otp)}
-                  onChange={(e) =>
-                    onPatchSettings({ webhook_only_otp: e.target.checked })
-                  }
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-                />
-              </label>
-            </div>
-
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-              <div className="font-medium text-slate-800 dark:text-slate-200">
-                {tr('免打扰时段', 'Do Not Disturb')}
-              </div>
-              <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-slate-700 dark:text-slate-300">
-                  {tr('启用免打扰（时段内静默跳过全部推送）', 'Enable quiet hours (silence all pushes)')}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.dnd_enabled)}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    onPatchSettings({
-                      dnd_enabled: checked,
-                      dnd_start: settings.dnd_start || '22:00',
-                      dnd_end: settings.dnd_end || '08:00',
-                    });
-                  }}
-                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600"
-                />
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-                    {tr('开始时间', 'Start')}
-                  </label>
-                  <input
-                    type="time"
-                    value={settings.dnd_start || '22:00'}
-                    onChange={(e) => onPatchSettings({ dnd_start: e.target.value })}
-                    className={`${inputClassName} py-1.5 font-mono`}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="block text-[11px] text-slate-500 dark:text-slate-400">
-                    {tr('结束时间', 'End')}
-                  </label>
-                  <input
-                    type="time"
-                    value={settings.dnd_end || '08:00'}
-                    onChange={(e) => onPatchSettings({ dnd_end: e.target.value })}
-                    className={`${inputClassName} py-1.5 font-mono`}
-                  />
-                </div>
-              </div>
-              <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                {tr('支持跨午夜区间，例如 22:00 → 08:00', 'Supports overnight ranges, e.g. 22:00 → 08:00')}
-              </div>
-            </div>
-          </div>
-        </>
+              ) : undefined
+            }
+          >
+            <input
+              type="text"
+              value={settings.public_url}
+              onChange={(e) => onPatchSettings({ public_url: e.target.value })}
+              placeholder="https://mail.example.com"
+              className={`${fieldCls} font-mono`}
+            />
+          </SettingsRow>
+        </SettingsGroup>
       )}
-    </>
+    </div>
   );
 };

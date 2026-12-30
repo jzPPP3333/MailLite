@@ -260,6 +260,8 @@ export function useMagneticMenuTrack(open: boolean, activeDependency: unknown) {
 
     const shouldSnap = immediate || !activeInitRef.current || prefersReducedMotion();
     if (shouldSnap || !activeAnimRef.current) {
+      // 禁用会与 Anime.js/即刻对齐打架的 CSS height/transform 过渡，防止高度停留在旧项或默认 38px 遮挡邻行
+      actEl.style.transition = 'opacity 160ms ease';
       if (activeAnimRef.current) {
         activeAnimRef.current.y(top, 0);
         activeAnimRef.current.height(height, 0);
@@ -272,6 +274,7 @@ export function useMagneticMenuTrack(open: boolean, activeDependency: unknown) {
       return;
     }
 
+    actEl.style.transition = 'opacity 160ms ease';
     activeAnimRef.current.y(top);
     activeAnimRef.current.height(height);
     actEl.style.opacity = '1';
