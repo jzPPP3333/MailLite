@@ -944,14 +944,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     effectiveFocusPhase === 'restarting' ||
     effectiveFocusPhase === 'done';
   const focusRawPct = clampUpdateProgressPercent(updateProgress?.percent);
-  const focusFloatPct =
-    typeof updateProgress?.percent === 'number' &&
-    Number.isFinite(updateProgress.percent) &&
-    updateProgress.percent >= 0
-      ? Math.min(100, Math.max(0, Number(updateProgress.percent.toFixed(2))))
-      : null;
   const focusPercent: number | null = focusHoldFull ? 100 : focusRawPct;
-  const focusBarPercent: number | null = focusHoldFull ? 100 : focusFloatPct;
   const focusDownloaded = updateProgress?.downloaded_bytes || 0;
   const focusTotal = updateProgress?.total_bytes || 0;
   const focusIndeterminate =
@@ -963,7 +956,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     focusIndeterminate ||
     (effectiveFocusPhase === 'downloading' &&
       focusDownloaded <= 0 &&
-      (focusBarPercent === null || focusBarPercent <= 0));
+      (focusPercent === null || focusPercent <= 0));
   const focusPostDownloadActive = focusHoldFull && !upgradedDone;
   const focusBytesText =
     focusTotal > 0
@@ -1169,38 +1162,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           )}
           <div
             data-update-progress-fill="1"
-            className={`relative h-full overflow-hidden rounded-full transition-[width,opacity] duration-200 ease-linear ${
+            className={`h-full rounded-full transition-[width,opacity] duration-300 ease-out ${
               focusAwaitingStream ? 'opacity-0' : 'opacity-100'
             } ${
               upgradedDone
                 ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
-                : effectiveFocusPhase === 'verifying'
-                ? 'bg-gradient-to-r from-indigo-500 via-blue-500 to-sky-400 shadow-[0_0_10px_rgba(99,102,241,0.42)]'
-                : effectiveFocusPhase === 'extracting' ||
-                  effectiveFocusPhase === 'applying' ||
-                  effectiveFocusPhase === 'restarting'
-                ? 'bg-gradient-to-r from-blue-600 via-sky-400 to-cyan-300 shadow-[0_0_12px_rgba(56,189,248,0.48)]'
-                : 'bg-gradient-to-r from-blue-600 via-sky-500 to-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.45)]'
-            }`}
-            style={{ width: `${focusAwaitingStream ? 0 : focusBarPercent ?? 0}%` }}
-          >
-            {!focusAwaitingStream && !upgradedDone && (
-              <div
-                aria-hidden="true"
-                className={
-                  focusPostDownloadActive
-                    ? 'mh-progress-fill-sheen-fast'
-                    : 'mh-progress-fill-sheen'
-                }
-              />
-            )}
-            {!focusAwaitingStream && !focusHoldFull && (
-              <span
-                aria-hidden="true"
-                className="absolute right-0 top-0 bottom-0 w-3 rounded-full bg-gradient-to-r from-transparent to-white/65"
-              />
-            )}
-          </div>
+                : 'bg-gradient-to-r from-blue-600 to-sky-400 shadow-[0_0_10px_rgba(56,189,248,0.45)]'
+            } ${focusPostDownloadActive ? 'animate-pulse' : ''}`}
+            style={{ width: `${focusAwaitingStream ? 0 : focusPercent ?? 0}%` }}
+          />
         </div>
 
         <div className="flex items-center justify-between gap-3 font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
@@ -1650,11 +1620,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   <div aria-hidden="true" className="mh-progress-shimmer" />
                 )}
                 <div
-                  className={`relative h-full overflow-hidden rounded-full bg-gradient-to-r from-blue-500 via-sky-500 to-sky-400 transition-[width,opacity] duration-200 ease-linear ${
+                  className={`h-full rounded-full bg-gradient-to-r from-blue-500 to-sky-400 transition-[width,opacity] duration-200 ease-out ${
                     progressIndeterminate || progressPct === null || progressPct <= 0
                       ? 'opacity-0'
                       : 'opacity-100'
-                  }`}
+                  } ${progressPostDownloadWorking ? 'animate-pulse' : ''}`}
                   style={{
                     width: `${
                       progressIndeterminate || progressPct === null
@@ -1662,18 +1632,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                         : progressPct
                     }%`,
                   }}
-                >
-                  {!(progressIndeterminate || progressPct === null || progressPct <= 0) && (
-                    <div
-                      aria-hidden="true"
-                      className={
-                        progressPostDownloadWorking
-                          ? 'mh-progress-fill-sheen-fast'
-                          : 'mh-progress-fill-sheen'
-                      }
-                    />
-                  )}
-                </div>
+                />
               </div>
 
               <div className="flex items-center justify-between gap-3 text-[11px] tabular-nums opacity-90">

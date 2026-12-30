@@ -6854,40 +6854,6 @@ html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-classic']::view-tran
   );
 }
 
-@keyframes mhProgressFillSheen {
-  0% {
-    transform: translate3d(-120%, 0, 0);
-  }
-  100% {
-    transform: translate3d(260%, 0, 0);
-  }
-}
-
-.mh-progress-fill-sheen,
-.mh-progress-fill-sheen-fast {
-  position: absolute;
-  inset: 0;
-  width: 48%;
-  pointer-events: none;
-  background: linear-gradient(
-    105deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.08) 28%,
-    rgba(255, 255, 255, 0.44) 50%,
-    rgba(255, 255, 255, 0.08) 72%,
-    transparent 100%
-  );
-  will-change: transform;
-}
-
-.mh-progress-fill-sheen {
-  animation: mhProgressFillSheen 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-.mh-progress-fill-sheen-fast {
-  animation: mhProgressFillSheen 1.15s linear infinite;
-}
-
 @keyframes mhUpdateIconHalo {
   0%, 100% {
     box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.24), 0 8px 20px -6px rgba(37, 99, 235, 0.32);
@@ -6916,8 +6882,6 @@ html[data-mh-workbench-vt='fade'][data-mh-workbench-dir='to-classic']::view-tran
   .mh-update-swap-exit,
   .mh-progress-shimmer::before,
   .mh-progress-shimmer::after,
-  .mh-progress-fill-sheen,
-  .mh-progress-fill-sheen-fast,
   .mh-update-icon-halo,
   html[data-mh-workbench-vt]::view-transition-old(root),
   html[data-mh-workbench-vt]::view-transition-new(root) {
