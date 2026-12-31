@@ -59,6 +59,10 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
 
+      - name: Test Chrome MV3 browser extension
+        run: |
+          make extension-test
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
@@ -94,6 +98,8 @@ jobs:
           tar -czf "dist/maillite-onlyin-${SEMVER}-source.tar.gz" \
             -C "${RUNNER_TEMP}" \
             "maillite-onlyin-${SEMVER}-source"
+
+          make extension-package
 
           cd dist
           for target in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do

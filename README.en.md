@@ -156,6 +156,7 @@ The standalone `maillite-onlyin` repository is now unified here under `onlyin-v*
 | Channel | Command or Package |
 | --- | --- |
 | **Desktop** | Download `MailLite-OnlyIn-*` packages from an `onlyin-v*` release on [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) (do not click `Latest`, which points to Full) |
+| **Browser Extension (Chrome / Edge)** | Download and unzip `maillite-onlyin-extension-*.zip` from an `onlyin-v*` release, then load unpacked in `chrome://extensions` (or run `make extension-build`; see [extension/README.md](extension/README.md)) |
 | **One-Line Installer (macOS / Linux)** | `curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh \| sh` |
 | **Homebrew** | `brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite && brew install maillite-onlyin` |
 | **Docker / GHCR** | `ghcr.io/jzppp3333/maillite:onlyin` (multi-arch, mirrored to `ghcr.io/jzppp3333/maillite-onlyin:latest`) |
