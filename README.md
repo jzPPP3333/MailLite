@@ -145,11 +145,11 @@ make desktop-dmg                                      # macOS .app 与 .dmg
 
 ## 纯收件版（MailLite OnlyIn）
 
-原独立仓库 `maillite-onlyin` 已迁回本仓库，通过 `onlyin-v*` 前缀标签（`--latest=false`）与完整版 `v*` **分开发版、版本号各自递增**，既共享底层 `IMAP IDLE`、SQLite 检索与界面改进，又保持独立发版节奏。
+原独立仓库 `maillite-onlyin` 已正式迁回本仓库，并通过 `onlyin-v*` 前缀标签（`--latest=false`，当前已发布 [`onlyin-v1.3.20`](https://github.com/jzPPP3333/MailLite/releases/tag/onlyin-v1.3.20)）与完整版 `v*` **分开发版、版本号各自递增**；旧仓库 `v1.3.19` 用户可直接通过应用内自动更新升级至主仓轨道。
 
-> **迁回过渡期提示**：本仓库首个 `onlyin-v*` 同仓版本（`onlyin-v1.3.20`）发布前，下方 `install-onlyin.sh`、Homebrew `maillite-onlyin` 与 `:onlyin` 镜像尚未就绪。当前可暂从旧仓库 [jzPPP3333/maillite-onlyin](https://github.com/jzPPP3333/maillite-onlyin/releases/latest) 获取 `v1.3.19`，或在本仓库执行 `make build-lite` 本地编译；`onlyin-v1.3.20` 发布后旧版用户可直接通过应用内自动更新迁移至主仓轨道。
-
-- **编译期物理剔除**：通过 `-tags lite` 与 `VITE_EDITION=lite` 剔除发信、待发队列、在线翻译、外部推送与 TOTP，仅保留 GitHub 官方源验签自动更新（默认关闭，不接第三方镜像）。
+- **编译期物理剔除**：通过 `-tags lite` 与 `VITE_EDITION=lite` 剔除发信、待发队列、在线翻译、外部推送、外链图片代理与 TOTP，仅保留 GitHub 官方源验签自动更新（默认关闭，不接第三方镜像）。
+- **严格只读与零追踪**：默认严格只读（零远端标已读/删除回写）、仅绑定 `127.0.0.1`、强制阻断远程图片，详见 [docs/onlyin-readonly-v2-contract.md](docs/onlyin-readonly-v2-contract.md)。
+- **OTP UX v2 与浏览器接码扩展**：内置全站等待验证码雷达条、有效期倒计时、单封提码诊断、别名生成与账号分组、桌面托盘提码与剪贴板定时清理，以及本地回环直连的 Chrome MV3 悬浮接码扩展（[extension/](extension/)）。
 - **自动零外联审计**：CI 对每个 `maillite-onlyin-*` 二进制执行 `strings` 符号校验，并随 Release 附带已物理移除全部 `!lite` 源码文件的归档 `maillite-onlyin-*-source.tar.gz`。
 - **完整差异与更新记录**：功能对照与三层代码边界见 [EDITIONS.md](EDITIONS.md)，独立变更日志见 [CHANGELOG.onlyin.md](CHANGELOG.onlyin.md)。
 
