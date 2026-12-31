@@ -118,6 +118,7 @@ jobs:
       - name: Publish OnlyIn GitHub Release (without overriding Full Latest)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           SEMVER: ${{ steps.version.outputs.semver }}
         shell: bash
         run: |
