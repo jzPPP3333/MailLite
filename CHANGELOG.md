@@ -8,6 +8,28 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.26] - 2026-12-31
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **消息完整日期全局联动切换**：在经典联系人视图与 `/tg` 会话流中，点击任意一条消息的时间戳后，页面内所有消息时间戳将一并切换为完整年月日与时分（再次点击全部恢复为 `HH:mm`），并自动记住当前选择、跨标签页保持同步。
+- **精简 TeleMail 应用菜单并合并主题与语言切换**：从左上角菜单移出「立即同步全部邮箱」「快捷键与搜索算子」「多选会话」三项重复入口（仍可通过顶栏刷新、`?` / `⌘K` 与会话右键使用），并将浅色/深色/自动主题与中/英文切换合并为同一行分段控件，点击后即时生效且不关闭菜单。
+
+#### 问题修复
+- **修复 TeleMail 窄轨侧栏出现空白空缺**：左侧栏收起为图标窄轨时，邮箱连接异常提示卡片与「未读优先」分组标题同步收起垂直高度，不再在置顶分隔线与会话头像之间留出空白占位。
+
+### What's New (English)
+
+#### Added & Changed
+- **Synced Full-Date Timestamp Toggle**: Clicking any message timestamp in the classic contact view or `/tg` stream toggles all timestamps together between `HH:mm` and full date-time, remembers the choice, and syncs across tabs.
+- **Streamlined TeleMail App Menu & Combined Theme/Language Bar**: Removed redundant Sync All, Shortcuts, and Select Chats items from the menu, and merged Light/Dark/Auto theme with Chinese/English switching into one segmented row with live switching.
+
+#### Fixed
+- **Blank Gap in Collapsed TeleMail Mini-Rail**: Collapsed mailbox connection error cards and Unread-First section headers to zero height in the icon rail so no blank space appears below the pinned divider.
+
+---
+
 ## [v1.3.25] - 2026-12-31
 
 ### 更新说明（简体中文）
