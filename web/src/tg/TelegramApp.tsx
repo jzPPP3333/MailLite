@@ -217,7 +217,7 @@ function useStableCallback<Args extends unknown[], R>(
 }
 
 export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNavigateClassic }) => {
-  const { themeMode, resolvedTheme, toggleQuickTheme } = useTheme();
+  const { themeMode, resolvedTheme, setThemeMode, toggleQuickTheme } = useTheme();
   const { tr } = useI18n();
   const { seamStyle, setSeamStyle } = useTGSeamStyle();
   const [seamLabVisible, setSeamLabVisible] = useState<boolean>(() => {
@@ -3861,7 +3861,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           otpBot={otpBot} triageBadgeCount={triageBadgeCount} activeChat={!IS_LITE_EDITION && actionBotOpen ? { kind: 'action_bot' as const } : activeChat}
           searchQuery={searchInput} searchError={searchError} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
-          themeMode={themeMode} resolvedTheme={resolvedTheme}
+          themeMode={themeMode}
           desktopCollapsed={sidebarCollapsed}
           expandedWidthPx={
             leftPreferredWidth !== null ? effectiveTgLeftWidth : null
@@ -3899,10 +3899,9 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           onSyncAll={handleSyncAll} onSyncAccount={handleSyncSingleAccount}
           onFullSyncAccount={handleFullSyncSingleAccount} onOpenAddAccount={openAddAccountModal}
           onOpenShareLinks={() => handleOpenShareLinksModal(null)}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
           onEditAccount={openEditAccountModal} onOpenSettings={handleOpenSettings}
           onOpenUpdates={handleOpenUpdates}
-          onToggleTheme={toggleQuickTheme}
+          onSetThemeMode={setThemeMode}
           onSwitchClassic={handleSwitchClassicLink}
         />
         {/* 桌面端左栏右边界隐形拖拽调宽与吸附收合热区：平时完全透明零侵入，悬停轻现柔光微条，支持自由拉宽缩小、双击恢复默认宽度、拖至最左收起窄轨 */}

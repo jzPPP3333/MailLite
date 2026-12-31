@@ -49,7 +49,7 @@ import {
 } from '../hooks/useVerticalDockDrum';
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import { useI18n } from '../i18n';
-import type { ResolvedTheme, ThemeMode } from '../theme';
+import type { ThemeMode } from '../theme';
 import { parseAccountConnectionError } from '../utils/accountError';
 import { formatUpdateBadgeHint } from '../utils/updateAvailability';
 import {
@@ -169,7 +169,6 @@ interface TelegramChatListProps {
   syncingAll: boolean;
   sseConnected: boolean;
   themeMode: ThemeMode;
-  resolvedTheme: ResolvedTheme;
   desktopCollapsed?: boolean;
   expandedWidthPx?: number | null;
   pinnedStripCollapsed?: boolean;
@@ -223,11 +222,10 @@ interface TelegramChatListProps {
   onFullSyncAccount?: (id: number) => void;
   onOpenAddAccount: () => void;
   onOpenShareLinks?: () => void;
-  onOpenShortcuts?: () => void;
   onEditAccount: (acc: Account) => void;
   onOpenSettings: () => void;
   onOpenUpdates?: () => void;
-  onToggleTheme: () => void;
+  onSetThemeMode: (mode: ThemeMode) => void;
   onSwitchClassic: (e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
 
@@ -260,7 +258,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   syncingAll,
   sseConnected,
   themeMode,
-  resolvedTheme,
   desktopCollapsed = false,
   expandedWidthPx = null,
   pinnedStripCollapsed = true,
@@ -306,11 +303,10 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   onFullSyncAccount,
   onOpenAddAccount,
   onOpenShareLinks,
-  onOpenShortcuts,
   onEditAccount,
   onOpenSettings,
   onOpenUpdates,
-  onToggleTheme,
+  onSetThemeMode,
   onSwitchClassic,
 }) => {
   const { tr } = useI18n();
@@ -882,13 +878,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
   const exitThreadSelectionMode = useCallback(() => {
     setThreadSelectionMode(false);
-    setSelectedThreadKeys(new Set());
-    setThreadSelectionAnchorKey(null);
-    setThreadFolderMenuOpen(false);
-  }, []);
-
-  const handleToggleThreadSelectionMode = useCallback(() => {
-    setThreadSelectionMode((prev) => !prev);
     setSelectedThreadKeys(new Set());
     setThreadSelectionAnchorKey(null);
     setThreadFolderMenuOpen(false);
@@ -2256,7 +2245,6 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         syncingAll={syncingAll}
         sseConnected={sseConnected}
         themeMode={themeMode}
-        resolvedTheme={resolvedTheme}
         canShowPinnedStrip={canMountCapsuleDock}
         pinnedStripCollapsed={effectiveStripCollapsed}
         pinnedStripToggleTitle={pinnedStripToggleTitle}
@@ -2283,18 +2271,15 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         onRefreshTriage={onRefreshTriage}
         onMarkAllChatsRead={onMarkAllChatsRead}
         markingAllChatsRead={markingAllChatsRead}
-        threadSelectionMode={threadSelectionMode}
-        onToggleThreadSelectionMode={handleToggleThreadSelectionMode}
         onOpenCompose={onOpenCompose}
         onSyncAll={onSyncAll}
         onSyncAccount={onSyncAccount}
         onOpenAddAccount={onOpenAddAccount}
         onOpenShareLinks={onOpenShareLinks}
-        onOpenShortcuts={onOpenShortcuts}
         onEditAccount={onEditAccount}
         onOpenSettings={onOpenSettings}
         onOpenUpdates={onOpenUpdates}
-        onToggleTheme={onToggleTheme}
+        onSetThemeMode={onSetThemeMode}
         onSwitchClassic={onSwitchClassic}
       />
 
@@ -2985,102 +2970,118 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
             const parsedErr = parseAccountConnectionError(primaryAcc.last_error);
             return (
               <div
-                onClick={() => onEditAccount(primaryAcc)}
-                className="tg-list-full-only mx-0.5 mb-1.5 p-2.5 rounded-xl bg-rose-50/90 hover:bg-rose-100/70 dark:bg-rose-950/35 dark:hover:bg-rose-950/50 border border-rose-200/90 dark:border-rose-500/35 cursor-pointer transition-colors space-y-1.5"
+                className="tg-list-full-row-wrap"
+                aria-hidden={desktopCollapsed || undefined}
+                inert={desktopCollapsed || undefined}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0 flex items-center gap-1.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
-                    <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                    <span className="truncate">
-                      {primaryAcc.display_name || primaryAcc.email}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onEditAccount(primaryAcc);
-                    }}
-                    className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                <div className="tg-list-full-row-inner">
+                  <div
+                    onClick={() => onEditAccount(primaryAcc)}
+                    className="tg-list-full-only mx-0.5 mb-1.5 p-2.5 rounded-xl bg-rose-50/90 hover:bg-rose-100/70 dark:bg-rose-950/35 dark:hover:bg-rose-950/50 border border-rose-200/90 dark:border-rose-500/35 cursor-pointer transition-colors space-y-1.5"
                   >
-                    {parsedErr.kind === 'auth' ? (
-                      <KeyRound className="w-3 h-3" />
-                    ) : (
-                      <SlidersHorizontal className="w-3 h-3" />
-                    )}
-                    <span>
-                      {parsedErr.kind === 'auth'
-                        ? tr('重新认证', 'Re-auth')
-                        : tr('立即修复', 'Fix')}
-                    </span>
-                  </button>
-                </div>
-                <div className="text-[11px] leading-snug text-rose-800/95 dark:text-rose-200/90 line-clamp-2 break-words pl-5">
-                  {parsedErr.summary}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-1.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                        <span className="truncate">
+                          {primaryAcc.display_name || primaryAcc.email}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditAccount(primaryAcc);
+                        }}
+                        className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                      >
+                        {parsedErr.kind === 'auth' ? (
+                          <KeyRound className="w-3 h-3" />
+                        ) : (
+                          <SlidersHorizontal className="w-3 h-3" />
+                        )}
+                        <span>
+                          {parsedErr.kind === 'auth'
+                            ? tr('重新认证', 'Re-auth')
+                            : tr('立即修复', 'Fix')}
+                        </span>
+                      </button>
+                    </div>
+                    <div className="text-[11px] leading-snug text-rose-800/95 dark:text-rose-200/90 line-clamp-2 break-words pl-5">
+                      {parsedErr.summary}
+                    </div>
+                  </div>
                 </div>
               </div>
             );
           }
 
           return (
-            <div className="tg-list-full-only mx-0.5 mb-1.5 p-2 rounded-xl bg-rose-50/90 dark:bg-rose-950/35 border border-rose-200/90 dark:border-rose-500/35 space-y-1.5">
-              <div className="px-1 flex items-center justify-between gap-2 text-[11.5px] font-semibold text-rose-800 dark:text-rose-200">
-                <span className="inline-flex items-center gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                  <span>
-                    {tr(
-                      `${targetErrors.length} 个邮箱连接异常`,
-                      `${targetErrors.length} Mailboxes Failed`
-                    )}
-                  </span>
-                </span>
-                <span className="text-[10.5px] font-normal text-rose-700/80 dark:text-rose-300/80">
-                  {tr('点击对应邮箱修复', 'Select to fix')}
-                </span>
-              </div>
+            <div
+              className="tg-list-full-row-wrap"
+              aria-hidden={desktopCollapsed || undefined}
+              inert={desktopCollapsed || undefined}
+            >
+              <div className="tg-list-full-row-inner">
+                <div className="tg-list-full-only mx-0.5 mb-1.5 p-2 rounded-xl bg-rose-50/90 dark:bg-rose-950/35 border border-rose-200/90 dark:border-rose-500/35 space-y-1.5">
+                  <div className="px-1 flex items-center justify-between gap-2 text-[11.5px] font-semibold text-rose-800 dark:text-rose-200">
+                    <span className="inline-flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                      <span>
+                        {tr(
+                          `${targetErrors.length} 个邮箱连接异常`,
+                          `${targetErrors.length} Mailboxes Failed`
+                        )}
+                      </span>
+                    </span>
+                    <span className="text-[10.5px] font-normal text-rose-700/80 dark:text-rose-300/80">
+                      {tr('点击对应邮箱修复', 'Select to fix')}
+                    </span>
+                  </div>
 
-              <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
-                {targetErrors.map((errAcc) => {
-                  const errParsed = parseAccountConnectionError(errAcc.last_error);
-                  return (
-                    <div
-                      key={errAcc.id}
-                      onClick={() => onEditAccount(errAcc)}
-                      title={`${errAcc.email} · ${errParsed.summary}`}
-                      className="px-2 py-1.5 rounded-lg bg-white/80 hover:bg-white dark:bg-black/25 dark:hover:bg-black/40 border border-rose-200/70 dark:border-rose-500/25 cursor-pointer transition-colors space-y-0.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11.5px] font-semibold text-rose-900 dark:text-rose-100 truncate">
-                          {errAcc.display_name
-                            ? `${errAcc.display_name} (${errAcc.email})`
-                            : errAcc.email}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onEditAccount(errAcc);
-                          }}
-                          className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                  <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
+                    {targetErrors.map((errAcc) => {
+                      const errParsed = parseAccountConnectionError(errAcc.last_error);
+                      return (
+                        <div
+                          key={errAcc.id}
+                          onClick={() => onEditAccount(errAcc)}
+                          title={`${errAcc.email} · ${errParsed.summary}`}
+                          className="px-2 py-1.5 rounded-lg bg-white/80 hover:bg-white dark:bg-black/25 dark:hover:bg-black/40 border border-rose-200/70 dark:border-rose-500/25 cursor-pointer transition-colors space-y-0.5"
                         >
-                          {errParsed.kind === 'auth' ? (
-                            <KeyRound className="w-2.5 h-2.5" />
-                          ) : (
-                            <SlidersHorizontal className="w-2.5 h-2.5" />
-                          )}
-                          <span>
-                            {errParsed.kind === 'auth'
-                              ? tr('重新认证', 'Re-auth')
-                              : tr('修复', 'Fix')}
-                          </span>
-                        </button>
-                      </div>
-                      <div className="text-[10.5px] leading-snug text-rose-700 dark:text-rose-300/90 truncate">
-                        {errParsed.summary}
-                      </div>
-                    </div>
-                  );
-                })}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11.5px] font-semibold text-rose-900 dark:text-rose-100 truncate">
+                              {errAcc.display_name
+                                ? `${errAcc.display_name} (${errAcc.email})`
+                                : errAcc.email}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onEditAccount(errAcc);
+                              }}
+                              className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold shadow-2xs cursor-pointer transition-colors"
+                            >
+                              {errParsed.kind === 'auth' ? (
+                                <KeyRound className="w-2.5 h-2.5" />
+                              ) : (
+                                <SlidersHorizontal className="w-2.5 h-2.5" />
+                              )}
+                              <span>
+                                {errParsed.kind === 'auth'
+                                  ? tr('重新认证', 'Re-auth')
+                                  : tr('修复', 'Fix')}
+                              </span>
+                            </button>
+                          </div>
+                          <div className="text-[10.5px] leading-snug text-rose-700 dark:text-rose-300/90 truncate">
+                            {errParsed.summary}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           );
@@ -3292,12 +3293,20 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
               {unreadFirstEntries.map((entry) => (
               <React.Fragment key={entry.key}>
                 {entry.showTierHeader && (
-                  <div className="tg-list-full-only px-2.5 pt-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-tg-faint select-none whitespace-nowrap">
-                    {entry.tier === 'unread'
-                      ? tr('待处理 · 未读会话', 'Needs Attention · Unread')
-                      : entry.tier === 'starred'
-                      ? tr('重点跟进 · 星标会话', 'Starred Threads')
-                      : tr('已读会话', 'Read Conversations')}
+                  <div
+                    className="tg-list-full-row-wrap"
+                    aria-hidden={desktopCollapsed || undefined}
+                    inert={desktopCollapsed || undefined}
+                  >
+                    <div className="tg-list-full-row-inner">
+                      <div className="tg-list-full-only px-2.5 pt-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-tg-faint select-none whitespace-nowrap">
+                        {entry.tier === 'unread'
+                          ? tr('待处理 · 未读会话', 'Needs Attention · Unread')
+                          : entry.tier === 'starred'
+                          ? tr('重点跟进 · 星标会话', 'Starred Threads')
+                          : tr('已读会话', 'Read Conversations')}
+                      </div>
+                    </div>
                   </div>
                 )}
                 {entry.kind === 'otp_bot'
