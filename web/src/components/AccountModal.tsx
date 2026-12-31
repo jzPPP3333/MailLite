@@ -7,6 +7,7 @@ import React, {
 } from 'react';
 import { X, Layers, UserPlus, Server, KeyRound, AlertCircle, CheckCircle2, FileKey2 } from 'lucide-react';
 import { api, type Account, type ProviderPreset, type SystemSettings } from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
 import {
   useAnimeSlidingPill,
   useModalPresence,
@@ -141,7 +142,9 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const groupQueueRef = useRef<Promise<void>>(Promise.resolve());
   const groupPendingRef = useRef(0);
   const activeAccountIdRef = useRef<number | null>(null);
-  const groupPresets = ['常用主号', 'Outlook 接码池', 'Catch-All 域名'];
+  const groupPresets = IS_LITE_EDITION
+    ? ['常用主号', 'Outlook 接码池', 'Catch-All 域名']
+    : [];
   const switcherScrollRef = useRef<HTMLDivElement | null>(null);
   const bodyStageRef = useRef<HTMLDivElement | null>(null);
   const bodyRevealRef = useRef<CancellableMotionHandle | null>(null);
@@ -165,7 +168,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   }, [open, editingAccount?.id, initialTab]);
 
   useEffect(() => {
-    if (!open || !activeEditingAccount) {
+    if (!IS_LITE_EDITION || !open || !activeEditingAccount) {
       setGroupLoadedFor(null);
       return;
     }
@@ -192,6 +195,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   // 1) 失焦保存与预设标签点击并发时后一次保存被 groupSaving 直接丢弃；
   // 2) 用打开弹窗时的旧设置快照覆盖其它端刚修改的代理/通知/安全配置。
   const persistAccountGroup = (value: string): Promise<void> => {
+    if (!IS_LITE_EDITION) return Promise.resolve();
     const account = activeEditingAccount;
     if (!account) return Promise.resolve();
     const accountId = account.id;
@@ -553,7 +557,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
         )}
 
-        {activeEditingAccount && (
+        {IS_LITE_EDITION && activeEditingAccount && (
           <div className="px-6 py-2 bg-white dark:bg-tg-panel border-b border-slate-100 dark:border-tg-border flex flex-wrap items-center gap-2 shrink-0">
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
               {tr('账号分组标签', 'Account Group Tag')}

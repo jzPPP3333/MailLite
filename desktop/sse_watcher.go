@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/store"
 )
@@ -186,7 +187,7 @@ func (c *DesktopController) consumeSSEOnce(ctx context.Context, client *http.Cli
 			}
 		case "new_message":
 			var msg store.MessageSummary
-			if json.Unmarshal(env.Payload, &msg) == nil && (msg.OTPCode != "" || msg.VerifyURL != "") {
+			if json.Unmarshal(env.Payload, &msg) == nil && (msg.OTPCode != "" || (config.IsLite && msg.VerifyURL != "")) {
 				sender := msg.FromName
 				if sender == "" {
 					sender = msg.FromAddress

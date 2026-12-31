@@ -162,7 +162,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
       {showAppearance && (
         <>
           {/* 界面视图模式（按需懒加载：切换后自动记住为下次默认启动视图） */}
-          {onSwitchView && (
+          {IS_LITE_EDITION && onSwitchView && (
             <SettingsGroup
               id="settings-appearance-view"
               highlighted={highlightedAnchor === 'settings-appearance-view'}
@@ -853,38 +853,40 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
             />
           </SettingsGroup>
 
-          <SettingsGroup
-            id="settings-general-clipboard"
-            highlighted={highlightedAnchor === 'settings-general-clipboard'}
-            title={tr('剪贴板清理', 'Clipboard Cleanup')}
-          >
-            <SettingsRow
-              icon={<Clock className="w-4 h-4" />}
-              title={tr(
-                '自动复制验证码后清空剪贴板',
-                'Clear clipboard after auto-copying OTP'
-              )}
-              description={tr(
-                '倒计时结束后自动清空系统剪贴板，避免验证码长期残留',
-                'Automatically clear clipboard after the countdown to avoid OTP residue'
-              )}
-              control={
-                <SettingsSegmented
-                  size="xs"
-                  value={String(settings.clipboard_clear_sec ?? 60)}
-                  onChange={(next) =>
-                    onPatchSettings({ clipboard_clear_sec: Number(next) })
-                  }
-                  options={[
-                    { value: '0', label: tr('不自动清空', 'Never') },
-                    { value: '30', label: tr('30 秒', '30s') },
-                    { value: '60', label: tr('60 秒（默认）', '60s (default)') },
-                    { value: '90', label: tr('90 秒', '90s') },
-                  ]}
-                />
-              }
-            />
-          </SettingsGroup>
+          {IS_LITE_EDITION && (
+            <SettingsGroup
+              id="settings-general-clipboard"
+              highlighted={highlightedAnchor === 'settings-general-clipboard'}
+              title={tr('剪贴板清理', 'Clipboard Cleanup')}
+            >
+              <SettingsRow
+                icon={<Clock className="w-4 h-4" />}
+                title={tr(
+                  '自动复制验证码后清空剪贴板',
+                  'Clear clipboard after auto-copying OTP'
+                )}
+                description={tr(
+                  '倒计时结束后自动清空系统剪贴板，避免验证码长期残留',
+                  'Automatically clear clipboard after the countdown to avoid OTP residue'
+                )}
+                control={
+                  <SettingsSegmented
+                    size="xs"
+                    value={String(settings.clipboard_clear_sec ?? 60)}
+                    onChange={(next) =>
+                      onPatchSettings({ clipboard_clear_sec: Number(next) })
+                    }
+                    options={[
+                      { value: '0', label: tr('不自动清空', 'Never') },
+                      { value: '30', label: tr('30 秒', '30s') },
+                      { value: '60', label: tr('60 秒（默认）', '60s (default)') },
+                      { value: '90', label: tr('90 秒', '90s') },
+                    ]}
+                  />
+                }
+              />
+            </SettingsGroup>
+          )}
         </>
       )}
     </div>

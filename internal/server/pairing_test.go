@@ -230,6 +230,29 @@ for path in CommandLine.arguments.dropFirst() {
 				t.Errorf("Lite HTML %q: unexpected image policy %q", query, csp)
 			}
 		}
+	} else {
+		htmlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/messages/"+itoa64(idInbox)+"/html", nil)
+		htmlReq.RemoteAddr = "127.0.0.1:54323"
+		htmlRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(htmlRec, htmlReq)
+		if !strings.Contains(htmlRec.Body.String(), "tracker.evil.example") {
+			t.Fatalf("Full edition expected remote image to be loaded by default")
+		}
+		if !strings.Contains(htmlRec.Header().Get("Content-Security-Policy"), "https:") {
+			t.Fatalf("Full default CSP should allow remote https images, got: %s", htmlRec.Header().Get("Content-Security-Policy"))
+		}
+
+		// Full 版按需附加 ?remote_img=0 时应拦截外链图片并收紧 img-src
+		htmlBlockReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/messages/"+itoa64(idInbox)+"/html?remote_img=0", nil)
+		htmlBlockReq.RemoteAddr = "127.0.0.1:54323"
+		htmlBlockRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(htmlBlockRec, htmlBlockReq)
+		if strings.Contains(htmlBlockRec.Body.String(), "tracker.evil.example") {
+			t.Fatalf("Full edition expected remote image to be stripped when ?remote_img=0 is requested")
+		}
+		if strings.Contains(htmlBlockRec.Header().Get("Content-Security-Policy"), "https:") {
+			t.Fatalf("Full blocked CSP should disallow remote https images, got: %s", htmlBlockRec.Header().Get("Content-Security-Policy"))
+		}
 	}
 
 	// 验证外部局域网开启口令时，手机系统无 Cookie 抓取 /icon-180.png 不会被拦成 HTML 登录页

@@ -80,11 +80,8 @@ type DesktopController struct {
 	dndUntil    time.Time
 	quitting    bool
 
-	// 隐匿剪贴板写入与序列号安全自动清空
-	clipBackend            concealedClipboardBackend
-	clipClearTimer         *time.Timer
-	clipClearGen           uint64
-	clipClearDelayOverride time.Duration
+	// 隐匿剪贴板写入与序列号安全自动清空（仅 OnlyIn 启用，Full 下为空结构体）
+	otpClipboardState
 
 	// 本地通知点击目标缓存（notifID -> payload）
 	notifTargets map[string]notify.DesktopNotifyPayload
@@ -141,7 +138,7 @@ func (c *DesktopController) markAppStarted() {
 
 func newDesktopController(paths DesktopPaths, cliDataDir string) *DesktopController {
 	cfg := loadDesktopConfig(paths)
-	return &DesktopController{
+	ctrl := &DesktopController{
 		paths:              paths,
 		cliDataDir:         cliDataDir,
 		cfg:                cfg,
@@ -149,8 +146,9 @@ func newDesktopController(paths DesktopPaths, cliDataDir string) *DesktopControl
 		notifTargets:       make(map[string]notify.DesktopNotifyPayload),
 		allowedRevealPaths: make(map[string]struct{}),
 		execStarter:        startAndReap,
-		clipBackend:        defaultConcealedClipboardBackend(),
 	}
+	ctrl.initClipboard()
+	return ctrl
 }
 
 // CurrentBaseURL 返回当前前端 WebView 与本机回环调用的同源基准 URL
@@ -382,6 +380,7 @@ func (c *DesktopController) markQuitting() {
 		c.freeOSMemTimer = nil
 	}
 	c.mu.Unlock()
+	c.cancelClipboardClearTimer()
 }
 
 // SetHasUnsavedDraft 同步前端是否存在未保存草稿（供空闲释放前保护判断）
@@ -738,7 +737,7 @@ func (c *DesktopController) startInProcessHubWatcher(eng *app.Engine) context.Ca
 					}
 				case "new_message":
 					var msg store.MessageSummary
-					if json.Unmarshal(env.Payload, &msg) == nil && (msg.OTPCode != "" || msg.VerifyURL != "") {
+					if json.Unmarshal(env.Payload, &msg) == nil && (msg.OTPCode != "" || (config.IsLite && msg.VerifyURL != "")) {
 						sender := msg.FromName
 						if sender == "" {
 							sender = msg.FromAddress
@@ -759,7 +758,7 @@ func (c *DesktopController) seedInitialTrayCountersFromStore(st *store.Store) {
 	if counts, err := st.GetOverviewCounts(); err == nil {
 		c.updateUnreadCount(counts.Unread)
 	}
-	if otpSummary, err := st.GetOTPBotSummary(0); err == nil && (otpSummary.LastOTPCode != "" || otpSummary.LastVerifyURL != "") && otpSummary.LastReceivedAt != nil {
+	if otpSummary, err := st.GetOTPBotSummary(0); err == nil && (otpSummary.LastOTPCode != "" || (config.IsLite && otpSummary.LastVerifyURL != "")) && otpSummary.LastReceivedAt != nil {
 		if time.Since(*otpSummary.LastReceivedAt) <= 30*time.Minute {
 			c.recordLatestOTPAt(otpSummary.LastOTPCode, otpSummary.LastSenderName, otpSummary.LastVerifyURL, otpSummary.LastMessageID, *otpSummary.LastReceivedAt)
 		}
@@ -804,7 +803,7 @@ func (c *DesktopController) seedInitialTrayCountersFromUpstream(baseURL string, 
 	var tgResp struct {
 		OTPBot store.OTPBotSummary `json:"otp_bot"`
 	}
-	if doGet("/api/tg/threads?limit=1", &tgResp) && (tgResp.OTPBot.LastOTPCode != "" || tgResp.OTPBot.LastVerifyURL != "") && tgResp.OTPBot.LastReceivedAt != nil {
+	if doGet("/api/tg/threads?limit=1", &tgResp) && (tgResp.OTPBot.LastOTPCode != "" || (config.IsLite && tgResp.OTPBot.LastVerifyURL != "")) && tgResp.OTPBot.LastReceivedAt != nil {
 		if time.Since(*tgResp.OTPBot.LastReceivedAt) <= 30*time.Minute {
 			c.recordLatestOTPAt(tgResp.OTPBot.LastOTPCode, tgResp.OTPBot.LastSenderName, tgResp.OTPBot.LastVerifyURL, tgResp.OTPBot.LastMessageID, *tgResp.OTPBot.LastReceivedAt)
 		}
@@ -906,7 +905,11 @@ func (c *DesktopController) recordLatestOTP(code, sender, verifyURL string, msgI
 func (c *DesktopController) recordLatestOTPAt(code, sender, verifyURL string, msgID int64, receivedAt time.Time) {
 	code = strings.TrimSpace(code)
 	verifyURL = strings.TrimSpace(verifyURL)
-	if code == "" && verifyURL == "" {
+	if !config.IsLite {
+		if code == "" {
+			return
+		}
+	} else if code == "" && verifyURL == "" {
 		return
 	}
 	if receivedAt.IsZero() {
@@ -920,29 +923,36 @@ func (c *DesktopController) recordLatestOTPAt(code, sender, verifyURL string, ms
 		ReceivedAt: receivedAt,
 	}
 	c.mu.Lock()
-	next := make([]latestOTPCache, 0, len(c.recentOTPs)+1)
-	next = append(next, entry)
-	for _, prev := range c.recentOTPs {
-		if msgID > 0 {
-			if prev.MessageID == msgID {
+	if config.IsLite {
+		next := make([]latestOTPCache, 0, len(c.recentOTPs)+1)
+		next = append(next, entry)
+		for _, prev := range c.recentOTPs {
+			if msgID > 0 {
+				if prev.MessageID == msgID {
+					continue
+				}
+			} else if prev.Code == code && prev.VerifyURL == verifyURL {
 				continue
 			}
-		} else if prev.Code == code && prev.VerifyURL == verifyURL {
-			continue
+			next = append(next, prev)
 		}
-		next = append(next, prev)
+		if len(next) > 5 {
+			next = next[:5]
+		}
+		c.recentOTPs = next
+		c.latestOTP = next[0]
+	} else {
+		c.latestOTP = entry
 	}
-	if len(next) > 5 {
-		next = next[:5]
-	}
-	c.recentOTPs = next
-	c.latestOTP = next[0]
 	c.mu.Unlock()
 	c.refreshTrayMenu()
 }
 
 // IsAutoCopyDNDActive 返回当前是否处于「暂停自动拷码与弹窗」的 30 分钟免打扰窗口内
 func (c *DesktopController) IsAutoCopyDNDActive() bool {
+	if !config.IsLite {
+		return false
+	}
 	c.mu.RLock()
 	until := c.dndUntil
 	c.mu.RUnlock()
@@ -951,6 +961,9 @@ func (c *DesktopController) IsAutoCopyDNDActive() bool {
 
 // SetAutoCopyDND 开启（d > 0）或取消（d <= 0）自动拷码与系统弹窗免打扰，并刷新托盘勾选状态
 func (c *DesktopController) SetAutoCopyDND(d time.Duration) {
+	if !config.IsLite {
+		return
+	}
 	c.mu.Lock()
 	if d <= 0 {
 		c.dndUntil = time.Time{}

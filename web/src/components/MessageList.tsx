@@ -4167,9 +4167,10 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     ? msg.to_address
                     : msg.from_name;
                   const isCopied = copiedId === msg.id;
-                  const otpFreshness = msg.otp_code
-                    ? computeOTPFreshness(msg.received_at, msg.otp_ttl_sec)
-                    : null;
+                  const otpFreshness =
+                    IS_LITE_EDITION && msg.otp_code
+                      ? computeOTPFreshness(msg.received_at, msg.otp_ttl_sec)
+                      : null;
                   const isSwiped = swipedMsgId === msg.id;
                   const shortAcc = resolveAccountCompactLabel(
                     {
@@ -4629,7 +4630,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                   type="button"
                                   onClick={(e) => handleCopyOTP(e, msg)}
                                   title={
-                                    otpFreshness?.fresh
+                                    !IS_LITE_EDITION || otpFreshness?.fresh
                                       ? tr('点击一键复制验证码', 'Click to copy OTP code')
                                       : tr(
                                           '该验证码可能已过期 · 点击仍可复制',
@@ -4639,7 +4640,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                   className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-[1px] rounded-[5px] text-[10.8px] font-mono font-semibold border transition-all cursor-pointer ${
                                     isCopied
                                       ? 'bg-[#1C1B19] text-white border-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] dark:border-[#ECEAE3]'
-                                      : otpFreshness?.fresh === false
+                                      : IS_LITE_EDITION && otpFreshness?.fresh === false
                                       ? 'bg-slate-100 text-slate-400 border-slate-200/90 hover:bg-slate-200/70 dark:bg-white/[0.05] dark:text-slate-500 dark:border-white/[0.08] dark:hover:bg-white/[0.09]'
                                       : 'bg-[#F2EDE1] text-[#35332E] border-[#E4DCCB] hover:bg-[#EAE3D2] dark:bg-[#292620] dark:text-[#E5DEC9] dark:border-[#3A352A] dark:hover:bg-[#332F27]'
                                   }`}
@@ -4649,19 +4650,19 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                       <Check className="w-2.5 h-2.5" />
                                       <span>{tr('已复制', 'Copied')}</span>
                                     </>
-                                  ) : otpFreshness?.fresh === false ? (
+                                  ) : IS_LITE_EDITION && otpFreshness?.fresh === false ? (
                                     <>
                                       <Copy className="w-2.5 h-2.5" />
                                       <span data-privacy="otp">{msg.otp_code}</span>
                                     </>
                                   ) : (
                                     <>
-                                      {otpFreshness?.fresh && (
+                                      {IS_LITE_EDITION && otpFreshness?.fresh && (
                                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                                       )}
                                       <Copy className="w-2.5 h-2.5" />
                                       <span data-privacy="otp">{msg.otp_code}</span>
-                                      {otpFreshness?.fresh && (
+                                      {IS_LITE_EDITION && otpFreshness?.fresh && (
                                         <span className="font-sans text-[9px] font-medium opacity-75 whitespace-nowrap">
                                           {isEn ? otpFreshness.labelEn : otpFreshness.labelZh}
                                         </span>

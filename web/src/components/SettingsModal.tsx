@@ -113,7 +113,7 @@ const INITIAL_SETTINGS: SystemSettings = {
   desktop_notify: true,
   notify_sound: true,
   auto_copy_otp: false,
-  clipboard_clear_sec: 60,
+  ...(IS_LITE_EDITION ? { clipboard_clear_sec: 60 } : {}),
   idle_keepalive_sec: 55,
   allow_lan: false,
   access_pin: '',
@@ -953,7 +953,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         settings={settings}
                         highlightedAnchor={highlightedAnchor}
                         onPatchSettings={handlePatchSettings}
-                        onSwitchView={onSwitchView}
+                        onSwitchView={IS_LITE_EDITION ? onSwitchView : undefined}
                       />
                     </div>
                   )}
@@ -966,7 +966,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       settings={settings}
                       highlightedAnchor={highlightedAnchor}
                       onPatchSettings={handlePatchSettings}
-                      onSwitchView={onSwitchView}
+                      onSwitchView={IS_LITE_EDITION ? onSwitchView : undefined}
                     />
                   )}
 
@@ -1237,25 +1237,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         />
 
-                        <SettingsRow
-                          title={tr('自动检查更新', 'Check Updates Automatically')}
-                          description={tr(
-                            '启动后在后台静默检查新版本并显示角标提示（仅检查不自动下载）',
-                            'Silently check for updates in background on startup (check only, no auto download)'
-                          )}
-                          control={
-                            <SettingsToggle
-                              checked={autoCheckUpdates}
-                              ariaLabel={tr(
-                                '自动检查更新',
-                                'Check Updates Automatically'
-                              )}
-                              onChange={(next) =>
-                                setAutoCheckUpdates(Boolean(next))
-                              }
-                            />
-                          }
-                        />
+                        {IS_LITE_EDITION && (
+                          <SettingsRow
+                            title={tr('自动检查更新', 'Check Updates Automatically')}
+                            description={tr(
+                              '启动后在后台静默检查新版本并显示角标提示（仅检查不自动下载）',
+                              'Silently check for updates in background on startup (check only, no auto download)'
+                            )}
+                            control={
+                              <SettingsToggle
+                                checked={autoCheckUpdates}
+                                ariaLabel={tr(
+                                  '自动检查更新',
+                                  'Check Updates Automatically'
+                                )}
+                                onChange={(next) =>
+                                  setAutoCheckUpdates(Boolean(next))
+                                }
+                              />
+                            }
+                          />
+                        )}
                       </SettingsGroup>
 
                       <SettingsGroup

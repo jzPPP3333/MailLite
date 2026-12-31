@@ -26,6 +26,7 @@ import {
   type OTPAuditEntry,
 } from '../api/client';
 import { useI18n } from '../i18n';
+import { IS_LITE_EDITION } from '../edition';
 
 interface OTPBotConnectPanelProps {
   refreshTick?: number;
@@ -135,7 +136,7 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
   const pairingHost =
     typeof window !== 'undefined' ? window.location.host : '127.0.0.1:18888';
   const buildExtensionPairingString = (token: string) =>
-    `mlbot://${pairingHost}#${token}`;
+    IS_LITE_EDITION ? `mlbot://${pairingHost}#${token}` : '';
 
   const handleCreateSubBot = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -293,6 +294,7 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
   ];
 
   const handleRunSandbox = async () => {
+    if (!IS_LITE_EDITION) return;
     const token = testToken.trim();
     if (!token || testRunning) return;
     setTestRunning(true);
@@ -488,31 +490,33 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
                       : tr('复制 Token', 'Copy')}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleCopy(
-                      buildExtensionPairingString(justIssued.token),
-                      'issued_pairing'
-                    )
-                  }
-                  title={tr(
-                    '复制浏览器扩展一键配对串（仅本机回环地址 + 当前子 Bot 令牌）',
-                    'Copy browser extension pairing string (loopback host + current token)'
-                  )}
-                  className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                >
-                  {copiedKey === 'issued_pairing' ? (
-                    <Check className="w-2.5 h-2.5" />
-                  ) : (
-                    <Copy className="w-2.5 h-2.5" />
-                  )}
-                  <span>
-                    {copiedKey === 'issued_pairing'
-                      ? tr('已复制配对串', 'Pair Copied')
-                      : tr('复制扩展配对串', 'Copy Extension Pair')}
-                  </span>
-                </button>
+                {IS_LITE_EDITION && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        buildExtensionPairingString(justIssued.token),
+                        'issued_pairing'
+                      )
+                    }
+                    title={tr(
+                      '复制浏览器扩展一键配对串（仅本机回环地址 + 当前子 Bot 令牌）',
+                      'Copy browser extension pairing string (loopback host + current token)'
+                    )}
+                    className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    {copiedKey === 'issued_pairing' ? (
+                      <Check className="w-2.5 h-2.5" />
+                    ) : (
+                      <Copy className="w-2.5 h-2.5" />
+                    )}
+                    <span>
+                      {copiedKey === 'issued_pairing'
+                        ? tr('已复制配对串', 'Pair Copied')
+                        : tr('复制扩展配对串', 'Copy Extension Pair')}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setJustIssued(null)}
@@ -563,9 +567,11 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
             {bots.map((b) => (
               <div
                 key={b.id}
-                onClick={() => setSelectedBotId(b.id)}
-                className={`rounded-xl bg-white dark:bg-tg-canvas border px-2.5 py-2 space-y-1 cursor-pointer transition-colors ${
-                  selectedBotId === b.id
+                onClick={IS_LITE_EDITION ? () => setSelectedBotId(b.id) : undefined}
+                className={`rounded-xl bg-white dark:bg-tg-canvas border px-2.5 py-2 space-y-1 ${
+                  IS_LITE_EDITION ? 'cursor-pointer transition-colors ' : ''
+                }${
+                  IS_LITE_EDITION && selectedBotId === b.id
                     ? 'border-tg-accent/55 ring-1 ring-tg-accent/20'
                     : 'border-black/[0.06] dark:border-white/[0.07]'
                 }`}
@@ -766,6 +772,8 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
       </div>
 
       {/* 2.5 多语言接入代码一键切换 + 在线模拟取码沙盒 */}
+      {IS_LITE_EDITION && (
+        <>
       <div className="rounded-xl bg-white dark:bg-tg-canvas border border-black/[0.06] dark:border-white/[0.07] p-2.5 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1d1d1f] dark:text-tg-text">
@@ -937,6 +945,8 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* 3. 折叠兼容区块：全局只读 mht_* 令牌 */}
       <div className="rounded-xl bg-emerald-500/6 dark:bg-emerald-500/10 border border-emerald-500/20 p-2.5 space-y-2">

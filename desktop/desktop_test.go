@@ -2984,3 +2984,69 @@ func TestSaveWindowBoundsSkipsMinimisedWindow(t *testing.T) {
 		t.Fatalf("最小化窗口不应触发配置落盘，stat err=%v", err)
 	}
 }
+
+func TestFullEditionIsolatesOnlyInDNDAndVerifyURL(t *testing.T) {
+	if config.IsLite {
+		t.Skip("仅在 Full (!lite) 版本验证 OnlyIn 功能隔离")
+	}
+	tmp := t.TempDir()
+	ctrl := newDesktopController(DesktopPaths{ConfigFile: filepath.Join(tmp, "desktop.json")}, tmp)
+	t.Cleanup(ctrl.markQuitting)
+	mockNotify := &fakeDesktopNotifyBackend{}
+	ctrl.notifyBackendOverride = mockNotify
+
+	// Full 版中 30 分钟免打扰不可开启，IsAutoCopyDNDActive 恒返回 false
+	ctrl.SetAutoCopyDND(30 * time.Minute)
+	if ctrl.IsAutoCopyDNDActive() {
+		t.Fatal("Full 版 SetAutoCopyDND 不应生效，IsAutoCopyDNDActive() 必须恒为 false")
+	}
+
+	// 纯 VerifyURL（无短码）不得写入 latestOTP 或 recentOTPs
+	ctrl.recordLatestOTP("", "GitHub", "https://example.com/verify?token=magic", 9001)
+	ctrl.mu.RLock()
+	if ctrl.latestOTP.Code != "" || ctrl.latestOTP.VerifyURL != "" || len(ctrl.recentOTPs) != 0 {
+		gotLatest := ctrl.latestOTP
+		gotRecent := len(ctrl.recentOTPs)
+		ctrl.mu.RUnlock()
+		t.Fatalf("Full 版纯 VerifyURL 不应写入 latestOTP/recentOTPs: latest=%+v recentLen=%d", gotLatest, gotRecent)
+	}
+	ctrl.mu.RUnlock()
+
+	// DispatchDesktopNotify 携带纯 VerifyURL 时不写入 latestOTP，且不受 SetAutoCopyDND 拦截照常发送系统通知
+	ctrl.DispatchDesktopNotify(notify.DesktopNotifyPayload{
+		Title:      "确认链接 · Vercel",
+		VerifyURL:  "https://example.com/confirm?token=abc",
+		SenderName: "Vercel",
+		MessageID:  5201,
+		Count:      1,
+	})
+	ctrl.mu.RLock()
+	if ctrl.latestOTP.Code != "" || ctrl.latestOTP.VerifyURL != "" {
+		gotLatest := ctrl.latestOTP
+		ctrl.mu.RUnlock()
+		t.Fatalf("Full 版 DispatchDesktopNotify 纯 VerifyURL 不应写入 latestOTP: %+v", gotLatest)
+	}
+	ctrl.mu.RUnlock()
+	mockNotify.mu.Lock()
+	sentAfterVerify := len(mockNotify.sentPayloads)
+	mockNotify.mu.Unlock()
+	if sentAfterVerify != 1 {
+		t.Fatalf("Full 版系统通知不应被 SetAutoCopyDND 拦截: sent=%d", sentAfterVerify)
+	}
+
+	// 携带真实 OTPCode 时正常写入 latestOTP 且不附带 VerifyURL
+	ctrl.DispatchDesktopNotify(notify.DesktopNotifyPayload{
+		Title:      "验证码 654321 · GitHub",
+		OTPCode:    "654321",
+		VerifyURL:  "https://example.com/verify?token=ignored",
+		SenderName: "GitHub",
+		MessageID:  5202,
+		Count:      1,
+	})
+	ctrl.mu.RLock()
+	gotOTP := ctrl.latestOTP
+	ctrl.mu.RUnlock()
+	if gotOTP.Code != "654321" || gotOTP.VerifyURL != "" || gotOTP.MessageID != 5202 {
+		t.Fatalf("Full 版有短码时应正常记录 latestOTP 且不带 VerifyURL: %+v", gotOTP)
+	}
+}

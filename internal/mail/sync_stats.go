@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+
+	"mailbox-hub/internal/config"
 )
 
 // AccountSyncStats is the in-memory health snapshot for one account.
@@ -54,6 +56,9 @@ func (m *Manager) syncStatsFor(accountID int64) *accountSyncStats {
 }
 
 func (m *Manager) recordSyncResult(accountID int64, _ time.Duration, err error) {
+	if !config.IsLite {
+		return
+	}
 	s := m.syncStatsFor(accountID)
 	if s == nil {
 		return
@@ -71,6 +76,9 @@ func (m *Manager) recordSyncResult(accountID int64, _ time.Duration, err error) 
 }
 
 func (m *Manager) recordSyncHeartbeat(accountID int64, duration time.Duration) {
+	if !config.IsLite {
+		return
+	}
 	s := m.syncStatsFor(accountID)
 	if s == nil {
 		return
@@ -82,6 +90,9 @@ func (m *Manager) recordSyncHeartbeat(accountID int64, duration time.Duration) {
 }
 
 func (m *Manager) recordIdleHit(accountID int64) {
+	if !config.IsLite {
+		return
+	}
 	if s := m.syncStatsFor(accountID); s != nil {
 		s.idleHits.Add(1)
 	}
@@ -114,9 +125,9 @@ func syncErrorKind(err error) string {
 	return "sync"
 }
 
-// Stats returns account snapshots ordered by AccountID.
+// Stats returns account snapshots ordered by AccountID (OnlyIn-only).
 func (m *Manager) Stats() []AccountSyncStats {
-	if m == nil {
+	if !config.IsLite || m == nil {
 		return []AccountSyncStats{}
 	}
 	ids := make(map[int64]struct{})

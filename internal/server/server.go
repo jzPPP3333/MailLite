@@ -390,6 +390,16 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 
+		// 沙箱 iframe（opaque origin 无 Cookie）内的短期 HMAC 签名图片代理由 handleProxyImage 独立验签与校验过期（仅 Full 完整版）
+		if !config.IsLite && r.Method == http.MethodGet &&
+			strings.HasPrefix(r.URL.Path, "/api/messages/") && strings.HasSuffix(r.URL.Path, "/proxy-image") {
+			q := r.URL.Query()
+			if q.Get("u") != "" && q.Get("exp") != "" && q.Get("sig") != "" {
+				s.mux.ServeHTTP(w, r)
+				return
+			}
+		}
+
 		// 外部自动化接码只读接口与零正文子 Bot 隔离舱接口先过统一网络守卫，再走独立请求头令牌校验
 		if isTokenAPIPath(r.URL.Path) {
 			if !s.allowTokenAPIRequest(w, r) {
@@ -1153,7 +1163,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/system/version", s.handleSystemVersion)
 	s.mux.HandleFunc("GET /api/system/diagnostics/log", s.handleSystemDiagnosticsLog)
 	s.mux.HandleFunc("POST /api/system/power-mode", s.handleSetPowerMode)
-	s.mux.HandleFunc("GET /api/system/sync-stats", s.handleSystemSyncStats)
 	s.mux.HandleFunc("GET /api/system/update/config", s.handleGetUpdateConfig)
 	s.mux.HandleFunc("PUT /api/system/update/config", s.handleSaveUpdateConfig)
 	s.mux.HandleFunc("POST /api/system/update/check", s.handleCheckUpdate)
@@ -1167,7 +1176,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/accounts/batch", s.handleBatchImportAccounts)
 	s.mux.HandleFunc("GET /api/accounts/backup/guard", s.handleBackupGuard)
 	s.mux.HandleFunc("POST /api/accounts/backup/export", s.handleExportAccountsBackup)
-	s.mux.HandleFunc("POST /api/accounts/backup/export-plaintext", s.handleExportAccountsPlaintext)
 	s.mux.HandleFunc("POST /api/accounts/backup/import", s.handleImportAccountsBackup)
 	s.mux.HandleFunc("POST /api/accounts/test", s.handleTestAccount)
 	s.mux.HandleFunc("POST /api/accounts/batch-test", s.handleBatchTestAccounts)
@@ -1180,7 +1188,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/accounts/{id}/identities/{identId}", s.handleUpdateAccountIdentity)
 	s.mux.HandleFunc("DELETE /api/accounts/{id}/identities/{identId}", s.handleDeleteAccountIdentity)
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync", s.handleSyncAccount)
-	s.mux.HandleFunc("POST /api/accounts/{id}/otp-burst", s.handleAccountOTPBurst)
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync-full", s.handleFullSyncAccount)
 	s.mux.HandleFunc("POST /api/accounts/sync-all", s.handleSyncAll)
 	s.mux.HandleFunc("POST /api/oauth/outlook/start", s.handleStartOutlookOAuth)
@@ -1199,7 +1206,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/messages/unsubscribe-batch", s.handleUnsubscribeBatch)
 	s.mux.HandleFunc("POST /api/messages/{id}/unsubscribe", s.handleUnsubscribeMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
-	s.mux.HandleFunc("GET /api/messages/{id}/otp-diagnose", s.handleDiagnoseMessageOTP)
 	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
 	s.mux.HandleFunc("GET /api/messages/{id}/raw", s.handleExportMessageEML)
 	s.mux.HandleFunc("POST /api/messages/batch-eml", s.handleBatchExportMessagesEML)
@@ -1232,6 +1238,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/tg/folders/{id}/membership", s.handleTGFolderMembership)
 
 	s.registerFullEditionRoutes()
+	s.registerOnlyInRoutes()
 
 	s.mux.HandleFunc("GET /api/v1/otp/latest", s.handleAutomationLatestOTP)
 	s.mux.HandleFunc("GET /api/v1/messages", s.handleAutomationListMessages)

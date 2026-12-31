@@ -1,3 +1,5 @@
+//go:build lite
+
 package main
 
 import (
@@ -15,8 +17,32 @@ type concealedClipboardBackend interface {
 	ClearIfSequenceUnchanged(expectedSeq int64) bool
 }
 
+// otpClipboardState 封装 OnlyIn 专属的隐匿剪贴板写入与序列号安全自动清空状态。
+type otpClipboardState struct {
+	clipBackend            concealedClipboardBackend
+	clipClearTimer         *time.Timer
+	clipClearGen           uint64
+	clipClearDelayOverride time.Duration
+}
+
 // concealedClipboardMu 串行化跨线程剪贴板访问（避免在无 NSRunLoop 的 go test 环境中依赖主队列派发）。
 var concealedClipboardMu sync.Mutex
+
+func (c *DesktopController) initClipboard() {
+	c.mu.Lock()
+	c.clipBackend = defaultConcealedClipboardBackend()
+	c.mu.Unlock()
+}
+
+func (c *DesktopController) cancelClipboardClearTimer() {
+	c.mu.Lock()
+	c.clipClearGen++
+	if c.clipClearTimer != nil {
+		c.clipClearTimer.Stop()
+		c.clipClearTimer = nil
+	}
+	c.mu.Unlock()
+}
 
 func (c *DesktopController) clipboardClearDelay() time.Duration {
 	c.mu.RLock()

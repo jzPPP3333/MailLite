@@ -1,8 +1,8 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload reload-app preview preview-stop seed-demo ui-perf-gate release release-onlyin release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run extension-build extension-test extension-package
+.PHONY: all web web-lite build build-full build-lite build-both reload reload-app preview preview-stop seed-demo ui-perf-gate release release-onlyin release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft changelog-audit changelog-assemble changelog-consume release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run extension-build extension-test extension-package
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
-VERSION     ?= v1.3.25
+VERSION     ?= v1.3.26
 LDFLAGS     := -s -w -X main.version=$(VERSION)
 
 all: build
@@ -256,6 +256,29 @@ changelog-draft:
 		echo "[INFO] 本机未检测到 git-cliff（可通过 'brew install git-cliff' 安装），回退至 release-radar 增量分拣预览："; \
 		./scripts/release-radar.sh preview $(RANGE); \
 	fi
+
+# 更新日志四栏审计表：结合 .changelog/*.yml 与 git blame 拦截漏加、伪 Fixed（未发布新功能返工）与伪 Added（Bug 修复包装成新增）
+# 用法: make changelog-audit [BASE=v1.3.24] [HEAD=v1.3.25] [STRICT=1]
+changelog-audit:
+	@python3 ./scripts/changelog-audit.py audit \
+		$(if $(BASE),--base "$(BASE)",) \
+		$(if $(HEAD),--head "$(HEAD)",) \
+		$(if $(filter 1 true yes,$(STRICT)),--strict,)
+
+# 将 .changelog/*.yml 碎片按四类 origin 拼装写入 CHANGELOG.md [Unreleased] 并执行 doc-check（默认保留碎片直至 make bump 正式盖章消费）
+# 用法: make changelog-assemble [DRY_RUN=1] [OVERWRITE=1] [CONSUME=1]
+changelog-assemble:
+	@python3 ./scripts/changelog-audit.py assemble \
+		$(if $(BASE),--base "$(BASE)",) \
+		$(if $(HEAD),--head "$(HEAD)",) \
+		$(if $(filter 1 true yes,$(DRY_RUN)),--dry-run,) \
+		$(if $(filter 1 true yes,$(OVERWRITE)),--overwrite,) \
+		$(if $(filter 1 true yes,$(CONSUME)),--consume,)
+	@if [ "$(DRY_RUN)" != "1" ]; then ./scripts/check-doc-tone.sh CHANGELOG.md; fi
+
+# 手动消费已拼装的 .changelog/*.yml 碎片（移入系统回收站清空）
+changelog-consume:
+	@python3 ./scripts/changelog-audit.py consume
 
 # 预览即将写入 GitHub Release 的完整双语更新说明并通过 doc-check 体检（用法: make release-notes-preview V=v1.3.1）
 release-notes-preview:

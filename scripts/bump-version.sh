@@ -18,6 +18,7 @@ cd "$ROOT_DIR"
 
 REPO="${MAILLITE_REPO:-jzPPP3333/MailLite}"
 DRY_RUN=0
+SKIP_CHANGELOG_AUDIT=0
 MODE=""
 TARGET_ARG=""
 
@@ -26,19 +27,20 @@ usage() {
 MailLite Version Manager (SemVer X.Y.Z)
 
 Usage:
-  ./scripts/bump-version.sh <patch|minor|major|vX.Y.Z> [--dry-run]
+  ./scripts/bump-version.sh <patch|minor|major|vX.Y.Z> [--dry-run] [--skip-changelog-audit]
   ./scripts/bump-version.sh --check
   ./scripts/bump-version.sh --sync-formula [vX.Y.Z]
 
 Modes & Arguments:
-  patch                  Increment PATCH (+0.0.1): bug fixes, security patches, docs/build tweaks
-  minor                  Increment MINOR (+0.1.0, reset patch to 0): backward-compatible features
-  major                  Increment MAJOR (+1.0.0, reset minor & patch to 0): breaking changes
-  vX.Y.Z / X.Y.Z         Set an explicit SemVer version (e.g. v1.2.0 or v1.2.0-rc.1)
-  -n, --dry-run          Preview target version and affected files without modifying disk
-  -c, --check            Verify all source/doc version anchors match cmd/mailbox-hub/main.go
-  --sync-formula [ver]   Refresh Formula/maillite.rb from dist/SHA256SUMS.txt or GitHub Release
-  -h, --help             Show this help message
+  patch                   Increment PATCH (+0.0.1): bug fixes, security patches, docs/build tweaks
+  minor                   Increment MINOR (+0.1.0, reset patch to 0): backward-compatible features
+  major                   Increment MAJOR (+1.0.0, reset minor & patch to 0): breaking changes
+  vX.Y.Z / X.Y.Z          Set an explicit SemVer version (e.g. v1.2.0 or v1.2.0-rc.1)
+  -n, --dry-run           Preview target version and affected files without modifying disk
+  --skip-changelog-audit  Bypass pre-release .changelog audit gate (emergency use only)
+  -c, --check             Verify all source/doc version anchors match cmd/mailbox-hub/main.go
+  --sync-formula [ver]    Refresh Formula/maillite.rb from dist/SHA256SUMS.txt or GitHub Release
+  -h, --help              Show this help message
 EOF
 }
 
@@ -46,6 +48,10 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -n|--dry-run)
       DRY_RUN=1
+      shift
+      ;;
+    --skip-changelog-audit)
+      SKIP_CHANGELOG_AUDIT=1
       shift
       ;;
     -c|--check)
@@ -254,6 +260,15 @@ README.md
 README.en.md
 install.sh"
 
+if [ "$SKIP_CHANGELOG_AUDIT" -eq 0 ] && [ "$CURRENT_TAG" != "$NEW_TAG" ] && [ -f "scripts/changelog-audit.py" ] && command -v python3 >/dev/null 2>&1; then
+  echo "==> Running changelog fragment & blame audit gate..."
+  if [ "$DRY_RUN" -eq 1 ]; then
+    python3 ./scripts/changelog-audit.py release-gate --dry-run
+  else
+    python3 ./scripts/changelog-audit.py release-gate
+  fi
+fi
+
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "==> Dry run enabled (no files modified). Target anchors:"
   for f in $FILES; do
@@ -379,6 +394,9 @@ if [ -f "CHANGELOG.md" ] && ! grep -Fq "## [${NEW_TAG}]" "CHANGELOG.md"; then
     exit 1
   fi
   echo "  [STAMP]  CHANGELOG.md                       ## [${NEW_TAG}] - ${REL_DATE}"
+  if [ -f "scripts/changelog-audit.py" ] && command -v python3 >/dev/null 2>&1; then
+    python3 ./scripts/changelog-audit.py consume
+  fi
 fi
 
 CURRENT_TAG="$(read_current_tag)"

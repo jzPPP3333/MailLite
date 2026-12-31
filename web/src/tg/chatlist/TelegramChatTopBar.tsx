@@ -1,4 +1,5 @@
 import React, {
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -8,9 +9,9 @@ import React, {
   useState,
 } from 'react';
 import {
-  AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, CheckCheck, CheckSquare, Clock,
-  Columns3, Copy, EyeOff, Folder, FolderPlus, Inbox, KeyRound, Keyboard, Layers, LayoutGrid,
-  Link2, ListChecks, Mail, Moon, PanelLeft, PanelLeftOpen, Plus, Radio, RefreshCw, Search,
+  AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, CheckCheck, Clock,
+  Columns3, Copy, EyeOff, Folder, FolderPlus, Inbox, KeyRound, Layers, LayoutGrid,
+  Link2, ListChecks, Mail, Moon, PanelLeft, PanelLeftOpen, Plus, Radio, Search,
   Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Trash2, X,
 } from 'lucide-react';
 import {
@@ -21,14 +22,21 @@ import {
   type TGListGroupSortMode,
 } from '../../api/client';
 import { getProviderDotColor } from '../../components/ProviderBadge';
-import { MailAliasPopover } from '../../components/OTPWaitingRadarBar';
 import { startOTPRadar } from '../../utils/otpRadarBus';
 import { UpdateModal } from '../../components/UpdateModal';
 import { IS_LITE_EDITION } from '../../edition';
+
+const LazyMailAliasPopover = IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('../../components/OTPWaitingRadarBar').then((m) => ({
+        default: m.MailAliasPopover,
+      }))
+    )
+  : null;
 import { usePrivacyMask } from '../../hooks/usePrivacyMask';
 import { useUpdateAvailability } from '../../hooks/useUpdateAvailability';
 import { useI18n } from '../../i18n';
-import type { ResolvedTheme, ThemeMode } from '../../theme';
+import type { ThemeMode } from '../../theme';
 import { parseAccountConnectionError } from '../../utils/accountError';
 import { triggerMicroFeedback } from '../../utils/animeMotion';
 import {
@@ -97,7 +105,6 @@ interface TelegramChatTopBarProps {
   syncingAll: boolean;
   sseConnected: boolean;
   themeMode: ThemeMode;
-  resolvedTheme: ResolvedTheme;
   canShowPinnedStrip?: boolean;
   pinnedStripCollapsed?: boolean;
   pinnedStripToggleTitle?: string;
@@ -125,18 +132,15 @@ interface TelegramChatTopBarProps {
   onRefreshTriage?: () => void;
   onMarkAllChatsRead?: () => void | Promise<unknown>;
   markingAllChatsRead?: boolean;
-  threadSelectionMode?: boolean;
-  onToggleThreadSelectionMode?: () => void;
   onOpenCompose: () => void;
   onSyncAll: () => void | Promise<unknown>;
   onSyncAccount?: (id: number) => void | Promise<unknown>;
   onOpenAddAccount: () => void;
   onOpenShareLinks?: () => void;
-  onOpenShortcuts?: () => void;
   onEditAccount?: (acc: Account) => void;
   onOpenSettings: () => void;
   onOpenUpdates?: () => void;
-  onToggleTheme: () => void;
+  onSetThemeMode: (mode: ThemeMode) => void;
   onSwitchClassic: (e: React.MouseEvent<HTMLAnchorElement>) => void;
 }
 
@@ -145,7 +149,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     viewMode, categoryCounts, folder, customFolders, activeFolderId,
     groupSortMode, viewingArchived, archived, accountScopeId, accounts, accountGroups, counts,
     triageBadgeCount, searchQuery, searchError = null, searchTotal = 0, searchLoading = false, searchInputRef, syncingAll, sseConnected,
-    themeMode, resolvedTheme, canShowPinnedStrip = false, pinnedStripCollapsed = true,
+    themeMode, canShowPinnedStrip = false, pinnedStripCollapsed = true,
     pinnedStripToggleTitle, otpBot, pinnedPreviewDots, desktopCollapsed = false,
     hideCollapseAnchor = false,
     onTogglePinnedStrip, onToggleSidebar, onExpandSidebar, onChangeViewMode,
@@ -154,12 +158,11 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     onChangeAccountScope, onSearchChange, onSearchEnterFirst, onOpenPalette,
     onOpenTriage, onRefreshTriage, onOpenCompose, onSyncAll, onSyncAccount,
     onMarkAllChatsRead, markingAllChatsRead = false,
-    threadSelectionMode = false, onToggleThreadSelectionMode,
-    onOpenAddAccount, onOpenShareLinks, onOpenShortcuts, onEditAccount, onOpenSettings, onOpenUpdates, onToggleTheme,
+    onOpenAddAccount, onOpenShareLinks, onEditAccount, onOpenSettings, onOpenUpdates, onSetThemeMode,
     onSwitchClassic,
   } = props;
 
-  const { tr, isEn, toggleLang } = useI18n();
+  const { tr, lang, isEn, setLang } = useI18n();
   const { enabled: privacyEnabled, toggleEnabled: togglePrivacyEnabled } =
     usePrivacyMask();
   const updateState = useUpdateAvailability();
@@ -177,7 +180,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   const [selectedMailboxGroup, setSelectedMailboxGroup] = useState<string>('all');
 
   useEffect(() => {
-    if (accountGroups) return;
+    if (!IS_LITE_EDITION || accountGroups) return;
     let cancelled = false;
     const loadGroups = () => {
       api
@@ -198,6 +201,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
   const effectiveAccountGroups = accountGroups ?? localAccountGroups;
   const mailboxGroupNames = React.useMemo(() => {
+    if (!IS_LITE_EDITION) return [];
     const seen: string[] = [];
     for (const acc of accounts) {
       const g = (effectiveAccountGroups[String(acc.id)] || '').trim();
@@ -206,11 +210,14 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     return seen;
   }, [accounts, effectiveAccountGroups]);
   const hasUngroupedMailboxes = React.useMemo(
-    () => accounts.some((acc) => !(effectiveAccountGroups[String(acc.id)] || '').trim()),
+    () =>
+      IS_LITE_EDITION &&
+      accounts.some((acc) => !(effectiveAccountGroups[String(acc.id)] || '').trim()),
     [accounts, effectiveAccountGroups]
   );
-  const hasAnyMailboxGroup = mailboxGroupNames.length > 0;
+  const hasAnyMailboxGroup = IS_LITE_EDITION && mailboxGroupNames.length > 0;
   const mailboxGroupKeys = React.useMemo(() => {
+    if (!IS_LITE_EDITION) return ['all'];
     const keys = ['all', ...mailboxGroupNames];
     if (hasUngroupedMailboxes) keys.push('__ungrouped__');
     return keys;
@@ -221,7 +228,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     : 'all';
   const filteredMailboxAccounts = React.useMemo(() => {
     let list = accounts;
-    if (hasAnyMailboxGroup && effectiveMailboxGroup !== 'all') {
+    if (IS_LITE_EDITION && hasAnyMailboxGroup && effectiveMailboxGroup !== 'all') {
       if (effectiveMailboxGroup === '__ungrouped__') {
         list = list.filter((acc) => !(effectiveAccountGroups[String(acc.id)] || '').trim());
       } else {
@@ -323,6 +330,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
   const handleCopyMailboxAndRadar = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      if (!IS_LITE_EDITION) return;
       e.stopPropagation();
       e.preventDefault();
       void copyText(acc.email);
@@ -345,6 +353,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
   const handleToggleAliasPopover = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      if (!IS_LITE_EDITION) return;
       e.stopPropagation();
       e.preventDefault();
       const rect = e.currentTarget.getBoundingClientRect();
@@ -547,7 +556,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     };
   }, [anyTopbarMenuOpen]);
 
-  const sysFollowHint = themeMode === 'system' ? tr('（跟随系统）', ' (System)') : '';
   const fullSyncingAcc = accounts.find((a) => a.syncing_full);
   const hasAnyAccountError = accounts.some(
     (a) => a.status === 'error' && Boolean(a.last_error)
@@ -1463,32 +1471,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 )}
               </button>
 
-              {viewMode === 'sender' && onToggleThreadSelectionMode && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAppMenuOpen(false);
-                    onToggleThreadSelectionMode();
-                  }}
-                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer ${
-                    threadSelectionMode
-                      ? 'bg-tg-accent/14 text-tg-accent-ink dark:bg-white/[0.12] dark:text-tg-accent-soft'
-                      : ''
-                  }`}
-                >
-                  <CheckSquare
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      threadSelectionMode ? 'text-tg-accent' : 'text-tg-accent'
-                    }`}
-                  />
-                  <span>
-                    {threadSelectionMode
-                      ? tr('退出多选会话', 'Exit chat selection')
-                      : tr('多选会话', 'Select chats')}
-                  </span>
-                </button>
-              )}
-
               {yieldClassicForOtp && onMarkAllChatsRead && (
                 <button
                   type="button"
@@ -1511,18 +1493,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAppMenuOpen(false);
-                  onSyncAll();
-                }}
-                className="w-full px-3 py-2 rounded-xl flex items-center gap-2.5 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-tg-accent ${syncingAll ? 'animate-spin' : ''}`} />
-                <span>{tr('立即同步全部邮箱', 'Sync All Mailboxes')}</span>
-              </button>
-
               {accounts.length === 0 && (
                 <button
                   type="button"
@@ -1539,29 +1509,104 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
               <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  triggerMicroFeedback(e.currentTarget, 'theme');
-                  onToggleTheme();
-                  setAppMenuOpen(false);
-                }}
-                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+              {/* 外观主题（日间 / 夜间 / 自动跟随系统）与界面语言（中 / EN）合并控制条 */}
+              <div
+                data-tg-menu-appearance-lang="1"
+                className="px-1.5 py-1 flex items-center gap-1.5"
               >
-                <span className="inline-flex items-center gap-2.5">
-                  {resolvedTheme === 'dark' ? (
-                    <Sun className="w-3.5 h-3.5 text-amber-400" />
-                  ) : (
-                    <Moon className="w-3.5 h-3.5 text-tg-accent" />
-                  )}
-                  <span>
-                    {resolvedTheme === 'dark' ? tr('切换日间模式', 'Light Mode') : tr('切换夜间模式', 'Dark Mode')}
-                  </span>
-                </span>
-                {sysFollowHint && (
-                  <span className="text-[10px] text-[#8e8e93]">{tr('自动', 'Auto')}</span>
-                )}
-              </button>
+                <div
+                  role="group"
+                  aria-label={tr('外观主题', 'Appearance')}
+                  className="flex-1 min-w-0 grid grid-cols-[1fr_1fr_1.28fr] p-0.5 rounded-[10px] bg-black/[0.045] dark:bg-white/[0.06] ring-1 ring-inset ring-black/[0.04] dark:ring-white/[0.06]"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={themeMode === 'light'}
+                    title={tr('浅色模式（日间）', 'Light Mode')}
+                    aria-label={tr('浅色模式（日间）', 'Light Mode')}
+                    onClick={(e) => {
+                      triggerMicroFeedback(e.currentTarget, 'theme');
+                      onSetThemeMode('light');
+                    }}
+                    className={`h-[26px] rounded-[8px] flex items-center justify-center transition-all cursor-pointer ${
+                      themeMode === 'light'
+                        ? 'bg-white dark:bg-white/[0.15] text-amber-500 dark:text-amber-400 shadow-[0_1px_2px_rgba(15,23,42,0.10)]'
+                        : 'text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-tg-text'
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={themeMode === 'dark'}
+                    title={tr('深色模式（夜间）', 'Dark Mode')}
+                    aria-label={tr('深色模式（夜间）', 'Dark Mode')}
+                    onClick={(e) => {
+                      triggerMicroFeedback(e.currentTarget, 'theme');
+                      onSetThemeMode('dark');
+                    }}
+                    className={`h-[26px] rounded-[8px] flex items-center justify-center transition-all cursor-pointer ${
+                      themeMode === 'dark'
+                        ? 'bg-white dark:bg-white/[0.15] text-tg-accent dark:text-tg-accent-soft shadow-[0_1px_2px_rgba(15,23,42,0.10)]'
+                        : 'text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-tg-text'
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={themeMode === 'system'}
+                    title={tr('跟随系统自动切换浅色/深色', 'Match System Appearance')}
+                    aria-label={tr('自动（跟随系统）', 'Auto (System)')}
+                    onClick={(e) => {
+                      triggerMicroFeedback(e.currentTarget, 'theme');
+                      onSetThemeMode('system');
+                    }}
+                    className={`h-[26px] rounded-[8px] flex items-center justify-center text-[11px] font-medium leading-none transition-all cursor-pointer ${
+                      themeMode === 'system'
+                        ? 'bg-white dark:bg-white/[0.15] text-[#1d1d1f] dark:text-white shadow-[0_1px_2px_rgba(15,23,42,0.10)]'
+                        : 'text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-tg-text'
+                    }`}
+                  >
+                    {tr('自动', 'Auto')}
+                  </button>
+                </div>
+
+                <div
+                  role="group"
+                  aria-label={tr('界面语言', 'Language')}
+                  className="shrink-0 grid grid-cols-2 w-[78px] p-0.5 rounded-[10px] bg-black/[0.045] dark:bg-white/[0.06] ring-1 ring-inset ring-black/[0.04] dark:ring-white/[0.06]"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={lang === 'zh'}
+                    title="简体中文"
+                    aria-label="简体中文"
+                    onClick={() => setLang('zh')}
+                    className={`h-[26px] rounded-[8px] flex items-center justify-center text-[11px] font-medium leading-none transition-all cursor-pointer ${
+                      lang === 'zh'
+                        ? 'bg-white dark:bg-white/[0.15] text-[#1d1d1f] dark:text-white shadow-[0_1px_2px_rgba(15,23,42,0.10)]'
+                        : 'text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-tg-text'
+                    }`}
+                  >
+                    中
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={lang === 'en'}
+                    title="English"
+                    aria-label="English"
+                    onClick={() => setLang('en')}
+                    className={`h-[26px] rounded-[8px] flex items-center justify-center text-[11px] font-medium leading-none transition-all cursor-pointer ${
+                      lang === 'en'
+                        ? 'bg-white dark:bg-white/[0.15] text-[#1d1d1f] dark:text-white shadow-[0_1px_2px_rgba(15,23,42,0.10)]'
+                        : 'text-[#6e6e73] dark:text-tg-muted hover:text-[#1d1d1f] dark:hover:text-tg-text'
+                    }`}
+                  >
+                    EN
+                  </button>
+                </div>
+              </div>
 
               <button
                 type="button"
@@ -1593,20 +1638,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  toggleLang();
-                  setAppMenuOpen(false);
-                }}
-                className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
-              >
-                <span>{tr('界面语言 (Language)', 'Language (界面语言)')}</span>
-                <span className="px-1.5 py-0.5 rounded-md bg-black/[0.06] dark:bg-white/[0.1] text-[10px] font-semibold">
-                  {isEn ? '中文' : 'EN'}
-                </span>
-              </button>
-
               <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
 
               {onOpenShareLinks && (
@@ -1620,23 +1651,6 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 >
                   <Link2 className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
                   <span>{tr('免密只读临时分享', 'Read-only Share Links')}</span>
-                </button>
-              )}
-
-              {onOpenShortcuts && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAppMenuOpen(false);
-                    onOpenShortcuts();
-                  }}
-                  className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2.5">
-                    <Keyboard className="w-3.5 h-3.5 text-[#6e6e73] dark:text-tg-muted" />
-                    <span>{tr('快捷键与搜索算子', 'Shortcuts & Operators')}</span>
-                  </span>
-                  <span className="text-[10px] font-mono text-[#8e8e93]">?</span>
                 </button>
               )}
 
@@ -1992,7 +2006,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                     </button>
                   </div>
 
-                  {hasAnyMailboxGroup && (
+                  {IS_LITE_EDITION && hasAnyMailboxGroup && (
                     <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
                       {[
                         { key: 'all', label: tr('全部', 'All') },
@@ -2205,42 +2219,46 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                                 {acc.unread_count > 99 ? '99+' : acc.unread_count}
                               </button>
                             )}
-                            <button
-                              type="button"
-                              data-alias-popover-anchor={acc.id}
-                              onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
-                              title={tr(
-                                '一键复制邮箱地址并开启接码待命',
-                                'Copy email & watch for OTP'
-                              )}
-                              aria-label={tr(
-                                '一键复制邮箱并开启接码待命',
-                                'Copy email & watch for OTP'
-                              )}
-                              className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
-                            >
-                              {copiedMailboxId === acc.id ? (
-                                <Check className="w-3 h-3 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              data-alias-popover-anchor={acc.id}
-                              onClick={(e) => handleToggleAliasPopover(e, acc)}
-                              title={tr(
-                                '生成子地址并开启接码待命',
-                                'Generate sub-address & watch for OTP'
-                              )}
-                              aria-label={tr(
-                                '生成子地址并开启接码待命',
-                                'Generate sub-address & watch for OTP'
-                              )}
-                              className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                            </button>
+                            {IS_LITE_EDITION && (
+                              <>
+                                <button
+                                  type="button"
+                                  data-alias-popover-anchor={acc.id}
+                                  onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
+                                  title={tr(
+                                    '一键复制邮箱地址并开启接码待命',
+                                    'Copy email & watch for OTP'
+                                  )}
+                                  aria-label={tr(
+                                    '一键复制邮箱并开启接码待命',
+                                    'Copy email & watch for OTP'
+                                  )}
+                                  className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                                >
+                                  {copiedMailboxId === acc.id ? (
+                                    <Check className="w-3 h-3 text-emerald-500" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-alias-popover-anchor={acc.id}
+                                  onClick={(e) => handleToggleAliasPopover(e, acc)}
+                                  title={tr(
+                                    '生成子地址并开启接码待命',
+                                    'Generate sub-address & watch for OTP'
+                                  )}
+                                  aria-label={tr(
+                                    '生成子地址并开启接码待命',
+                                    'Generate sub-address & watch for OTP'
+                                  )}
+                                  className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
                             {onEditAccount && !isErr && (
                               <button
                                 type="button"
@@ -2572,16 +2590,18 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
         </div>
       </div>
 
-      {aliasPopover && (
-        <MailAliasPopover
-          account={aliasPopover.account}
-          anchorRect={aliasPopover.rect}
-          onClose={() => setAliasPopover(null)}
-          onStarted={() => {
-            setAliasPopover(null);
-            setMailboxMenuOpen(false);
-          }}
-        />
+      {IS_LITE_EDITION && LazyMailAliasPopover && aliasPopover && (
+        <Suspense fallback={null}>
+          <LazyMailAliasPopover
+            account={aliasPopover.account}
+            anchorRect={aliasPopover.rect}
+            onClose={() => setAliasPopover(null)}
+            onStarted={() => {
+              setAliasPopover(null);
+              setMailboxMenuOpen(false);
+            }}
+          />
+        </Suspense>
       )}
 
       {!onOpenUpdates && (

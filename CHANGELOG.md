@@ -8,6 +8,28 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 
 ---
 
+## [v1.3.26] - 2026-12-31
+
+### 更新说明（简体中文）
+
+#### 新增与改进
+- **消息完整日期全局联动切换**：在经典联系人视图与 `/tg` 会话流中，点击任意一条消息的时间戳后，页面内所有消息时间戳将一并切换为完整年月日与时分（再次点击全部恢复为 `HH:mm`），并自动记住当前选择、跨标签页保持同步。
+- **精简 TeleMail 应用菜单并合并主题与语言切换**：从左上角菜单移出「立即同步全部邮箱」「快捷键与搜索算子」「多选会话」三项重复入口（仍可通过顶栏刷新、`?` / `⌘K` 与会话右键使用），并将浅色/深色/自动主题与中/英文切换合并为同一行分段控件，点击后即时生效且不关闭菜单。
+
+#### 问题修复
+- **修复 TeleMail 窄轨侧栏出现空白空缺**：左侧栏收起为图标窄轨时，邮箱连接异常提示卡片与「未读优先」分组标题同步收起垂直高度，不再在置顶分隔线与会话头像之间留出空白占位。
+
+### What's New (English)
+
+#### Added & Changed
+- **Synced Full-Date Timestamp Toggle**: Clicking any message timestamp in the classic contact view or `/tg` stream toggles all timestamps together between `HH:mm` and full date-time, remembers the choice, and syncs across tabs.
+- **Streamlined TeleMail App Menu & Combined Theme/Language Bar**: Removed redundant Sync All, Shortcuts, and Select Chats items from the menu, and merged Light/Dark/Auto theme with Chinese/English switching into one segmented row with live switching.
+
+#### Fixed
+- **Blank Gap in Collapsed TeleMail Mini-Rail**: Collapsed mailbox connection error cards and Unread-First section headers to zero height in the icon rail so no blank space appears below the pinned divider.
+
+---
+
 ## [v1.3.25] - 2026-12-31
 
 ### 更新说明（简体中文）
@@ -17,15 +39,16 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **设置中心重做与设置项检索**：将设置弹窗重组为 6 个结构化分类侧栏，支持关键词快速搜索并直达对应设置项。
 - **内置 LINUX DO（`@linux.do`）邮箱预设**：新增 `@linux.do` 域名自动识别、`mail.linux.do`（IMAP 993 / SMTP 465）默认配置及认证令牌快捷入口。
 - **应用内更新实时进度与取消下载**：升级弹窗改为单层聚焦视图，实时展示下载进度、速率、预计剩余时间与阶段状态，并支持随时中止下载。
-- **TeleMail 行动助手置顶与经典三栏精修**：行动助手 Bot 支持置顶/取消置顶并融入顶部置顶胶囊栏；经典三栏优化账号栏标识、范围筛选与状态圆点显示。
+- **经典三栏账号栏与列表精修**：优化账号栏标识与范围筛选显示，提升多账号切换与列表浏览辨识度。
 - **经典三栏联系人行内手风琴邮件子目录**：在经典三栏中栏的联系人视图中，支持在联系人行内单活展开往来邮件子列表，直接点选单封邮件、右键操作、分页加载更多，并随搜索与账号切换自动刷新。
 
 #### 问题修复
-- **修复搜索正则与交互边界问题**：限制复杂正则回溯风险，统一 ASCII 大小写匹配，修复 TeleMail 搜索缓存回填、快捷键 Enter/Esc、链接内高亮与隐私遮罩边界问题。
+- **修复 TeleMail 行动助手 Bot 无法取消置顶的问题**：将行动助手接入置顶状态管理与顶部置顶胶囊栏，支持正常取消置顶与重新置顶。
+- **修复侧栏账号状态圆点坍缩与壁纸描边异常**：修复账号状态圆点在窄布局下被挤压变形，以及同步脉动与壁纸描边环显示异常的问题。
+- **修复搜索正则扩展风险**：限制 SQLite 正则查询的复杂模式展开上限，降低复杂表达式导致的高开销风险。
 - **修复行动中心、日程提醒与双语显示缺陷**：改期修改日程开始时间后正确重置提醒状态；补齐待办快速输入法的组合态守卫；修复英文界面下优先级、RSVP 与稍后处理倒计时仍显示中文及改期备注未即时刷新的问题。
 - **修复 Cloudflare 入站去重附件安全与日程查询性能**：入站邮件改为先按 `remote_id` 判重再解析，并按独立子目录隔离附件避免失败清理误删；日程冲突检测改为按时间窗口过滤；纯入站账号 RSVP 跳过外发时返回明确提示。
 - **修复数据库迁移版本回写与重复 SSE 连接**：移除老库升级后版本号被回写为 v9 导致每次启动重跑迁移的问题；合并行动中心实时事件到主 `/api/events` 连接，避免单标签页维持双条 SSE 长连接。
-- **修复侧栏状态点、设置同步与更新进度竞态**：修复侧栏账号状态圆点坍缩与壁纸描边异常、设置开机自启动快照同步竞态，以及空闲配置刷新覆盖下载进度的问题。
 
 ### What's New (English)
 
@@ -34,15 +57,16 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **Redesigned Settings with Catalog Search**: Reorganized Settings into six structured sidebar sections with instant keyword search to jump directly to any option.
 - **Built-In LINUX DO (`@linux.do`) Preset**: Added automatic `@linux.do` provider detection with `mail.linux.do` (IMAP 993 / SMTP 465) defaults and direct auth-token links.
 - **Real-Time Update Progress & Download Cancellation**: Reworked the update modal into a single-layer focused view streaming live download progress, speed, ETA, and phase status with real download cancellation.
-- **Action Bot Pinning & Classic Sidebar Refinement**: Added pin/unpin controls and pinned-strip integration for the `/tg` Action Assistant bot, and refined classic sidebar account badges, scope filters, and status dots.
+- **Classic Sidebar Account Rail & Scope Refinement**: Refined classic sidebar account badges and scope filters to improve multi-account clarity.
 - **Inline Accordion Mail Sublist in Classic Contacts**: Expand a contact's messages inline in the classic middle pane (auto-collapsing the previous one) to open individual emails, use context menus, load more pages, and sync with filters.
 
 #### Fixed
-- **Search Regex Guard & Interaction Edge Cases**: Guarded against RE2 regex expansion issues, aligned ASCII case folding, and fixed `/tg` search cache hydration, Enter/Esc handling, in-link highlighting, and privacy masking.
+- **Action Assistant Bot Unpinning**: Connected the `/tg` Action Assistant bot to pin state management and the top pinned strip so it can be unpinned and re-pinned normally.
+- **Sidebar Status Dots & Wallpaper Rings**: Fixed collapsed sidebar account status dots, syncing pulse alignment, and wallpaper border rings.
+- **Search Regex Expansion Guard**: Bounded SQLite regexp compilation against costly RE2 NFA expansion patterns.
 - **Action Center, Rescheduled Reminders & i18n**: Reset `reminded_at` on event reschedule, added IME guards for quick task input, fixed hardcoded Chinese priority/RSVP/snooze labels in English UI, and updated snooze notes immediately.
 - **Cloudflare Inbound Dedup & Calendar Window**: Checked `remote_id` before parsing with isolated per-message attachment dirs on Cloudflare inbound, bounded conflict queries by time window, and returned a notice when RSVP reply is skipped.
 - **Migration Version Drift & Duplicate SSE Stream**: Stopped resetting upgraded databases back to schema v9 on startup, and routed `actions_changed` through the primary `/api/events` stream instead of opening a second EventSource per tab.
-- **Sidebar Status Dots, Settings Sync & Updater Races**: Fixed collapsed sidebar status dots and wallpaper rings, persisted settings snapshot sync races, and stale idle status overwriting active download progress.
 
 ---
 

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 )
@@ -197,16 +198,20 @@ func (s *Server) handleBotAirlockWaitOTP(w http.ResponseWriter, r *http.Request)
 	}
 
 	if len(items) == 0 && waitDur > 0 {
-		burstDur := waitDur + 15*time.Second
-		// 无论是否带 to 过滤，Burst 激活都必须经过同一 5s 冷却节流，防止任意子 Bot 通过无 to 请求持续拉满全库账号
-		if s.manager != nil && s.shouldTriggerBotSyncAll(time.Now()) {
-			if toEmail != "" {
-				// 精准定向唤醒匹配邮箱或 Catch-All 候选账号
-				s.manager.ActivateOTPBurstForRecipient(toEmail, burstDur)
-			} else {
-				s.manager.TriggerSyncAll()
-				s.manager.ActivateOTPBurstForRecipient("", burstDur)
+		if config.IsLite {
+			burstDur := waitDur + 15*time.Second
+			// 无论是否带 to 过滤，Burst 激活都必须经过同一 5s 冷却节流，防止任意子 Bot 通过无 to 请求持续拉满全库账号
+			if s.manager != nil && s.shouldTriggerBotSyncAll(time.Now()) {
+				if toEmail != "" {
+					// 精准定向唤醒匹配邮箱或 Catch-All 候选账号
+					s.manager.ActivateOTPBurstForRecipient(toEmail, burstDur)
+				} else {
+					s.manager.TriggerSyncAll()
+					s.manager.ActivateOTPBurstForRecipient("", burstDur)
+				}
 			}
+		} else {
+			s.triggerBotSyncAllThrottled()
 		}
 		if s.hub != nil {
 			ch, unsubscribe := s.hub.Subscribe()

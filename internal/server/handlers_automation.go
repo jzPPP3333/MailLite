@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/store"
 )
 
@@ -172,8 +173,12 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 
 	if len(items) == 0 && waitDur > 0 {
 		if s.manager != nil && s.shouldTriggerBotSyncAll(time.Now()) {
-			// 精准唤醒匹配收件人或 Catch-All 候选账号的 OTP 突发热窗，避免全库惊群同步；同样受 5s 冷却节流约束
-			s.manager.ActivateOTPBurstForRecipient(toEmail, waitDur+15*time.Second)
+			if config.IsLite {
+				// OnlyIn 轨道：精准唤醒匹配收件人或 Catch-All 候选账号的 OTP 突发热窗
+				s.manager.ActivateOTPBurstForRecipient(toEmail, waitDur+15*time.Second)
+			} else {
+				s.manager.TriggerSyncAll()
+			}
 		}
 		ch, unsubscribe := s.hub.Subscribe()
 		defer unsubscribe()

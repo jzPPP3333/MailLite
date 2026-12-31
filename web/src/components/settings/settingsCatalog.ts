@@ -1,6 +1,5 @@
-const IS_LITE_BUILD: boolean = Boolean(
-  import.meta.env && import.meta.env.VITE_EDITION === 'lite'
-);
+const IS_LITE_BUILD: boolean =
+  typeof import.meta.env !== 'undefined' && import.meta.env.VITE_EDITION === 'lite';
 
 export type SettingsSectionId =
   | 'general'
@@ -27,10 +26,10 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItemMeta[] = [
     labelEn: 'General',
     descZh: IS_LITE_BUILD
       ? '语言、主题、桌面行为、剪贴板清理与同步心跳'
-      : '语言、主题、桌面行为、外文翻译、剪贴板清理与同步心跳',
+      : '语言、主题、桌面行为、外文翻译与同步心跳',
     descEn: IS_LITE_BUILD
       ? 'Language, theme, desktop behavior, clipboard & IMAP sync'
-      : 'Language, theme, desktop behavior, translation, clipboard & IMAP sync',
+      : 'Language, theme, desktop behavior, translation & IMAP sync',
   },
   {
     id: 'appearance',
@@ -39,10 +38,10 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItemMeta[] = [
     labelEn: 'Appearance',
     descZh: IS_LITE_BUILD
       ? '界面视图切换、背景壁纸、分栏排版与阅读显示尺寸'
-      : '界面视图切换、背景壁纸、分栏排版、空态陪伴与阅读显示尺寸',
+      : '背景壁纸、分栏排版、空态陪伴与阅读显示尺寸',
     descEn: IS_LITE_BUILD
       ? 'View mode, wallpaper, layout seams & reading sizes'
-      : 'View mode, wallpaper, layout seams, empty stage & reading sizes',
+      : 'Wallpaper, layout seams, empty stage & reading sizes',
   },
   {
     id: 'notifications',
@@ -152,26 +151,32 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     descEn: 'Configure IMAP keepalive interval and Spam/Junk checks',
     keywords: ['imap', 'idle', '心跳', '保活', '垃圾箱', 'spam', 'sync', '同步'],
   },
-  {
-    id: 'view-mode',
-    section: 'appearance',
-    anchorId: 'settings-appearance-view',
-    titleZh: '界面视图切换（TeleMail 对话 / 经典三栏）',
-    titleEn: 'View Mode (TeleMail / Classic 3-Pane)',
-    descZh: '在 TeleMail 对话视图与经典三栏视图之间即时切换',
-    descEn: 'Switch between TeleMail chat view and Classic 3-pane view',
-    keywords: ['视图', '切换', '三栏', '经典', '对话', 'telmail', 'view', 'mode', 'classic', 'pane'],
-  },
-  {
-    id: 'clipboard-clear',
-    section: 'general',
-    anchorId: 'settings-general-clipboard',
-    titleZh: '自动复制验证码后清空剪贴板',
-    titleEn: 'Clipboard Cleanup',
-    descZh: '设置验证码复制后自动清空剪贴板的倒计时（30 / 60 / 90 秒或不自动清空）',
-    descEn: 'Configure auto clipboard clear delay after copying OTP',
-    keywords: ['剪贴板', '清空', '验证码', '自动复制', 'clipboard', 'clear', 'otp', 'clipboard_clear_sec'],
-  },
+  ...(IS_LITE_BUILD
+    ? [
+        {
+          id: 'view-mode',
+          section: 'appearance' as const,
+          anchorId: 'settings-appearance-view',
+          titleZh: '界面视图切换（TeleMail 对话 / 经典三栏）',
+          titleEn: 'View Mode (TeleMail / Classic 3-Pane)',
+          descZh: '在 TeleMail 对话视图与经典三栏视图之间即时切换',
+          descEn: 'Switch between TeleMail chat view and Classic 3-pane view',
+          keywords: ['视图', '切换', '三栏', '经典', '对话', 'telmail', 'view', 'mode', 'classic', 'pane'],
+          liteOnly: true,
+        },
+        {
+          id: 'clipboard-clear',
+          section: 'general' as const,
+          anchorId: 'settings-general-clipboard',
+          titleZh: '自动复制验证码后清空剪贴板',
+          titleEn: 'Clipboard Cleanup',
+          descZh: '设置验证码复制后自动清空剪贴板的倒计时（30 / 60 / 90 秒或不自动清空）',
+          descEn: 'Configure auto clipboard clear delay after copying OTP',
+          keywords: ['剪贴板', '清空', '验证码', '自动复制', 'clipboard', 'clear', 'otp', 'clipboard_clear_sec'],
+          liteOnly: true,
+        },
+      ]
+    : []),
   {
     id: 'wallpaper',
     section: 'appearance',
