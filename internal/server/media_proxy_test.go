@@ -1,3 +1,5 @@
+//go:build !lite
+
 package server
 
 import (
@@ -500,4 +502,57 @@ func jsonInt64(v int64) string {
 		v /= 10
 	}
 	return string(buf[i:])
+}
+
+func TestMediaContainsImageURLStyleAndUnclosedCSS(t *testing.T) {
+	html := `<html><head><style>body { background-image: url("https://tracker.example/pixel.png"); }</style></head><body>x</body></html>`
+	if !messageContainsImageURL(html, "https://tracker.example/pixel.png") {
+		t.Fatalf("<style> 中的 url() 应被识别为图片引用")
+	}
+	if got := extractCSSURLsForMatch(`a { background: url(https://x.example/a.png); b { c: url(`); len(got) != 1 || got[0] != "https://x.example/a.png" {
+		t.Fatalf("未闭合 url( 不应把残余样式当成 URL，got=%v", got)
+	}
+	if got := messageContainsImageURL(`<style>body{background:url(https://x.example/a.png)}</style>`, "https://evil.example/other.png"); got {
+		t.Fatalf("不应误匹配其他 URL")
+	}
+}
+
+func TestUnsignedProxyImageAuthorizationRule(t *testing.T) {
+	srv, st := newBackupTestServer(t, false)
+	srv.cfg.RequireAuth = false
+	cfg, err := st.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AllowLAN = true
+	cfg.AccessPIN = ""
+	cfg.TOTPEnabled = false
+	cfg.TOTPSecret = ""
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(remote string, headers map[string]string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/media/proxy-image?url=https://x.example/a.png", nil)
+		r.RemoteAddr = remote
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+	if !srv.isUnsignedProxyImageAuthorized(mk("192.168.1.20:5555", nil)) {
+		t.Fatalf("LAN 免密模式应放行无签名图片代理")
+	}
+	if srv.isUnsignedProxyImageAuthorized(mk("192.168.1.20:5555", map[string]string{"X-Forwarded-For": "1.2.3.4"})) {
+		t.Fatalf("带反向代理头的请求不应按 LAN 免密放行")
+	}
+	if !srv.isUnsignedProxyImageAuthorized(mk("127.0.0.1:5555", nil)) {
+		t.Fatalf("回环地址始终应放行")
+	}
+	cfg.AccessPIN = "1234"
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if srv.isUnsignedProxyImageAuthorized(mk("192.168.1.20:5555", nil)) {
+		t.Fatalf("设置访问 PIN 后 LAN 免密应关闭")
+	}
 }

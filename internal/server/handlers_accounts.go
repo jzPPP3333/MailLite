@@ -862,6 +862,54 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// handleAccountOTPBurst 为指定账号手动激活 OTP 突发热窗，加速垃圾箱探活与 IDLE 心跳感知验证码到达
+func (s *Server) handleAccountOTPBurst(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的账号 ID")
+		return
+	}
+	if !s.requireRemoteAdminAuth(w, r, "激活接码快巡") {
+		return
+	}
+	var req struct {
+		DurationSec int `json:"duration_sec,omitempty"`
+	}
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, true, "请求参数格式错误") {
+		return
+	}
+	const (
+		defaultBurstSec = 90
+		minBurstSec     = 15
+		maxBurstSec     = 180
+	)
+	durSec := defaultBurstSec
+	if req.DurationSec > 0 {
+		durSec = req.DurationSec
+		if durSec < minBurstSec {
+			durSec = minBurstSec
+		} else if durSec > maxBurstSec {
+			durSec = maxBurstSec
+		}
+	}
+	acc, gErr := s.store.GetAccount(id)
+	if gErr != nil || acc == nil {
+		writeError(w, http.StatusNotFound, "账号不存在")
+		return
+	}
+	dur := time.Duration(durSec) * time.Second
+	activated := false
+	if s.manager != nil {
+		activated = s.manager.ActivateOTPBurst(id, dur)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"account_id":   id,
+		"duration_sec": int(dur.Seconds()),
+		"activated":    activated,
+	})
+}
+
 func applyPresetDefaults(ctx context.Context, in *store.AccountInput) {
 	preset := mail.InferPreset(in.Email)
 	inHost := strings.TrimSpace(in.IMAPHost)

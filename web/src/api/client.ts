@@ -241,6 +241,38 @@ export interface BackupExportResponse {
   backup_data: string;
 }
 
+export interface OTPDiagnosisDetail {
+  otp_code: string;
+  verify_url: string;
+  ttl_sec: number;
+  effective_ttl_sec: number;
+  from_domain: string;
+  platform: string;
+  matched_tier: string;
+  cleaned_length: number;
+  excluded_tokens: string[];
+}
+
+export interface MessageOTPDiagnosisResponse {
+  ok: boolean;
+  message_id: number;
+  account_email: string;
+  to_address: string;
+  from_address: string;
+  stored_otp_code: string;
+  stored_verify_url: string;
+  elapsed_us: number;
+  diagnosis: OTPDiagnosisDetail;
+}
+
+export interface PlaintextAccountsExportResponse {
+  ok: boolean;
+  filename: string;
+  format: string;
+  account_count: number;
+  content: string;
+}
+
 export interface BackupImportAccountPreview {
   email: string;
   display_name?: string;
@@ -658,6 +690,8 @@ export interface SystemSettings {
   has_cf_inbound_secret?: boolean;
   cf_inbound_account_id?: number;
   has_calendar_feed_token?: boolean;
+  account_groups?: Record<string, string>;
+  clipboard_clear_sec?: number;
 }
 
 export interface TaskItem {
@@ -976,6 +1010,9 @@ export const api = {
     request<MessageDetail>(`/api/messages/${id}?mark_read=${markRead ? '1' : '0'}`),
 
   getRawMessageUrl: (id: number) => `/api/messages/${id}/raw`,
+
+  diagnoseMessageOTP: (id: number) =>
+    request<MessageOTPDiagnosisResponse>(`/api/messages/${id}/otp-diagnose`),
 
   snoozeMessage: (id: number, untilUnix: number, note?: string) =>
     request<{ ok: boolean; message: MessageSummary }>(`/api/messages/${id}/snooze`, {
@@ -1475,6 +1512,16 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  exportAccountsPlaintext: (payload: {
+    account_ids?: number[];
+    auth_pin?: string;
+    totp_code?: string;
+  }) =>
+    request<PlaintextAccountsExportResponse>('/api/accounts/backup/export-plaintext', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   importAccountsBackup: (payload: {
     backup_data: string;
     passphrase: string;
@@ -1618,6 +1665,17 @@ export const api = {
 
   syncAccount: (id: number) =>
     request<{ ok: boolean }>(`/api/accounts/${id}/sync`, { method: 'POST' }),
+
+  activateAccountOTPBurst: (id: number, durationSec = 90) =>
+    request<{
+      ok: boolean;
+      account_id: number;
+      duration_sec: number;
+      activated: boolean;
+    }>(`/api/accounts/${id}/otp-burst`, {
+      method: 'POST',
+      body: JSON.stringify({ duration_sec: durationSec }),
+    }),
 
   syncAccountFull: (id: number) =>
     request<Account>(`/api/accounts/${id}/sync-full`, { method: 'POST' }),
@@ -1867,7 +1925,8 @@ export const api = {
     return request<DiagnosticLogBundle>(`/api/system/diagnostics/log${suffix}`);
   },
 
-  getUpdateConfig: () => request<UpdateConfigInfo>('/api/system/update/config'),
+  getUpdateConfig: (signal?: AbortSignal) =>
+    request<UpdateConfigInfo>('/api/system/update/config', { signal, redirect: 'error' }),
 
   getUpdateProgress: () => request<UpdateProgressInfo>('/api/system/update/progress'),
 
@@ -1883,9 +1942,14 @@ export const api = {
 
   checkSystemUpdate: async (
     sourceId?: string,
-    _options?: { locale?: 'zh' | 'en' }
+    options?: {
+      locale?: 'zh' | 'en';
+      signal?: AbortSignal;
+      runtime?: SystemVersionInfo;
+    }
   ): Promise<ReleaseCheckInfo> => {
     return request<ReleaseCheckInfo>('/api/system/update/check', {
+      signal: options?.signal,
       method: 'POST',
       body: JSON.stringify(sourceId ? { source_id: sourceId } : {}),
     });

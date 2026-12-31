@@ -37,6 +37,320 @@ func TestFilterAndSortMissingUIDs(t *testing.T) {
 	}
 }
 
+func isStoreCommand(command string) bool {
+	return strings.HasPrefix(command, "STORE ") || strings.HasPrefix(command, "UID STORE ")
+}
+
+func TestStrictReadonlyNeverStoresFlags(t *testing.T) {
+	var stores atomic.Int32
+	client, rawConn := dialMockIMAPSession(t, func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1] STORE spy ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			parts := strings.SplitN(sc.Text(), " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, command := parts[0], strings.ToUpper(parts[1])
+			if isStoreCommand(command) {
+				stores.Add(1)
+			}
+			_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+		}
+	})
+	defer client.Close()
+	mgr := &Manager{workers: make(map[int64]*AccountWorker)}
+	mgr.SetStrictReadonly(true)
+	wk := newAccountWorker(1, nil, nil, "", nil)
+	wk.manager = mgr
+	mgr.workers[1] = wk
+	mgr.QueueFlagUpdate([]store.MessageFlagTarget{{AccountID: 1, Mailbox: "INBOX", UID: 42}}, imap.FlagSeen, true)
+	if _, err := wk.flushFlagMutations(context.Background(), client, rawConn); err != nil {
+		t.Fatalf("严格只读清理 Flag 队列不应失败: %v", err)
+	}
+	if wk.hasPendingFlagOps() {
+		t.Fatal("严格只读下 Flag 队列不应保留待回写项")
+	}
+	if stores.Load() != 0 {
+		t.Fatalf("严格只读下不应发出 STORE，实际 %d 次", stores.Load())
+	}
+}
+
+func TestStrictReadonlyNoReplayAfterRestart(t *testing.T) {
+	first := &Manager{workers: make(map[int64]*AccountWorker)}
+	firstWorker := newAccountWorker(1, nil, nil, "", nil)
+	firstWorker.manager = first
+	first.workers[1] = firstWorker
+	first.SetStrictReadonly(false)
+	first.QueueFlagUpdate([]store.MessageFlagTarget{{AccountID: 1, Mailbox: "INBOX", UID: 99}}, imap.FlagFlagged, true)
+
+	var stores atomic.Int32
+	client, rawConn := dialMockIMAPSession(t, func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1] restart STORE spy ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			parts := strings.SplitN(sc.Text(), " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, command := parts[0], strings.ToUpper(parts[1])
+			if isStoreCommand(command) {
+				stores.Add(1)
+			}
+			_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+		}
+	})
+	defer client.Close()
+	restarted := &Manager{workers: make(map[int64]*AccountWorker)}
+	restarted.SetStrictReadonly(true)
+	restartedWorker := newAccountWorker(1, nil, nil, "", nil)
+	restartedWorker.manager = restarted
+	restarted.workers[1] = restartedWorker
+	// Simulate a queue item that existed before process restart and was loaded
+	// into the new worker before strict readonly policy was applied.
+	restartedWorker.flagOps = []flagMutation{{mailbox: "INBOX", uid: 99, flag: imap.FlagFlagged, add: true}}
+	if _, err := restartedWorker.flushFlagMutations(context.Background(), client, rawConn); err != nil {
+		t.Fatalf("重启后的严格只读会话不应回放 Flag: %v", err)
+	}
+	if restartedWorker.hasPendingFlagOps() {
+		t.Fatal("重启后的严格只读会话不应有待回放 Flag")
+	}
+	if stores.Load() != 0 {
+		t.Fatalf("重启后的严格只读会话不应发出 STORE，实际 %d 次", stores.Load())
+	}
+}
+
+func TestWritableModeSpyCapturesUIDStore(t *testing.T) {
+	var stores atomic.Int32
+	var uidStores atomic.Int32
+	client, rawConn := dialMockIMAPSession(t, func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1] writable STORE spy ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			parts := strings.SplitN(sc.Text(), " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, command := parts[0], strings.ToUpper(parts[1])
+			if isStoreCommand(command) {
+				stores.Add(1)
+			}
+			if strings.HasPrefix(command, "UID STORE ") {
+				uidStores.Add(1)
+			}
+			_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+		}
+	})
+	defer client.Close()
+	mgr := &Manager{workers: make(map[int64]*AccountWorker)}
+	mgr.SetStrictReadonly(false)
+	wk := newAccountWorker(1, nil, nil, "", nil)
+	wk.manager = mgr
+	mgr.workers[1] = wk
+	mgr.QueueFlagUpdate([]store.MessageFlagTarget{{AccountID: 1, Mailbox: "INBOX", UID: 42}}, imap.FlagSeen, true)
+	if _, err := wk.flushFlagMutations(context.Background(), client, rawConn); err != nil {
+		t.Fatalf("可写模式 Flag 回写失败: %v", err)
+	}
+	if stores.Load() != 1 {
+		t.Fatalf("spy 应捕获 1 次 UID STORE，实际 %d 次", stores.Load())
+	}
+	if uidStores.Load() != 1 {
+		t.Fatalf("可写模式应发送 UID STORE，实际 %d 次", uidStores.Load())
+	}
+}
+
+func TestReadonlySelectInbox(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "readonly_select.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+	acc, err := st.CreateAccount(store.AccountInput{Email: "readonly@example.com", Provider: "custom", IMAPHost: "127.0.0.1", Password: "secret123456"})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	var commands []string
+	var commandMu sync.Mutex
+	client, rawConn := dialMockIMAPSession(t, func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1] select spy ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			parts := strings.SplitN(sc.Text(), " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, rest := parts[0], parts[1]
+			commandMu.Lock()
+			commands = append(commands, strings.ToUpper(rest))
+			commandMu.Unlock()
+			upper := strings.ToUpper(rest)
+			if strings.HasPrefix(upper, "EXAMINE ") {
+				_, _ = fmt.Fprintf(conn, "* 0 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 1] ok\r\n%s OK [READ-ONLY] completed\r\n", tag)
+			} else {
+				_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+			}
+		}
+	})
+	defer client.Close()
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	mgrRO := &Manager{}
+	mgrRO.SetStrictReadonly(true)
+	wk.manager = mgrRO
+	if _, err := wk.syncSentFolder(context.Background(), client, rawConn, acc, "Sent"); err != nil {
+		t.Fatalf("Sent 同步切回 INBOX 失败: %v", err)
+	}
+	commandMu.Lock()
+	observedCommands := append([]string(nil), commands...)
+	commandMu.Unlock()
+	var sawSent, sawInbox bool
+	for _, command := range observedCommands {
+		if strings.HasPrefix(command, "EXAMINE \"SENT\"") || strings.HasPrefix(command, "EXAMINE SENT") {
+			sawSent = true
+		}
+		if strings.HasPrefix(command, "EXAMINE \"INBOX\"") || strings.HasPrefix(command, "EXAMINE INBOX") {
+			sawInbox = true
+		}
+		if strings.HasPrefix(command, "SELECT ") {
+			t.Fatalf("严格只读下不应发送 SELECT: %q", command)
+		}
+	}
+	if !sawSent || !sawInbox {
+		t.Fatalf("未观察到 Sent 与切回 INBOX 的 EXAMINE，commands=%v", observedCommands)
+	}
+}
+
+func TestFlagReconcileMergesRemoteSeen(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "reconcile.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+	acc, err := st.CreateAccount(store.AccountInput{Email: "reconcile@example.com", Provider: "custom", IMAPHost: "127.0.0.1", Password: "secret123456", Enabled: func() *bool { v := false; return &v }()})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	messageID, _, err := st.SaveMessage(store.MessageInsert{AccountID: acc.ID, Mailbox: "INBOX", UID: 7, MessageID: "<flag@example.com>", Subject: "flags", FromAddress: "sender@example.com", ToAddress: acc.Email, ReceivedAt: time.Now(), IsRead: false})
+	if err != nil {
+		t.Fatalf("SaveMessage 失败: %v", err)
+	}
+
+	client, rawConn := dialMockIMAPSession(t, func(conn net.Conn) {
+		_, _ = fmt.Fprintf(conn, "* OK [CAPABILITY IMAP4rev1] flags mock ready\r\n")
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			parts := strings.SplitN(sc.Text(), " ", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			tag, command := parts[0], strings.ToUpper(parts[1])
+			if strings.HasPrefix(command, "UID FETCH ") {
+				_, _ = fmt.Fprintf(conn, "* 1 FETCH (UID 7 FLAGS (\\Seen \\Flagged))\r\n%s OK UID FETCH completed\r\n", tag)
+			} else {
+				_, _ = fmt.Fprintf(conn, "%s OK completed\r\n", tag)
+			}
+		}
+	})
+	defer client.Close()
+	wk := newAccountWorker(acc.ID, st, notify.NewHub(), dir, nil)
+	if err := wk.reconcileRemoteFlags(context.Background(), client, rawConn, acc.ID); err != nil {
+		t.Fatalf("Flag 对账失败: %v", err)
+	}
+	detail, err := st.GetMessage(messageID)
+	if err != nil {
+		t.Fatalf("GetMessage 失败: %v", err)
+	}
+	if !detail.IsRead || !detail.IsStarred {
+		t.Fatalf("远端 Seen/Flagged 未合并到本地: read=%v starred=%v", detail.IsRead, detail.IsStarred)
+	}
+	if _, err := st.SetMessagesRead([]int64{messageID}, false); err != nil {
+		t.Fatalf("设置本地未读失败: %v", err)
+	}
+	if _, err := st.SetMessagesStarred([]int64{messageID}, false); err != nil {
+		t.Fatalf("设置本地取消星标失败: %v", err)
+	}
+	wk.mu.Lock()
+	wk.lastFlagReconcile = time.Time{}
+	wk.mu.Unlock()
+	if err := wk.reconcileRemoteFlags(context.Background(), client, rawConn, acc.ID); err != nil {
+		t.Fatalf("重复 Flag 对账失败: %v", err)
+	}
+	detail, err = st.GetMessage(messageID)
+	if err != nil {
+		t.Fatalf("重复对账后 GetMessage 失败: %v", err)
+	}
+	if detail.IsRead || detail.IsStarred {
+		t.Fatal("远端未发生真实变更时，不应覆盖本地显式未读/取消星标操作")
+	}
+}
+
+func TestFlagReconcileSnapshotBoundedAcrossNewUIDRounds(t *testing.T) {
+	wk := newAccountWorker(1, nil, nil, "", nil)
+	for round := uint32(0); round < 5; round++ {
+		visible := make(map[uint32]store.MessageSummary, flagReconcileLimit)
+		for uid := round*flagReconcileLimit + 1; uid <= (round+1)*flagReconcileLimit; uid++ {
+			visible[uid] = store.MessageSummary{UID: uid}
+			wk.remoteFlagSnapshot[uid] = remoteSeenBit
+		}
+		wk.pruneRemoteFlagSnapshot(visible)
+		if got := len(wk.remoteFlagSnapshot); got > flagReconcileLimit {
+			t.Fatalf("第 %d 轮对账快照无界增长: got=%d, limit=%d", round, got, flagReconcileLimit)
+		}
+		for uid := range wk.remoteFlagSnapshot {
+			if _, ok := visible[uid]; !ok {
+				t.Fatalf("第 %d 轮快照残留窗口外 UID=%d", round, uid)
+			}
+		}
+	}
+}
+
+func TestSyncStatsCounters(t *testing.T) {
+	dir := t.TempDir()
+	vault, err := crypto.NewVaultFromDir(dir, true)
+	if err != nil {
+		t.Fatalf("NewVaultFromDir 失败: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "stats.db"), vault)
+	if err != nil {
+		t.Fatalf("store.Open 失败: %v", err)
+	}
+	defer st.Close()
+	acc, err := st.CreateAccount(store.AccountInput{Email: "stats@example.com", Provider: "custom", IMAPHost: "127.0.0.1", Password: "secret123456"})
+	if err != nil {
+		t.Fatalf("CreateAccount 失败: %v", err)
+	}
+	mgr := NewManager(st, notify.NewHub(), dir)
+	mgr.recordIdleHit(acc.ID)
+	mgr.recordIdleHit(acc.ID)
+	mgr.recordSyncResult(acc.ID, 12*time.Millisecond, errors.New("temporary sync failure"))
+	stats := mgr.Stats()
+	if len(stats) != 1 || stats[0].AccountID != acc.ID || stats[0].IdleHits != 2 || stats[0].ConsecutiveFailures != 1 || stats[0].LastErrorKind != "sync" {
+		t.Fatalf("同步指标快照异常: %#v", stats)
+	}
+	if stats[0].LastSyncDurationMs != 0 {
+		t.Fatalf("连接失败时不应把连接存活时长写入同步耗时: %#v", stats[0])
+	}
+	mgr.recordSyncHeartbeat(acc.ID, 37*time.Millisecond)
+	stats = mgr.Stats()
+	if stats[0].ConsecutiveFailures != 0 || stats[0].LastErrorKind != "" || stats[0].LastSyncAt == "" || stats[0].LastSyncDurationMs != 37 {
+		t.Fatalf("成功同步未清零或更新指标: %#v", stats[0])
+	}
+	mgr.recordSyncResult(acc.ID, time.Hour, nil)
+	stats = mgr.Stats()
+	if stats[0].LastSyncDurationMs != 37 {
+		t.Fatalf("长连接存活时长覆盖了同步耗时: %#v", stats[0])
+	}
+}
+
 func TestNextHistoryWindowHighSlidingCoverage(t *testing.T) {
 	total := uint32(3205)
 	covered := make([]bool, total+1)
@@ -1640,6 +1954,8 @@ func (q *recordingGraphFlagQueue) EnqueueFlagUpdate(targets []store.MessageFlagT
 func TestQueueFlagUpdateGraphGuardAndZeroUID(t *testing.T) {
 	wk := newAccountWorker(1, nil, nil, "", nil)
 	m := &Manager{workers: map[int64]*AccountWorker{1: wk}}
+	m.SetStrictReadonly(false)
+	wk.manager = m
 	hook := &recordingGraphFlagQueue{}
 	m.SetGraphFlagQueue(hook)
 

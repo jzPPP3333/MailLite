@@ -38,18 +38,15 @@ func (s *Server) authenticateBotRequest(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("鉴权失败过多，请 %d 分钟后再试", int(wait.Minutes())+1))
 		return store.AgentBot{}, false
 	}
-	rawTok := extractBotHeaderToken(r)
-	if rawTok == "" {
-		if strings.TrimSpace(r.URL.Query().Get("token")) != "" {
-			writeError(w, http.StatusUnauthorized, "禁止在 URL 查询参数中传递子 Bot 令牌，请通过 Authorization: Bearer mhb_... 或 X-Bot-Token 请求头传递以免泄露于访问日志")
-			return store.AgentBot{}, false
-		}
-		s.recordAuthFailure(ip, "bot:empty")
-		writeError(w, http.StatusUnauthorized, "缺少子 Bot 令牌（请通过 Authorization: Bearer mhb_... 或 X-Bot-Token 请求头传递）")
+	if queryToken := strings.TrimSpace(r.URL.Query().Get("token")); queryToken != "" {
+		s.recordAuthFailure(ip, "bot-query:"+queryToken)
+		writeError(w, http.StatusUnauthorized, "禁止在 URL 查询参数中传递子 Bot 令牌，请通过 Authorization: Bearer mhb_... 或 X-Bot-Token 请求头传递以免泄露于访问日志")
 		return store.AgentBot{}, false
 	}
-	if strings.TrimSpace(r.URL.Query().Get("token")) != "" {
-		writeError(w, http.StatusBadRequest, "禁止在 URL 查询参数中携带 token，请仅通过 Authorization: Bearer 或 X-Bot-Token 请求头传递子 Bot 令牌")
+	rawTok := extractBotHeaderToken(r)
+	if rawTok == "" {
+		s.recordAuthFailure(ip, "bot:empty")
+		writeError(w, http.StatusUnauthorized, "缺少子 Bot 令牌（请通过 Authorization: Bearer mhb_... 或 X-Bot-Token 请求头传递）")
 		return store.AgentBot{}, false
 	}
 	bot, err := s.store.AuthenticateAgentBot(rawTok)
@@ -200,7 +197,17 @@ func (s *Server) handleBotAirlockWaitOTP(w http.ResponseWriter, r *http.Request)
 	}
 
 	if len(items) == 0 && waitDur > 0 {
-		s.triggerBotSyncAllThrottled()
+		burstDur := waitDur + 15*time.Second
+		// 无论是否带 to 过滤，Burst 激活都必须经过同一 5s 冷却节流，防止任意子 Bot 通过无 to 请求持续拉满全库账号
+		if s.manager != nil && s.shouldTriggerBotSyncAll(time.Now()) {
+			if toEmail != "" {
+				// 精准定向唤醒匹配邮箱或 Catch-All 候选账号
+				s.manager.ActivateOTPBurstForRecipient(toEmail, burstDur)
+			} else {
+				s.manager.TriggerSyncAll()
+				s.manager.ActivateOTPBurstForRecipient("", burstDur)
+			}
+		}
 		if s.hub != nil {
 			ch, unsubscribe := s.hub.Subscribe()
 			defer unsubscribe()
@@ -1117,10 +1124,10 @@ func (s *Server) buildHelpCardResponse(accountID int64, cardID, mode, editedAt s
 
 func (s *Server) buildNewBotStep1Response(cardID, mode, editedAt string, tr func(string, string) string) map[string]any {
 	return map[string]any{
-		"ok":          true,
-		"mode":        mode,
-		"next_wizard": "newbot_name",
-		"wizard_hint": tr("第 1/3 步：输入新子 Bot 显示名称（如 Claude Code 注册助手），输入 /cancel 取消...", "Step 1/3: Enter display name for your new sub-bot (or /cancel)..."),
+		"ok":           true,
+		"mode":         mode,
+		"next_wizard":  "newbot_name",
+		"wizard_hint":  tr("第 1/3 步：输入新子 Bot 显示名称（如 Claude Code 注册助手），输入 /cancel 取消...", "Step 1/3: Enter display name for your new sub-bot (or /cancel)..."),
 		"wizard_draft": map[string]string{},
 		"card": botInteractCard{
 			ID:       cardID,
@@ -1521,8 +1528,8 @@ func (s *Server) buildBotAuditCardResponse(botID int64, cardID, mode, editedAt s
 		backCB = fmt.Sprintf("bot:view:%d", botID)
 	}
 	return map[string]any{
-		"ok":       true,
-		"mode":     mode,
+		"ok":   true,
+		"mode": mode,
 		"card": botInteractCard{
 			ID:        cardID,
 			Title:     tr("📜 零正文隔离舱 · 最近提取审计流水", "📜 Zero-Content Airlock · Recent Audit"),

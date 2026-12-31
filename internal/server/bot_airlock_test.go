@@ -300,7 +300,7 @@ func TestBotAirlockHardeningPaginationAndCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. 禁止 /api/bot/v1/* 在 URL Query 中明文传 ?token=mhb_...，同时保持旧 /api/v1/* ?token=mht_... 向后兼容
+	// 3. mhb_* 与 mht_* 一律禁止在 URL Query 中明文传 ?token=，仅允许请求头令牌
 	queryTokReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18892/api/bot/v1/getMe?token="+botToken, nil)
 	queryTokReq.RemoteAddr = "127.0.0.1:52002"
 	queryTokRec := httptest.NewRecorder()
@@ -322,8 +322,8 @@ func TestBotAirlockHardeningPaginationAndCallbacks(t *testing.T) {
 	legacyReq.RemoteAddr = "127.0.0.1:52004"
 	legacyRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(legacyRec, legacyReq)
-	if legacyRec.Code != http.StatusOK {
-		t.Fatalf("legacy /api/v1/otp/latest?token=mht_... must stay backward compatible, got %d (%s)", legacyRec.Code, legacyRec.Body.String())
+	if legacyRec.Code != http.StatusUnauthorized && legacyRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 401/400 rejecting ?token= on /api/v1/otp/latest, got %d (%s)", legacyRec.Code, legacyRec.Body.String())
 	}
 
 	// 4. 通配符与域名越权 ?to=*@private.example / ?to=private.example 统一返回 403 并记录 Blocked 审计

@@ -135,7 +135,7 @@ func (w *AccountWorker) syncFullHistory(
 	var refreshed *imap.SelectData
 	if err := runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
 		var sErr error
-		refreshed, sErr = client.Select("INBOX", nil).Wait()
+		refreshed, sErr = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 		return sErr
 	}); err != nil {
 		return mbox, fmt.Errorf("全量同步打开收件箱失败: %w", err)
@@ -237,7 +237,7 @@ func (w *AccountWorker) syncFullHistory(
 			var reBox *imap.SelectData
 			selErr := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 				var e error
-				reBox, e = client.Select("INBOX", nil).Wait()
+				reBox, e = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 				return e
 			})
 			if selErr != nil {
@@ -353,7 +353,7 @@ func (w *AccountWorker) syncFullHistory(
 				var liveBox *imap.SelectData
 				if sErr := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 					var e error
-					liveBox, e = client.Select("INBOX", nil).Wait()
+					liveBox, e = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 					return e
 				}); sErr == nil && liveBox != nil {
 					mbox = liveBox
@@ -493,6 +493,12 @@ type flagBatchKey struct {
 }
 
 func (w *AccountWorker) flushFlagMutations(ctx context.Context, client *imapclient.Client, rawConn net.Conn) (*imap.SelectData, error) {
+	if w.strictReadonlyEnabled() {
+		// Drop stale in-memory operations as well as newly queued ones. This keeps
+		// switching the mode on from ever replaying a STORE command.
+		_ = w.drainFlagOps()
+		return nil, nil
+	}
 	ops := w.drainFlagOps()
 	if len(ops) == 0 {
 		return nil, nil
@@ -600,7 +606,7 @@ func (w *AccountWorker) flushFlagMutations(ctx context.Context, client *imapclie
 	if !strings.EqualFold(currentBox, "INBOX") {
 		err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 			var e error
-			inboxData, e = client.Select("INBOX", nil).Wait()
+			inboxData, e = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 			return e
 		})
 		if err != nil {
@@ -718,7 +724,7 @@ func (w *AccountWorker) syncSpamFolder(
 		var inboxData *imap.SelectData
 		err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 			var e error
-			inboxData, e = client.Select("INBOX", nil).Wait()
+			inboxData, e = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 			return e
 		})
 		if err != nil {

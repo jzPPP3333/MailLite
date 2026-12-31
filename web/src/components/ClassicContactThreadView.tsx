@@ -916,6 +916,16 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const handleUnsubscribeMsg = useCallback(
     async (msg: ChatBubbleMessage) => {
+      if (IS_LITE_EDITION) {
+        onCopyToast?.(
+          '',
+          tr(
+            '当前为纯收件版，已物理禁用外部一键退订请求',
+            'Read-only edition disables outbound one-click unsubscribe requests'
+          )
+        );
+        return;
+      }
       if (msg.dkim_status !== 'pass') {
         onCopyToast?.(
           '',
@@ -946,7 +956,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const handleForwardMsg = useCallback(
     async (msg: ChatBubbleMessage) => {
-      if (!onOpenComposeWithDraft) return;
+      if (IS_LITE_EDITION || !onOpenComposeWithDraft) return;
       let sourceDetail: MessageDetailType | null = null;
       if (shouldFetchFullDetailForForward(msg, fullTextById, fullHTMLById)) {
         try {
@@ -982,7 +992,7 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   const handleReplyMsg = useCallback(
     async (msg: ChatBubbleMessage) => {
-      if (!onOpenComposeWithDraft) return;
+      if (IS_LITE_EDITION || !onOpenComposeWithDraft) return;
       let sourceDetail: MessageDetailType | null = null;
       if (shouldFetchFullDetailForForward(msg, fullTextById, fullHTMLById)) {
         try {
@@ -1273,14 +1283,38 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
 
   if (!contact || !senderKey) {
     return (
-      <main className={`${islandShellCls} flex flex-col items-center text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
+      <main className={`${islandShellCls} flex flex-col items-center ${IS_LITE_EDITION ? 'justify-center' : ''} text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
         <div className="hidden md:block absolute inset-x-0 top-0 h-14 z-20 desktop-drag-region" />
-        <EmptyStageMood
-          variant="classic"
-          unreadCount={unreadCount}
-          accountCount={accountCount}
-          onOpenPalette={onOpenPalette}
-        />
+        {IS_LITE_EDITION ? (
+          <div className="relative z-10 flex flex-col items-center gap-2 max-w-xs">
+            <div className="w-11 h-11 rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] flex items-center justify-center text-slate-400 dark:text-tg-muted">
+              <MailOpen className="w-5 h-5" />
+            </div>
+            <p className="text-sm font-medium text-slate-600 dark:text-tg-text">
+              {accountCount === 0
+                ? tr('尚未添加邮箱', 'No mailboxes yet')
+                : (unreadCount ?? 0) > 0
+                ? tr(`还有 ${unreadCount ?? 0} 封未读邮件`, `${unreadCount ?? 0} unread emails`)
+                : tr('选择联系人查看往来邮件', 'Select a contact to view thread')}
+            </p>
+            {onOpenPalette && (
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                className="mt-1 px-2.5 py-1 rounded-lg bg-black/[0.045] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] text-[11px] font-medium text-slate-500 dark:text-tg-muted transition-colors cursor-pointer"
+              >
+                {tr('按 ⌘K 搜索或切换视图', 'Press ⌘K to search or switch view')}
+              </button>
+            )}
+          </div>
+        ) : (
+          <EmptyStageMood
+            variant="classic"
+            unreadCount={unreadCount}
+            accountCount={accountCount}
+            onOpenPalette={onOpenPalette}
+          />
+        )}
       </main>
     );
   }
@@ -1571,31 +1605,35 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                   </div>
                 </div>
 
-                <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                {!IS_LITE_EDITION && (
+                  <>
+                    <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
 
-                <button
-                  type="button"
-                  onClick={() => setAllowRemoteImages(!allowRemoteImages)}
-                  className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    {allowRemoteImages ? (
-                      <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
-                    ) : (
-                      <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
-                    )}
-                    <span>{tr('自动加载外链图片', 'Auto-load remote images')}</span>
-                  </span>
-                  <span
-                    className={`w-4 h-4 rounded flex items-center justify-center border ${
-                      allowRemoteImages
-                        ? 'bg-tg-accent border-tg-accent text-white'
-                        : 'border-slate-300 dark:border-white/25'
-                    }`}
-                  >
-                    {allowRemoteImages && <Check className="w-3 h-3" />}
-                  </span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllowRemoteImages(!allowRemoteImages)}
+                      className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {allowRemoteImages ? (
+                          <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                        ) : (
+                          <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                        )}
+                        <span>{tr('自动加载外链图片', 'Auto-load remote images')}</span>
+                      </span>
+                      <span
+                        className={`w-4 h-4 rounded flex items-center justify-center border ${
+                          allowRemoteImages
+                            ? 'bg-tg-accent border-tg-accent text-white'
+                            : 'border-slate-300 dark:border-white/25'
+                        }`}
+                      >
+                        {allowRemoteImages && <Check className="w-3 h-3" />}
+                      </span>
+                    </button>
+                  </>
+                )}
 
                 <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
 
@@ -2009,10 +2047,12 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                                 hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                                 loadingFullContent={Boolean(loadingFullIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
-                                allowRemoteImages={allowRemoteImages}
+                                allowRemoteImages={IS_LITE_EDITION ? false : allowRemoteImages}
                                 accountProxyMode={
-                                  msg.account_proxy_mode ||
-                                  accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                                  IS_LITE_EDITION
+                                    ? undefined
+                                    : msg.account_proxy_mode ||
+                                      accounts.find((a) => a.id === msg.account_id)?.proxy_mode
                                 }
                                 bubbleMaxHeight={bubbleMaxHeight}
                                 collapseLongBubbles={collapseLongBubbles}
@@ -2398,10 +2438,12 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
                           hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                           loadingFullContent={Boolean(loadingFullIds[msg.id])}
                           resolvedTheme={resolvedTheme}
-                          allowRemoteImages={allowRemoteImages}
+                          allowRemoteImages={IS_LITE_EDITION ? false : allowRemoteImages}
                           accountProxyMode={
-                            msg.account_proxy_mode ||
-                            accounts.find((a) => a.id === msg.account_id)?.proxy_mode
+                            IS_LITE_EDITION
+                              ? undefined
+                              : msg.account_proxy_mode ||
+                                accounts.find((a) => a.id === msg.account_id)?.proxy_mode
                           }
                           bubbleMaxHeight={bubbleMaxHeight}
                           collapseLongBubbles={collapseLongBubbles}
@@ -2460,7 +2502,9 @@ export const ClassicContactThreadView: React.FC<ClassicContactThreadViewProps> =
           onToggleStar={(m) => void handleToggleStarMsg(m)}
           onToggleRead={(m) => void handleToggleReadMsg(m)}
           onSelectForBatch={onBatchAction ? handleSelectForBatch : undefined}
-          onUnsubscribe={(m) => void handleUnsubscribeMsg(m)}
+          onUnsubscribe={
+            !IS_LITE_EDITION ? (m) => void handleUnsubscribeMsg(m) : undefined
+          }
           onChangeBodyMode={(m, mode) =>
             setRichModeOverrideIds((prev) => ({ ...prev, [m.id]: mode }))
           }

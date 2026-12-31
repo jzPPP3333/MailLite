@@ -1,3 +1,7 @@
+const IS_LITE_BUILD: boolean = Boolean(
+  import.meta.env && import.meta.env.VITE_EDITION === 'lite'
+);
+
 export type SettingsSectionId =
   | 'general'
   | 'appearance'
@@ -21,24 +25,36 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItemMeta[] = [
     cluster: 'prefs',
     labelZh: '常规',
     labelEn: 'General',
-    descZh: '语言、主题、桌面行为、外文翻译与同步心跳',
-    descEn: 'Language, theme, desktop behavior, translation & IMAP sync',
+    descZh: IS_LITE_BUILD
+      ? '语言、主题、桌面行为、剪贴板清理与同步心跳'
+      : '语言、主题、桌面行为、外文翻译、剪贴板清理与同步心跳',
+    descEn: IS_LITE_BUILD
+      ? 'Language, theme, desktop behavior, clipboard & IMAP sync'
+      : 'Language, theme, desktop behavior, translation, clipboard & IMAP sync',
   },
   {
     id: 'appearance',
     cluster: 'prefs',
     labelZh: '外观',
     labelEn: 'Appearance',
-    descZh: '背景壁纸、分栏排版、空态陪伴与阅读显示尺寸',
-    descEn: 'Wallpaper, layout seams, empty stage & reading sizes',
+    descZh: IS_LITE_BUILD
+      ? '界面视图切换、背景壁纸、分栏排版与阅读显示尺寸'
+      : '界面视图切换、背景壁纸、分栏排版、空态陪伴与阅读显示尺寸',
+    descEn: IS_LITE_BUILD
+      ? 'View mode, wallpaper, layout seams & reading sizes'
+      : 'View mode, wallpaper, layout seams, empty stage & reading sizes',
   },
   {
     id: 'notifications',
     cluster: 'prefs',
     labelZh: '通知与推送',
     labelEn: 'Notifications',
-    descZh: '本机弹窗、免打扰时段与 Bark / Telegram / NTFY / Webhook',
-    descEn: 'Desktop alerts, quiet hours & Bark / Telegram / NTFY / Webhook',
+    descZh: IS_LITE_BUILD
+      ? '本机弹窗、免打扰时段与验证码自动复制'
+      : '本机弹窗、免打扰时段与 Bark / Telegram / NTFY / Webhook',
+    descEn: IS_LITE_BUILD
+      ? 'Desktop alerts, quiet hours & OTP auto-copy'
+      : 'Desktop alerts, quiet hours & Bark / Telegram / NTFY / Webhook',
   },
   {
     id: 'network',
@@ -80,12 +96,17 @@ export interface SettingsSearchEntry {
   desktopOrAutostartOnly?: boolean;
   /** 仅在桌面宿主或支持本机桌面通知（如 macOS）时可见 */
   desktopNotifyOnly?: boolean;
+  /** 仅在 Full 完整版可见（Lite 纯收件版隐藏） */
+  fullOnly?: boolean;
+  /** 仅在 Lite 纯收件版可见（Full 完整版使用完整文案条目） */
+  liteOnly?: boolean;
 }
 
 export interface SettingsSearchCapabilities {
   isHost: boolean;
   hasDesktopAutostart?: boolean;
   hasDesktopNotify?: boolean;
+  isLite?: boolean;
 }
 
 export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
@@ -119,6 +140,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     descZh: '禁用在线翻译或开启普通外文邮件后台预翻译',
     descEn: 'Disable online translation or enable background pre-translation',
     keywords: ['翻译', '谷歌', 'google', 'translate', '外文', '预翻译'],
+    fullOnly: true,
   },
   {
     id: 'imap-idle',
@@ -129,6 +151,26 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     descZh: '调整收信保活间隔与 Spam 文件夹无损巡检',
     descEn: 'Configure IMAP keepalive interval and Spam/Junk checks',
     keywords: ['imap', 'idle', '心跳', '保活', '垃圾箱', 'spam', 'sync', '同步'],
+  },
+  {
+    id: 'view-mode',
+    section: 'appearance',
+    anchorId: 'settings-appearance-view',
+    titleZh: '界面视图切换（TeleMail 对话 / 经典三栏）',
+    titleEn: 'View Mode (TeleMail / Classic 3-Pane)',
+    descZh: '在 TeleMail 对话视图与经典三栏视图之间即时切换',
+    descEn: 'Switch between TeleMail chat view and Classic 3-pane view',
+    keywords: ['视图', '切换', '三栏', '经典', '对话', 'telmail', 'view', 'mode', 'classic', 'pane'],
+  },
+  {
+    id: 'clipboard-clear',
+    section: 'general',
+    anchorId: 'settings-general-clipboard',
+    titleZh: '自动复制验证码后清空剪贴板',
+    titleEn: 'Clipboard Cleanup',
+    descZh: '设置验证码复制后自动清空剪贴板的倒计时（30 / 60 / 90 秒或不自动清空）',
+    descEn: 'Configure auto clipboard clear delay after copying OTP',
+    keywords: ['剪贴板', '清空', '验证码', '自动复制', 'clipboard', 'clear', 'otp', 'clipboard_clear_sec'],
   },
   {
     id: 'wallpaper',
@@ -149,6 +191,18 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     descZh: '经典三栏布局、TeleMail 分栏交界衔接与空态情绪场景',
     descEn: 'Classic 3-pane style, TeleMail seam & ambient empty stage',
     keywords: ['布局', '三栏', '分栏', '衔接', '空态', '情绪', '小猫', 'layout', 'seam', 'mood', 'empty'],
+    fullOnly: true,
+  },
+  {
+    id: 'layout',
+    section: 'appearance',
+    anchorId: 'settings-appearance-layout',
+    titleZh: '视图分栏排版',
+    titleEn: 'Pane Layout Style',
+    descZh: '经典三栏布局与 TeleMail 分栏交界衔接',
+    descEn: 'Classic 3-pane style and TeleMail seam transition',
+    keywords: ['布局', '三栏', '分栏', '衔接', 'layout', 'seam'],
+    liteOnly: true,
   },
   {
     id: 'reading-size',
@@ -190,6 +244,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     descZh: '配置并测试 iOS Bark、Telegram Bot、NTFY 与 HMAC Webhook 推送',
     descEn: 'Configure and test iOS Bark, Telegram Bot, NTFY & Webhook',
     keywords: ['bark', 'iphone', 'telegram', 'bot', 'tg', 'ntfy', 'webhook', 'hmac', '推送', 'push', '/otp'],
+    fullOnly: true,
   },
   {
     id: 'proxy',
@@ -281,6 +336,18 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     descZh: '生成只读 .ics 日程订阅链接，配置 Cloudflare Email Routing HMAC 实时推送',
     descEn: 'Generate read-only .ics calendar feed and configure Cloudflare Email Routing HMAC inbound',
     keywords: ['日历', 'ics', '订阅', '日程', 'cloudflare', 'cf', 'worker', '入站', '桥接', 'hmac', 'calendar', 'feed', 'inbound', 'routing'],
+    fullOnly: true,
+  },
+  {
+    id: 'cf-inbound',
+    section: 'security',
+    anchorId: 'settings-security-integrations',
+    titleZh: 'Cloudflare Email Routing 实时入站',
+    titleEn: 'Cloudflare Email Routing Inbound',
+    descZh: '配置 Cloudflare Email Routing Worker 与 HMAC 实时推送入站',
+    descEn: 'Configure Cloudflare Email Routing Worker HMAC real-time inbound',
+    keywords: ['cloudflare', 'cf', 'worker', '入站', '桥接', 'hmac', 'inbound', 'routing'],
+    liteOnly: true,
   },
   {
     id: 'backup',
@@ -328,8 +395,11 @@ export function filterSettingsSearch(
           hasDesktopNotify: capsOrIsHost,
         }
       : capsOrIsHost;
+  const isLite = caps.isLite ?? IS_LITE_BUILD;
   const terms = q.split(/\s+/).filter(Boolean);
   return SETTINGS_SEARCH_ENTRIES.filter((entry) => {
+    if (entry.fullOnly && isLite) return false;
+    if (entry.liteOnly && !isLite) return false;
     if (entry.desktopOnly && !caps.isHost) return false;
     if (
       entry.desktopOrAutostartOnly &&

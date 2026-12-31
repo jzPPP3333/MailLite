@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import {
   api,
   type ReleaseCheckInfo,
@@ -25,6 +25,7 @@ import {
   type UpdateAvailabilitySnapshot,
 } from '../utils/updateAvailability';
 
+const AUTO_CHECK_KEY = 'mh_auto_check_updates';
 const INITIAL_CHECK_DELAY_MS = 3_500;
 const PERIODIC_POLL_INTERVAL_MS = 15 * 60 * 1000;
 
@@ -40,8 +41,19 @@ let cacheRecord: UpdateAvailabilityCacheRecord | null = readCacheFromStorage();
 let currentSnapshot: UpdateAvailabilitySnapshot =
   deriveUpdateAvailabilityFromCache(cacheRecord, runtimeInfo, stagedInfo);
 
-let lifecycleActive = false;
+let autoCheckEnabled = readAutoCheckUpdates();
+let stopAutomaticChecks: (() => void) | null = null;
 let inFlightCheck: Promise<void> | null = null;
+
+function readAutoCheckUpdates(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const value = window.localStorage.getItem(AUTO_CHECK_KEY);
+    return value !== '0' && value !== 'false';
+  } catch {
+    return true;
+  }
+}
 
 function readCacheFromStorage(): UpdateAvailabilityCacheRecord | null {
   if (typeof window === 'undefined') return null;
@@ -221,13 +233,24 @@ export function publishUpdateCheckResult(res: ReleaseCheckInfo | null | undefine
   commitSnapshot(snap);
 }
 
-async function runSilentUpdateCheck(force = false): Promise<void> {
-  if (typeof window === 'undefined') return;
+function notifyListeners(): void {
+  listeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+async function runSilentUpdateCheck(signal: AbortSignal): Promise<void> {
+  if (typeof window === 'undefined' || signal.aborted || !autoCheckEnabled) return;
   if (inFlightCheck) return inFlightCheck;
 
   inFlightCheck = (async () => {
     try {
-      const cfg = await api.getUpdateConfig();
+      const cfg = await api.getUpdateConfig(signal);
+      if (signal.aborted) return;
       publishUpdateConfig(cfg);
 
       const now = Date.now();
@@ -236,7 +259,6 @@ async function runSilentUpdateCheck(force = false): Promise<void> {
       const curEdition = cfg.runtime?.edition || (IS_LITE_EDITION ? 'lite' : 'full');
 
       if (
-        !force &&
         !shouldRunBackgroundUpdateCheck({
           cache: cacheRecord,
           currentVersion: curVer,
@@ -249,18 +271,19 @@ async function runSilentUpdateCheck(force = false): Promise<void> {
         return;
       }
 
-      if (
-        typeof navigator !== 'undefined' &&
-        navigator.onLine === false &&
-        !force
-      ) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return;
       }
 
       const locale = getCurrentLocale() === 'en' ? 'en' : 'zh';
-      const res = await api.checkSystemUpdate('github', { locale });
-      publishUpdateCheckResult(res);
+      const res = await api.checkSystemUpdate('github', {
+        locale,
+        runtime: cfg.runtime,
+        signal,
+      });
+      if (!signal.aborted) publishUpdateCheckResult(res);
     } catch {
+      if (signal.aborted) return;
       const now = Date.now();
       cacheRecord = {
         currentVersion: runtimeInfo?.current_version || cacheRecord?.currentVersion || '',
@@ -276,7 +299,7 @@ async function runSilentUpdateCheck(force = false): Promise<void> {
       writeCacheToStorage(cacheRecord);
       recomputeFromCurrentState();
     } finally {
-      inFlightCheck = null;
+      if (!signal.aborted) inFlightCheck = null;
     }
   })();
 
@@ -291,7 +314,10 @@ function handleStagedEvent(ev: Event): void {
 }
 
 function handleStorageEvent(ev: StorageEvent): void {
-  if (ev.key !== UPDATE_AVAILABILITY_STORAGE_KEY) return;
+  if (ev.key === AUTO_CHECK_KEY || ev.key === null) {
+    applyAutoCheckUpdates(readAutoCheckUpdates());
+  }
+  if (ev.key !== UPDATE_AVAILABILITY_STORAGE_KEY && ev.key !== null) return;
   cacheRecord = readCacheFromStorage();
   recomputeFromCurrentState();
 }
@@ -303,12 +329,7 @@ function isWakeRecheckVisible(): boolean {
   return getAppVisible();
 }
 
-function handleVisibilityChange(): void {
-  if (!isWakeRecheckVisible()) return;
-  handleWakeRecheck();
-}
-
-function handleWakeRecheck(): void {
+function handleWakeRecheck(signal: AbortSignal): void {
   if (!isWakeRecheckVisible()) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
@@ -327,43 +348,86 @@ function handleWakeRecheck(): void {
       ttlMs: UPDATE_CHECK_TTL_MS,
     })
   ) {
-    void runSilentUpdateCheck(false);
+    void runSilentUpdateCheck(signal);
   }
 }
 
-function ensureLifecycleStarted(): void {
-  if (lifecycleActive || typeof window === 'undefined') return;
-  lifecycleActive = true;
+function syncAutomaticChecks(): void {
+  if (!autoCheckEnabled || !listeners.size) {
+    stopAutomaticChecks?.();
+    stopAutomaticChecks = null;
+    return;
+  }
+  if (stopAutomaticChecks || typeof window === 'undefined') return;
 
-  window.addEventListener(UPDATE_STAGED_EVENT, handleStagedEvent as EventListener);
-  window.addEventListener(UPDATE_PROGRESS_EVENT, handleProgressEvent as EventListener);
-  window.addEventListener('storage', handleStorageEvent);
-  document.addEventListener('visibilitychange', handleVisibilityChange);
-  window.addEventListener('focus', handleWakeRecheck);
-  window.addEventListener('online', handleWakeRecheck);
-  subscribeAppVisibility((visible) => {
-    if (visible) handleWakeRecheck();
+  const controller = new AbortController();
+  const wake = () => handleWakeRecheck(controller.signal);
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('focus', wake);
+  window.addEventListener('online', wake);
+  const unsubVis = subscribeAppVisibility((visible) => {
+    if (visible) wake();
   });
-
-  window.setTimeout(() => {
-    void runSilentUpdateCheck(false);
+  const initial = window.setTimeout(() => {
+    void runSilentUpdateCheck(controller.signal);
   }, INITIAL_CHECK_DELAY_MS);
+  const interval = window.setInterval(wake, PERIODIC_POLL_INTERVAL_MS);
 
-  window.setInterval(() => {
-    if (!isWakeRecheckVisible()) return;
-    handleWakeRecheck();
-  }, PERIODIC_POLL_INTERVAL_MS);
-}
-
-function subscribe(listener: Listener): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
+  stopAutomaticChecks = () => {
+    window.clearTimeout(initial);
+    window.clearInterval(interval);
+    document.removeEventListener('visibilitychange', wake);
+    window.removeEventListener('focus', wake);
+    window.removeEventListener('online', wake);
+    unsubVis();
+    controller.abort();
+    inFlightCheck = null;
   };
 }
 
+function applyAutoCheckUpdates(enabled: boolean): void {
+  if (autoCheckEnabled === enabled) return;
+  autoCheckEnabled = enabled;
+  syncAutomaticChecks();
+  notifyListeners();
+}
+
+export function setAutoCheckUpdates(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_CHECK_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+  applyAutoCheckUpdates(enabled);
+}
+
+export function subscribeUpdateAvailability(listener: Listener): () => void {
+  listeners.add(listener);
+  if (listeners.size === 1 && typeof window !== 'undefined') {
+    window.addEventListener(UPDATE_STAGED_EVENT, handleStagedEvent as EventListener);
+    window.addEventListener('storage', handleStorageEvent);
+    syncAutomaticChecks();
+  }
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size && typeof window !== 'undefined') {
+      window.removeEventListener(UPDATE_STAGED_EVENT, handleStagedEvent as EventListener);
+      window.removeEventListener('storage', handleStorageEvent);
+      syncAutomaticChecks();
+    }
+  };
+}
+
+export function useAutoCheckUpdates(): boolean {
+  return useSyncExternalStore(
+    subscribeUpdateAvailability,
+    () => autoCheckEnabled,
+    () => true
+  );
+}
+
 function getSnapshot(): UpdateAvailabilitySnapshot {
-  return currentSnapshot;
+  return autoCheckEnabled ? currentSnapshot : EMPTY_UPDATE_AVAILABILITY;
 }
 
 function getServerSnapshot(): UpdateAvailabilitySnapshot {
@@ -371,16 +435,22 @@ function getServerSnapshot(): UpdateAvailabilitySnapshot {
 }
 
 export function useUpdateAvailability(): UpdateAvailabilitySnapshot {
-  useEffect(() => {
-    ensureLifecycleStarted();
-  }, []);
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  return useSyncExternalStore(subscribeUpdateAvailability, getSnapshot, getServerSnapshot);
 }
 
 function subscribeProgress(listener: Listener): () => void {
   progressListeners.add(listener);
+  if (progressListeners.size === 1 && typeof window !== 'undefined') {
+    window.addEventListener(UPDATE_PROGRESS_EVENT, handleProgressEvent as EventListener);
+  }
   return () => {
     progressListeners.delete(listener);
+    if (!progressListeners.size && typeof window !== 'undefined') {
+      window.removeEventListener(
+        UPDATE_PROGRESS_EVENT,
+        handleProgressEvent as EventListener
+      );
+    }
   };
 }
 
@@ -393,9 +463,6 @@ function getProgressServerSnapshot(): UpdateProgressInfo | null {
 }
 
 export function useUpdateProgress(): UpdateProgressInfo | null {
-  useEffect(() => {
-    ensureLifecycleStarted();
-  }, []);
   return useSyncExternalStore(
     subscribeProgress,
     getProgressSnapshot,

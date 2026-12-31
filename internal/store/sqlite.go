@@ -75,6 +75,8 @@ type SystemSettings struct {
 	CFInboundAccountID     int64                `json:"cf_inbound_account_id,omitempty"`
 	CalendarFeedToken      string               `json:"calendar_feed_token,omitempty"`
 	HasCalendarFeedToken   bool                 `json:"has_calendar_feed_token,omitempty"`
+	AccountGroups          map[string]string    `json:"account_groups,omitempty"`
+	ClipboardClearSec      int                  `json:"clipboard_clear_sec"`
 }
 
 // DefaultSettings 返回开箱即用的默认系统配置（默认零正文外传：关闭后台静默预翻译与自动更新）
@@ -102,6 +104,7 @@ func DefaultSettings() SystemSettings {
 		AutoUpdate:             false,
 		DNDStart:               "22:00",
 		DNDEnd:                 "08:00",
+		ClipboardClearSec:      60,
 	}
 }
 
@@ -613,7 +616,7 @@ func (s *Store) migrateV9() error {
 		WHERE direction IS NOT NULL AND direction != LOWER(TRIM(direction));
 
 		CREATE INDEX IF NOT EXISTS idx_messages_stats_cover
-		ON messages(is_deleted, account_id, direction, mailbox, is_read, is_starred, otp_code, sender_key);
+		ON messages(is_deleted, account_id, direction, mailbox, is_read, is_starred, otp_code, verify_url, sender_key);
 	`); err != nil {
 		return fmt.Errorf("清洗 v9 规范化数据或创建统计覆盖索引失败: %w", err)
 	}
@@ -1838,6 +1841,12 @@ func (s *Store) GetSettings() (SystemSettings, error) {
 	}
 	if strings.TrimSpace(cfg.DNDEnd) == "" {
 		cfg.DNDEnd = "08:00"
+	}
+	// 老 JSON 缺失 clipboard_clear_sec 时保留 DefaultSettings 的 60；显式存 0（关闭自动清空）必须保持 0
+	if cfg.ClipboardClearSec < 0 {
+		cfg.ClipboardClearSec = 0
+	} else if cfg.ClipboardClearSec > 600 {
+		cfg.ClipboardClearSec = 600
 	}
 	return cfg, nil
 }

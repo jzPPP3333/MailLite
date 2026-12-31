@@ -111,7 +111,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
   const [fallbackAccounts, setFallbackAccounts] = useState<Account[]>([]);
 
   useEffect(() => {
-    if (!backupOpen || accounts !== undefined) return;
+    if ((!backupOpen && !settings.cf_inbound_account_id) || accounts !== undefined) return;
     let cancelled = false;
     api
       .getOverview()
@@ -122,7 +122,7 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [backupOpen, accounts]);
+  }, [backupOpen, settings.cf_inbound_account_id, accounts]);
 
   const effectiveAccounts = accounts ?? fallbackAccounts;
 
@@ -694,86 +694,96 @@ export const SecurityAndApiSection: React.FC<SecurityAndApiSectionProps> = ({
       <SettingsGroup
         id="settings-security-integrations"
         highlighted={highlightedAnchor === 'settings-security-integrations'}
-        title={tr('日历订阅与入站桥接', 'Calendar Feed & Inbound Bridge')}
+        title={
+          IS_LITE_EDITION
+            ? tr('实时入站桥接', 'Real-time Inbound Bridge')
+            : tr('日历订阅与入站桥接', 'Calendar Feed & Inbound Bridge')
+        }
       >
-        <div
-          data-settings-calendar-feed="1"
-          className="px-4 py-3.5 space-y-2.5"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <CalendarDays className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-              <span className="font-semibold text-slate-900 dark:text-slate-100 text-[13px] truncate">
-                {tr('私有只读日历订阅 (.ics)', 'Private Read-Only Calendar Feed (.ics)')}
-              </span>
-            </div>
-            <SettingsBadge tone={settings.has_calendar_feed_token ? 'success' : 'neutral'}>
-              {settings.has_calendar_feed_token
-                ? tr('已启用', 'Enabled')
-                : tr('未启用', 'Disabled')}
-            </SettingsBadge>
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-tg-muted leading-relaxed">
-            {tr(
-              '生成一个带随机令牌的只读订阅地址，可在系统日历 / 手机日历中订阅全部日程与会议；令牌轮换后旧链接立即失效。',
-              'Create a tokenized read-only feed for Apple/Google/Outlook calendars. Rotating the token invalidates the previous link immediately.'
-            )}
-          </p>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={feedBusy}
-              onClick={() => void handleRotateCalendarFeed()}
-              className={SETTINGS_BTN_SECONDARY_CLS}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${feedBusy ? 'animate-spin' : ''}`} />
-              <span>
+        {!IS_LITE_EDITION && (
+          <div
+            data-settings-calendar-feed="1"
+            className="px-4 py-3.5 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CalendarDays className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <span className="font-semibold text-slate-900 dark:text-slate-100 text-[13px] truncate">
+                  {tr('私有只读日历订阅 (.ics)', 'Private Read-Only Calendar Feed (.ics)')}
+                </span>
+              </div>
+              <SettingsBadge tone={settings.has_calendar_feed_token ? 'success' : 'neutral'}>
                 {settings.has_calendar_feed_token
-                  ? tr('轮换订阅链接', 'Rotate Feed Link')
-                  : tr('生成订阅链接', 'Generate Feed Link')}
-              </span>
-            </button>
-          </div>
-          {feedUrl && (
-            <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 space-y-1.5">
-              <div className="text-[11px] text-sky-800 dark:text-sky-300 font-medium">
-                {tr(
-                  '完整订阅链接仅本次显示，请立即复制保存：',
-                  'Full feed URL is shown only once — copy it now:'
-                )}
-              </div>
-              <div className="flex items-center justify-between gap-2 bg-white dark:bg-tg-input px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800">
-                <code className="font-mono text-[11px] text-sky-900 dark:text-sky-200 break-all">
-                  {feedUrl}
-                </code>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await copyText(feedUrl);
-                    triggerCopiedFeed(true, 1800);
-                  }}
-                  className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium cursor-pointer"
-                >
-                  {copiedFeed ? (
-                    <>
-                      <Check className="w-3 h-3" />
-                      <span>{tr('已复制', 'Copied')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      <span>{tr('复制链接', 'Copy URL')}</span>
-                    </>
-                  )}
-                </button>
-              </div>
+                  ? tr('已启用', 'Enabled')
+                  : tr('未启用', 'Disabled')}
+              </SettingsBadge>
             </div>
-          )}
-        </div>
+            <p className="text-[11px] text-slate-500 dark:text-tg-muted leading-relaxed">
+              {tr(
+                '生成一个带随机令牌的只读订阅地址，可在系统日历 / 手机日历中订阅全部日程与会议；令牌轮换后旧链接立即失效。',
+                'Create a tokenized read-only feed for Apple/Google/Outlook calendars. Rotating the token invalidates the previous link immediately.'
+              )}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={feedBusy}
+                onClick={() => void handleRotateCalendarFeed()}
+                className={SETTINGS_BTN_SECONDARY_CLS}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${feedBusy ? 'animate-spin' : ''}`} />
+                <span>
+                  {settings.has_calendar_feed_token
+                    ? tr('轮换订阅链接', 'Rotate Feed Link')
+                    : tr('生成订阅链接', 'Generate Feed Link')}
+                </span>
+              </button>
+            </div>
+            {feedUrl && (
+              <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/60 space-y-1.5">
+                <div className="text-[11px] text-sky-800 dark:text-sky-300 font-medium">
+                  {tr(
+                    '完整订阅链接仅本次显示，请立即复制保存：',
+                    'Full feed URL is shown only once — copy it now:'
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2 bg-white dark:bg-tg-input px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800">
+                  <code className="font-mono text-[11px] text-sky-900 dark:text-sky-200 break-all">
+                    {feedUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await copyText(feedUrl);
+                      triggerCopiedFeed(true, 1800);
+                    }}
+                    className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium cursor-pointer"
+                  >
+                    {copiedFeed ? (
+                      <>
+                        <Check className="w-3 h-3" />
+                        <span>{tr('已复制', 'Copied')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>{tr('复制链接', 'Copy URL')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div
           data-settings-cf-inbound="1"
-          className="px-4 py-3.5 border-t border-slate-100 dark:border-white/[0.06] space-y-2.5"
+          className={`px-4 py-3.5 ${
+            IS_LITE_EDITION
+              ? ''
+              : 'border-t border-slate-100 dark:border-white/[0.06] '
+          }space-y-2.5`}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">

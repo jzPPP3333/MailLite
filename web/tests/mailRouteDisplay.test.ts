@@ -46,7 +46,28 @@ assert.equal(
     'me@gmail.com',
     'Alice <alice@x.com>, Me <me@gmail.com>'
   ),
-  'alice@x.com, me@gmail.com'
+  'alice@x.com'
+);
+assert.equal(
+  extractDistinctRecipientTarget(
+    'master@gmail.com',
+    'reg01@shop.example, master@gmail.com'
+  ),
+  'reg01@shop.example'
+);
+assert.equal(
+  extractDistinctRecipientTarget(
+    'master@gmail.com',
+    'reg01@shop.example, other@foo.com, master@gmail.com'
+  ),
+  'reg01@shop.example, other@foo.com'
+);
+assert.equal(
+  extractDistinctRecipientTarget(
+    'master@gmail.com',
+    'master@gmail.com, MASTER@gmail.com'
+  ),
+  ''
 );
 
 // 3. 发件场景（复现用户截图现场：feedback@maillite.dev -> reader@example.com）

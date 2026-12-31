@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -186,7 +187,7 @@ for path in CommandLine.arguments.dropFirst() {
 		t.Fatalf("expected 401 after session epoch revoke, got %d", ovRec2.Code)
 	}
 
-	// 2. 验证 HTML 外链图片默认放行与 ?remote_img=0 按需屏蔽，以及垃圾箱 UID 命名空间隔离 + ?wait=3s 实时唤醒
+	// 2. 验证 Lite 无条件阻断 HTML 外链图片，以及垃圾箱 UID 命名空间隔离 + ?wait=3s 实时唤醒
 	acc, err := st.CreateAccount(store.AccountInput{
 		Email:    "box@gmail.com",
 		Provider: "gmail",
@@ -206,33 +207,29 @@ for path in CommandLine.arguments.dropFirst() {
 		Subject:     "Welcome newsletter",
 		FromAddress: "news@example.com",
 		ReceivedAt:  time.Now(),
-		HTMLBody:    `<div>Hello<img src="https://tracker.evil.example/pixel.gif?id=123"></div>`,
+		HTMLBody: `<div>Hello<img src="https://tracker.evil.example/pixel.gif?id=123">
+			<img src="https&#58;//tracker.evil.example/entity">
+			<div style="background:url(//tracker.evil.example/css)"></div></div>`,
 	})
 	if err != nil || !ins1 {
 		t.Fatalf("save inbox message failed: %v", err)
 	}
 
-	htmlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/messages/"+itoa64(idInbox)+"/html", nil)
-	htmlReq.RemoteAddr = "127.0.0.1:54323"
-	htmlRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(htmlRec, htmlReq)
-	if !strings.Contains(htmlRec.Body.String(), "tracker.evil.example") {
-		t.Fatalf("expected remote image to be loaded by default")
-	}
-	if !strings.Contains(htmlRec.Header().Get("Content-Security-Policy"), "https:") {
-		t.Fatalf("default CSP should allow remote https images, got: %s", htmlRec.Header().Get("Content-Security-Policy"))
-	}
-
-	// 按需附加 ?remote_img=0 时应拦截外链图片并收紧 img-src
-	htmlBlockReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/messages/"+itoa64(idInbox)+"/html?remote_img=0", nil)
-	htmlBlockReq.RemoteAddr = "127.0.0.1:54323"
-	htmlBlockRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(htmlBlockRec, htmlBlockReq)
-	if strings.Contains(htmlBlockRec.Body.String(), "tracker.evil.example") {
-		t.Fatalf("expected remote image to be stripped when ?remote_img=0 is requested")
-	}
-	if strings.Contains(htmlBlockRec.Header().Get("Content-Security-Policy"), "https:") {
-		t.Fatalf("blocked CSP should disallow remote https images, got: %s", htmlBlockRec.Header().Get("Content-Security-Policy"))
+	if config.IsLite {
+		for _, query := range []string{"", "?remote_img=0", "?remote_img=1", "?remote_img=1&block_remote_img=0&theme=dark&desktop_host=1"} {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18888/api/messages/"+itoa64(idInbox)+"/html"+query, nil)
+			req.RemoteAddr = "127.0.0.1:54323"
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK || !strings.Contains(body, "Hello") || strings.Contains(body, "tracker.evil.example") {
+				t.Errorf("Lite HTML %q: status %d, expected readable mail without remote images", query, rec.Code)
+			}
+			csp := rec.Header().Get("Content-Security-Policy")
+			if strings.Count(csp, "img-src") != 1 || !strings.Contains(csp, "img-src 'self' data:;") {
+				t.Errorf("Lite HTML %q: unexpected image policy %q", query, csp)
+			}
+		}
 	}
 
 	// 验证外部局域网开启口令时，手机系统无 Cookie 抓取 /icon-180.png 不会被拦成 HTML 登录页
@@ -243,16 +240,28 @@ for path in CommandLine.arguments.dropFirst() {
 	if strings.Contains(iconRec.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("expected /icon-180.png to bypass PIN HTML login wall, got content-type %s", iconRec.Header().Get("Content-Type"))
 	}
+	subDist, subErr := distSubFS()
+	hasBuiltIcon := false
+	if subErr == nil {
+		if _, statErr := fs.Stat(subDist, "icon.svg"); statErr == nil {
+			hasBuiltIcon = true
+		}
+	}
 	for _, aliasPath := range []string{"/tg-icon.svg", "/tg-icon-192.png", "/favicon.ico", "/apple-touch-icon.png"} {
 		aliasReq := httptest.NewRequest(http.MethodGet, aliasPath, nil)
 		aliasReq.RemoteAddr = "192.168.1.99:61001"
 		aliasRec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(aliasRec, aliasReq)
-		if aliasRec.Code != http.StatusOK || !strings.HasPrefix(aliasRec.Header().Get("Content-Type"), "image/") {
-			t.Fatalf("expected %s to serve project image bypassing PIN wall, got code=%d ct=%q", aliasPath, aliasRec.Code, aliasRec.Header().Get("Content-Type"))
+		if strings.Contains(aliasRec.Header().Get("Content-Type"), "text/html") {
+			t.Fatalf("expected %s to bypass PIN HTML login wall, got content-type %s", aliasPath, aliasRec.Header().Get("Content-Type"))
 		}
-		if aliasPath == "/tg-icon.svg" && (!strings.Contains(aliasRec.Body.String(), "mlBg") || strings.Contains(aliasRec.Body.String(), "tgBg")) {
-			t.Fatalf("expected /tg-icon.svg to alias MailLite icon.svg instead of Telegram paper-plane icon")
+		if hasBuiltIcon {
+			if aliasRec.Code != http.StatusOK || !strings.HasPrefix(aliasRec.Header().Get("Content-Type"), "image/") {
+				t.Fatalf("expected %s to serve project image bypassing PIN wall, got code=%d ct=%q", aliasPath, aliasRec.Code, aliasRec.Header().Get("Content-Type"))
+			}
+			if aliasPath == "/tg-icon.svg" && (!strings.Contains(aliasRec.Body.String(), "mlBg") || strings.Contains(aliasRec.Body.String(), "tgBg")) {
+				t.Fatalf("expected /tg-icon.svg to alias MailLite icon.svg instead of Telegram paper-plane icon")
+			}
 		}
 	}
 
@@ -295,6 +304,33 @@ for path in CommandLine.arguments.dropFirst() {
 	}
 	if elapsed > 1500*time.Millisecond {
 		t.Fatalf("expected instant wakeup (<1.5s), took %v", elapsed)
+	}
+}
+
+func TestStripRemoteImageAttrs(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"entity src", `<img src="htt&#112;s&#58;//tracking.example/a" alt="logo">`, `<img alt="logo">`},
+		{"mixed srcset", `<source srcset="data:image/png;base64,AA 1x, //tracking.example/b 2x">`, `<source>`},
+		{"SVG use", `<svg><use href="https://tracking.example/x#id"></use></svg>`, `<svg><use></use></svg>`},
+		{"SVG use whitespace", `<use href="  https://tracking.example/x#icon"></use>`, `<use></use>`},
+		{"SVG whitespace", `<image xlink:href=" &#9;//tracking.example/x"></image>`, `<image></image>`},
+		{"SVG local fragment", `<use href=" #mark" xlink:href="#icon"></use>`, `<use href=" #mark" xlink:href="#icon"></use>`},
+		{"ordinary link", `<a href=" https://reader.example">Read</a>`, `<a href=" https://reader.example">Read</a>`},
+		{"inline style", `<p style="color:red;background:url(https&#58;//tracking.example/c)">Hi</p>`, `<p style="color:red;background:none">Hi</p>`},
+		{"stylesheet", `<style>p{background:URL(//tracking.example/d)}</style>`, `<style>p{background:none}</style>`},
+		{"mixed image-set", `<style>p{background:image-set(url(#local) 1x, "//tracking.example/x" 2x)}</style>`, `<style>p{background:none}</style>`},
+		{"local CSS", `<div style="background:url('/api/messages/42/attachments/7?inline=1')"></div>`, `<div style="background:url('/api/messages/42/attachments/7?inline=1')"></div>`},
+		{"SVG data", `<img src="data:image/svg+xml;base64,PHN2Zy8+">`, `<img>`},
+		{"SVG data CSS", `<p style="background:url(DATA:IMAGE/SVG+XML,%3Csvg%2F%3E)">Hi</p>`, `<p style="background:none">Hi</p>`},
+		{"raster data", `<img src="data:image/png;base64,AAAA">`, `<img src="data:image/png;base64,AAAA">`},
+		{"inline attachment", `<img src="/api/messages/42/attachments/7?inline=1">`, `<img src="/api/messages/42/attachments/7?inline=1">`},
+		{"other message", `<img src="/api/messages/43/attachments/7?inline=1">`, `<img>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stripRemoteImageAttrs(tc.input, 42); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -10,14 +10,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
+	"golang.org/x/net/html"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/mail"
+	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/translate"
 )
@@ -87,6 +91,38 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, detail)
 }
 
+// handleDiagnoseMessageOTP 对指定原始邮件实时重跑 OTP 分层诊断，返回命中梯队、验证码与排除词（仅本机或已鉴权管理会话可读）
+func (s *Server) handleDiagnoseMessageOTP(w http.ResponseWriter, r *http.Request) {
+	if !s.isAdminAuthorizedRequest(r) {
+		writeError(w, http.StatusForbidden, "需要本机或口令鉴权后才能诊断邮件验证码")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的邮件 ID")
+		return
+	}
+	detail, err := s.store.GetMessage(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	start := time.Now()
+	diag := otp.Diagnose(detail.Subject, detail.TextBody, detail.HTMLBody, detail.FromAddress, detail.AccountEmail, detail.ToAddress)
+	elapsedUs := time.Since(start).Microseconds()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"message_id":        detail.ID,
+		"account_email":     detail.AccountEmail,
+		"to_address":        detail.ToAddress,
+		"from_address":      detail.FromAddress,
+		"stored_otp_code":   detail.OTPCode,
+		"stored_verify_url": detail.VerifyURL,
+		"elapsed_us":        elapsedUs,
+		"diagnosis":         diag,
+	})
+}
+
 func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -125,33 +161,37 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 	}
 
 	darkMode := r.URL.Query().Get("theme") == "dark"
-	q := r.URL.Query()
-	remoteMode := mail.RemoteImageSmart
-	switch strings.ToLower(strings.TrimSpace(q.Get("remote_img"))) {
-	case "0", "strict":
-		remoteMode = mail.RemoteImageStrict
-	case "smart":
+	// Lite 纯收件版强制严格阻断全部远程图片，忽略任何 remote_img 查询参数与设置项
+	remoteMode := mail.RemoteImageStrict
+	if !config.IsLite {
+		q := r.URL.Query()
 		remoteMode = mail.RemoteImageSmart
-	case "1", "always":
-		remoteMode = mail.RemoteImageAlways
-	case "proxy":
-		remoteMode = mail.RemoteImageProxy
-	default:
-		if q.Get("block_remote_img") == "1" {
+		switch strings.ToLower(strings.TrimSpace(q.Get("remote_img"))) {
+		case "0", "strict":
 			remoteMode = mail.RemoteImageStrict
+		case "smart":
+			remoteMode = mail.RemoteImageSmart
+		case "1", "always":
+			remoteMode = mail.RemoteImageAlways
+		case "proxy":
+			remoteMode = mail.RemoteImageProxy
+		default:
+			if q.Get("block_remote_img") == "1" {
+				remoteMode = mail.RemoteImageStrict
+			}
 		}
-	}
 
-	acc, _ := s.store.GetAccount(detail.AccountID)
-	if acc != nil && strings.EqualFold(strings.TrimSpace(acc.ProxyMode), "custom") {
-		if remoteMode != mail.RemoteImageProxy {
-			// 防关联零信任铁律：独立代理邮箱绝不允许浏览器直连外链图片，仅允许 strict 或经账号代理拉取 proxy
-			remoteMode = mail.RemoteImageStrict
+		acc, _ := s.store.GetAccount(detail.AccountID)
+		if acc != nil && strings.EqualFold(strings.TrimSpace(acc.ProxyMode), "custom") {
+			if remoteMode != mail.RemoteImageProxy {
+				// 防关联零信任铁律：独立代理邮箱绝不允许浏览器直连外链图片，仅允许 strict 或经账号代理拉取 proxy
+				remoteMode = mail.RemoteImageStrict
+			}
 		}
 	}
 
 	opts := mail.SafeHTMLOptions{DarkMode: darkMode, Mode: remoteMode}
-	if remoteMode == mail.RemoteImageProxy {
+	if !config.IsLite && remoteMode == mail.RemoteImageProxy {
 		opts.ProxyImageURL = func(rawImageURL string) string {
 			if s.redirectSigner == nil {
 				return ""
@@ -160,6 +200,9 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	safeDoc, stats := mail.BuildSafeHTMLWithPolicy(renderTarget, opts)
+	if config.IsLite && renderTarget.HTMLBody != "" {
+		safeDoc = stripRemoteImageAttrs(safeDoc, id)
+	}
 	if r.URL.Query().Get("desktop_host") == "1" && s.HostBridge() != nil && isLoopbackRequest(r) {
 		safeDoc = RewriteExternalLinksForHostRedirect(safeDoc, s.redirectSigner.SignURL)
 	}
@@ -181,6 +224,96 @@ func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(safeDoc))
+}
+
+// 沙箱和原生富文本使用相同的位图类型，避免把可嵌套引用的 SVG 当成普通图片。
+var inlineRasterImage = regexp.MustCompile(`(?i)^data:image/(?:png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon)[;,]`)
+var mailCSSImage = regexp.MustCompile(`(?i)(?:-webkit-)?image-set\s*\((?:[^()]|\([^()]*\))*\)|\burl\s*\([^)]*\)`)
+
+func isLocalMailImage(value, attachments string) bool {
+	if id, ok := strings.CutPrefix(value, attachments); ok {
+		n, err := strconv.ParseUint(strings.TrimSuffix(id, "?inline=1"), 10, 63)
+		return err == nil && n > 0
+	}
+	return inlineRasterImage.MatchString(value)
+}
+
+func stripRemoteCSSImages(css, attachments string) string {
+	return mailCSSImage.ReplaceAllStringFunc(css, func(token string) string {
+		fn, args, _ := strings.Cut(token, "(")
+		// image-set 可能同时包含本地与外部候选，整组丢弃。
+		if strings.EqualFold(strings.TrimSpace(fn), "url") {
+			v := strings.Trim(strings.TrimSuffix(args, ")"), " \t\r\n\f'\"")
+			if strings.HasPrefix(v, "#") || isLocalMailImage(v, attachments) {
+				return token
+			}
+		}
+		return "none"
+	})
+}
+
+// 共享渲染器按原始字符串过滤 URL。这里再检查浏览器解码后的属性，
+// 避免实体编码的 src、混合 srcset 或 SVG 引用残留在 Lite 的沙箱文档中。
+func stripRemoteImageAttrs(doc string, messageID int64) string {
+	attachments := "/api/messages/" + strconv.FormatInt(messageID, 10) + "/attachments/"
+	z := html.NewTokenizer(strings.NewReader(doc))
+	var out strings.Builder
+	start, offset := 0, 0
+	inStyle := false
+	for kind := z.Next(); kind != html.ErrorToken; kind = z.Next() {
+		pos := offset
+		offset += len(z.Raw())
+		if inStyle && kind == html.TextToken {
+			css := doc[pos:offset]
+			if cleaned := stripRemoteCSSImages(css, attachments); cleaned != css {
+				out.WriteString(doc[start:pos])
+				out.WriteString(cleaned)
+				start = offset
+			}
+		}
+		inStyle = false
+		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
+			continue
+		}
+		tag := z.Token()
+		inStyle = tag.Data == "style"
+		attrs := tag.Attr[:0]
+		changed := false
+		for _, attr := range tag.Attr {
+			switch attr.Key {
+			case "style":
+				cleaned := stripRemoteCSSImages(attr.Val, attachments)
+				changed = changed || cleaned != attr.Val
+				attr.Val = cleaned
+			case "srcset", "imagesrcset":
+				continue
+			case "href", "xlink:href":
+				if tag.Data != "image" && tag.Data != "feimage" && tag.Data != "use" {
+					break
+				}
+				if strings.HasPrefix(strings.TrimSpace(attr.Val), "#") {
+					break
+				}
+				fallthrough
+			case "src", "poster", "background":
+				if !isLocalMailImage(strings.TrimSpace(attr.Val), attachments) {
+					continue
+				}
+			}
+			attrs = append(attrs, attr)
+		}
+		if changed || len(attrs) != len(tag.Attr) {
+			out.WriteString(doc[start:pos])
+			tag.Attr = attrs
+			out.WriteString(tag.String())
+			start = offset
+		}
+	}
+	if start == 0 {
+		return doc
+	}
+	out.WriteString(doc[start:])
+	return out.String()
 }
 
 func (s *Server) attachmentsDir() string {

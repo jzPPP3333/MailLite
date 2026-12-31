@@ -52,7 +52,7 @@ import {
   OFFICIAL_GITHUB_SOURCE,
   resolveUpdateChecksumNotice,
   resolveUpdateModalDisplay,
-  sanitizeHttpsExternalUrl,
+  sanitizeOfficialGitHubUrl,
 } from '../utils/updateRelease';
 import {
   GITHUB_ISSUES_URL,
@@ -71,7 +71,7 @@ function safeHttpsUrl(
   raw?: string,
   fallback = GITHUB_RELEASES_URL
 ): string {
-  return sanitizeHttpsExternalUrl(raw, fallback);
+  return sanitizeOfficialGitHubUrl(raw, fallback);
 }
 
 function formatProgressBytes(bytes: number): string {
@@ -277,6 +277,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const swapEnterTimerRef = useRef<number | null>(null);
   const mountedRef = useRef<boolean>(true);
   const checkSeqRef = useRef<number>(0);
+  const checkAbortRef = useRef<AbortController | null>(null);
   const lastProgressSignalAtRef = useRef<number>(0);
   const progressDoneRefreshKeyRef = useRef<string>('');
   const latestProgressRef = useRef<UpdateProgressInfo | null>(updateProgress);
@@ -284,6 +285,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
   const clearAllTimers = useCallback(() => {
     pollCancelledRef.current = true;
+    checkAbortRef.current?.abort();
+    checkAbortRef.current = null;
     if (pollTimerRef.current !== null) {
       window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -314,15 +317,20 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     };
   }, [clearAllTimers]);
 
-  const runCheck = useCallback(async () => {
+  const runCheck = useCallback(async (runtime?: SystemVersionInfo) => {
       const seq = ++checkSeqRef.current;
+      checkAbortRef.current?.abort();
+      const controller = new AbortController();
+      checkAbortRef.current = controller;
       setChecking(true);
       setErrorMsg('');
       try {
         const res = await api.checkSystemUpdate(OFFICIAL_GITHUB_SOURCE.id, {
+          runtime,
           locale: isEn ? 'en' : 'zh',
+          signal: controller.signal,
         });
-        if (!mountedRef.current || seq !== checkSeqRef.current) return;
+        if (!mountedRef.current || seq !== checkSeqRef.current || controller.signal.aborted) return;
         publishUpdateCheckResult(res);
         setCheckResult(res);
         setLocalInfo(res);
@@ -333,7 +341,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           setShowNotes(true);
         }
       } catch (err) {
-        if (!mountedRef.current || seq !== checkSeqRef.current) return;
+        if (!mountedRef.current || seq !== checkSeqRef.current || controller.signal.aborted) return;
         setErrorMsg(
           err instanceof Error
             ? err.message
@@ -347,6 +355,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           // ignore
         }
       } finally {
+        if (checkAbortRef.current === controller) {
+          checkAbortRef.current = null;
+        }
         if (mountedRef.current && seq === checkSeqRef.current) {
           setChecking(false);
         }
@@ -360,6 +371,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       return;
     }
     let cancelled = false;
+    const initController = new AbortController();
     lastProgressSignalAtRef.current = 0;
     progressDoneRefreshKeyRef.current = '';
     setUpgradedDone(false);
@@ -375,8 +387,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     }
 
     (async () => {
+      let runtime: SystemVersionInfo | undefined;
       try {
-        const cfg = await api.getUpdateConfig();
+        const cfg = await api.getUpdateConfig(initController.signal);
+        runtime = cfg.runtime;
         if (cancelled || !mountedRef.current) return;
         publishUpdateConfig(cfg);
         setAutoUpdate(Boolean(cfg.auto_update));
@@ -398,12 +412,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         // 兼容降级：继续执行版本检查
       }
       if (!cancelled && mountedRef.current) {
-        await runCheck();
+        await runCheck(runtime);
       }
     })();
 
     return () => {
       cancelled = true;
+      initController.abort();
     };
   }, [open, clearAllTimers]);
 
@@ -1379,13 +1394,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.07] space-y-1.5">
                 <div className="flex items-center justify-between gap-3">
                   <span className="font-medium text-slate-800 dark:text-slate-100 text-xs">
-                    {tr('自动更新', 'Auto Update')}
+                    {tr('自动下载并安装', 'Download and install automatically')}
                   </span>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={autoUpdate}
-                    aria-label={tr('切换自动更新', 'Toggle auto update')}
+                    aria-label={tr('自动下载并安装', 'Download and install automatically')}
                     disabled={
                       !canAutoUpdate ||
                       savingConfig ||

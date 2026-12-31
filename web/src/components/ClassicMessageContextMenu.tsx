@@ -422,7 +422,7 @@ export const ClassicMessageContextMenu: React.FC<
         </button>
       )}
 
-      {(onSnoozeMessage || onConvertToTask || onAddToCalendar) && (
+      {!IS_LITE_EDITION && (onSnoozeMessage || onConvertToTask || onAddToCalendar) && (
         <>
           <div className={sepCls} />
           {onSnoozeMessage && (

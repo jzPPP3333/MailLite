@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "MailLite OnlyIn · 悬浮接码助手",
+  "short_name": "MailLite OTP",
+  "version": "0.2.0",
+  "description": "零切窗邮箱别名生成、接码待命雷达与 OTP 一键回填（仅直连本机 MailLite OnlyIn 零正文子 Bot）",
+  "permissions": ["storage", "contextMenus", "clipboardWrite"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "MailLite OnlyIn 悬浮接码助手",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "commands": {
+    "toggle-floating-bar": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "唤出或隐藏悬浮接码助手"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "exclude_matches": ["http://127.0.0.1/*", "http://localhost/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "maillite-onlyin-extension",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "description": "MailLite OnlyIn 轻量 MV3 悬浮接码扩展（零框架，纯 TypeScript + esbuild）",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node tests/extension.test.ts",
+    "typecheck": "../web/node_modules/.bin/tsc --noEmit -p tsconfig.json"
+  }
+}

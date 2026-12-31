@@ -637,38 +637,42 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
         count: counts.spam_unread || counts.spam || 0,
         icon: <ShieldAlert className="w-4 h-4 text-rose-500" />,
       },
-      {
-        key: 'tasks',
-        keywords: 'tasks todo 待办 行动 任务 到期',
-        title: tr('待办', 'Tasks'),
-        subtitle: tr('查看全部待办并标记完成 / 删除', 'Manage all tasks — complete or delete'),
-        count: counts.tasks_open ?? 0,
-        icon: <ListTodo className="w-4 h-4 text-violet-500" />,
-      },
-      {
-        key: 'calendar',
-        keywords: 'calendar schedule 日程 行动 议程',
-        title: tr('日程', 'Calendar'),
-        subtitle: tr('按 今天 / 明天 / 本周 / 更晚 查看全部日程', 'All events grouped by day period'),
-        count: counts.upcoming_events ?? 0,
-        icon: <CalendarDays className="w-4 h-4 text-sky-500" />,
-      },
-      {
-        key: 'meetings',
-        keywords: 'meetings meeting 会议 邀请 入会 行动',
-        title: tr('会议', 'Meetings'),
-        subtitle: tr('汇总邮件中的会议邀请并快速接受 / 暂定 / 拒绝', 'Meeting invites from mail with one-click RSVP'),
-        count: counts.upcoming_meetings ?? 0,
-        icon: <Video className="w-4 h-4 text-teal-500" />,
-      },
-      {
-        key: 'snoozed',
-        keywords: 'snooze snoozed later 稍后处理 稍后 延后 回流',
-        title: tr('稍后处理', 'Snoozed'),
-        subtitle: tr('查看预定稍后回流的邮件并支持提前回流', 'Snoozed messages with one-click return now'),
-        count: counts.snoozed ?? 0,
-        icon: <Clock className="w-4 h-4 text-amber-500" />,
-      },
+      ...(!IS_LITE_EDITION
+        ? [
+            {
+              key: 'tasks' as const,
+              keywords: 'tasks todo 待办 行动 任务 到期',
+              title: tr('待办', 'Tasks'),
+              subtitle: tr('查看全部待办并标记完成 / 删除', 'Manage all tasks — complete or delete'),
+              count: counts.tasks_open ?? 0,
+              icon: <ListTodo className="w-4 h-4 text-violet-500" />,
+            },
+            {
+              key: 'calendar' as const,
+              keywords: 'calendar schedule 日程 行动 议程',
+              title: tr('日程', 'Calendar'),
+              subtitle: tr('按 今天 / 明天 / 本周 / 更晚 查看全部日程', 'All events grouped by day period'),
+              count: counts.upcoming_events ?? 0,
+              icon: <CalendarDays className="w-4 h-4 text-sky-500" />,
+            },
+            {
+              key: 'meetings' as const,
+              keywords: 'meetings meeting 会议 邀请 入会 行动',
+              title: tr('会议', 'Meetings'),
+              subtitle: tr('汇总邮件中的会议邀请并快速接受 / 暂定 / 拒绝', 'Meeting invites from mail with one-click RSVP'),
+              count: counts.upcoming_meetings ?? 0,
+              icon: <Video className="w-4 h-4 text-teal-500" />,
+            },
+            {
+              key: 'snoozed' as const,
+              keywords: 'snooze snoozed later 稍后处理 稍后 延后 回流',
+              title: tr('稍后处理', 'Snoozed'),
+              subtitle: tr('查看预定稍后回流的邮件并支持提前回流', 'Snoozed messages with one-click return now'),
+              count: counts.snoozed ?? 0,
+              icon: <Clock className="w-4 h-4 text-amber-500" />,
+            },
+          ]
+        : []),
     ];
 
     for (const v of smartViews) {
@@ -998,32 +1002,36 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
           onClose();
         },
       },
-      {
-        id: 'cmd-remote-images',
-        keywords: 'image remote block show 外链 图片 屏蔽 展示 显示 隐私',
-        title: allowRemoteImages
-          ? tr(
-              '切换为「默认屏蔽外链图片」',
-              'Switch to Block Remote Images by Default'
-            )
-          : tr(
-              '切换为「默认展示外链图片」',
-              'Switch to Show Remote Images by Default'
-            ),
-        subtitle: tr(
-          '控制打开邮件时默认加载外部图标配图，或默认拦截外链图片',
-          'Control whether external images in emails are loaded or blocked by default'
-        ),
-        icon: allowRemoteImages ? (
-          <ShieldCheck className="w-4 h-4 text-amber-500" />
-        ) : (
-          <ImageIcon className="w-4 h-4 text-blue-500" />
-        ),
-        run: () => {
-          setAllowRemoteImages(!allowRemoteImages);
-          onClose();
-        },
-      },
+      ...(!IS_LITE_EDITION
+        ? [
+            {
+              id: 'cmd-remote-images',
+              keywords: 'image remote block show 外链 图片 屏蔽 展示 显示 隐私',
+              title: allowRemoteImages
+                ? tr(
+                    '切换为「默认屏蔽外链图片」',
+                    'Switch to Block Remote Images by Default'
+                  )
+                : tr(
+                    '切换为「默认展示外链图片」',
+                    'Switch to Show Remote Images by Default'
+                  ),
+              subtitle: tr(
+                '控制打开邮件时默认加载外部图标配图，或默认拦截外链图片',
+                'Control whether external images in emails are loaded or blocked by default'
+              ),
+              icon: allowRemoteImages ? (
+                <ShieldCheck className="w-4 h-4 text-amber-500" />
+              ) : (
+                <ImageIcon className="w-4 h-4 text-blue-500" />
+              ),
+              run: () => {
+                setAllowRemoteImages(!allowRemoteImages);
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-attachment-thumb-height',
         keywords:
@@ -1337,6 +1345,11 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
                 : tr('软件更新', 'Software Updates'),
               subtitle: updateState.hasUpdate
                 ? `${updateHint} · ${tr('点击查看更新说明与升级选项', 'Click to view release notes & upgrade')}`
+                : IS_LITE_EDITION
+                ? tr(
+                    '检查新版本并查看更新说明',
+                    'Check for updates and read release notes'
+                  )
                 : tr(
                     '检查新版本、查看更新说明与自动更新',
                     'Check for updates, release notes & auto-update'
@@ -1414,6 +1427,7 @@ const CommandPaletteInner: React.FC<CommandPaletteInnerProps> = ({
     }
 
     if (
+      !IS_LITE_EDITION &&
       onClickFeedback &&
       !shouldHideFeedbackBotForOfficialSelf(accounts, 0)
     ) {

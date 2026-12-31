@@ -1,3 +1,4 @@
+import { IS_LITE_EDITION } from '../edition';
 import { isHostApp } from '../platform/bridge';
 
 export interface MailSandboxUrlOptions {
@@ -29,7 +30,7 @@ export function buildMailSandboxUrl({
   if (dark) {
     params.set('theme', 'dark');
   }
-  if (!allowRemoteImages) {
+  if (IS_LITE_EDITION || !allowRemoteImages) {
     params.set('remote_img', '0');
   }
   if (hostApp) {

@@ -21,6 +21,7 @@ import {
   type ServiceStatus,
   type SystemSettings,
 } from '../../api/client';
+import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import {
   getHostPlatform,
@@ -588,7 +589,7 @@ export const MobileAndNotifySection: React.FC<MobileAndNotifySectionProps> = ({
       )}
 
       {/* 外部推送通道统一折叠列表（Bark / Telegram / NTFY / Webhook） */}
-      {showPushAndDnd && (
+      {showPushAndDnd && !IS_LITE_EDITION && (
         <SettingsGroup
           id="settings-notify-channels"
           highlighted={highlightedAnchor === 'settings-notify-channels'}

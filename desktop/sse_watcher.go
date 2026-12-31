@@ -186,7 +186,7 @@ func (c *DesktopController) consumeSSEOnce(ctx context.Context, client *http.Cli
 			}
 		case "new_message":
 			var msg store.MessageSummary
-			if json.Unmarshal(env.Payload, &msg) == nil && msg.OTPCode != "" {
+			if json.Unmarshal(env.Payload, &msg) == nil && (msg.OTPCode != "" || msg.VerifyURL != "") {
 				sender := msg.FromName
 				if sender == "" {
 					sender = msg.FromAddress

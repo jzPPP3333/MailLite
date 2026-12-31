@@ -100,6 +100,7 @@ func (c *DesktopController) installAppMenu() {
 
 	repoBaseURL := "https://github.com/" + config.OfficialRepo
 	helpMenu := menu.AddSubmenu(tr("帮助", "Help"))
+	helpMenu.Add(desktopAppName + " " + config.Version).SetEnabled(false)
 	helpMenu.Add(tr("检查软件更新...", "Check for Updates...")).OnClick(func(_ *application.Context) {
 		c.ensureMainWindow("")
 		c.emitHostNavigate(map[string]any{"open_updates": true})

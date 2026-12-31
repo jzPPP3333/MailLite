@@ -16,14 +16,47 @@ import {
   type TGCategoryCounts, type TGCustomFolder, type TGCustomFolderInput,
   type TGListGroupSortMode, type TGPrefAction, type TGSceneKey,
 } from '../api/client';
-import { AccountModal } from '../components/AccountModal';
 import { PaneResizeHandle } from '../components/PaneResizeHandle';
-import { SettingsModal } from '../components/SettingsModal';
-import { ShareLinksModal } from '../components/ShareLinksModal';
-import { ShortcutsModal } from '../components/ShortcutsModal';
-import { UpdateModal } from '../components/UpdateModal';
+import { OTPWaitingRadarBar } from '../components/OTPWaitingRadarBar';
 import { WallpaperStage } from '../components/WallpaperStage';
+import {
+  OTP_DIAGNOSE_EVENT,
+  notifyOTPRadarIncomingMessage,
+  primeOTPRadarMessageBaseline,
+} from '../utils/otpRadarBus';
+import { parseAccountConnectionError } from '../utils/accountError';
 import { IS_LITE_EDITION } from '../edition';
+
+const LazyAccountModal = React.lazy(() =>
+  import('../components/AccountModal').then((m) => ({ default: m.AccountModal }))
+);
+const LazySettingsModal = React.lazy(() =>
+  import('../components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const ShareLinksModal = React.lazy(() =>
+  import('../components/ShareLinksModal').then((m) => ({ default: m.ShareLinksModal }))
+);
+const ShortcutsModal = React.lazy(() =>
+  import('../components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
+const LazyOTPDiagnoseModal = React.lazy(() =>
+  import('../components/OTPDiagnoseModal').then((m) => ({ default: m.OTPDiagnoseModal }))
+);
+const LazyUpdateModal = React.lazy(() =>
+  import('../components/UpdateModal').then((m) => ({ default: m.UpdateModal }))
+);
+const LazyTelegramCommandPalette = React.lazy(() =>
+  import('./TelegramCommandPalette').then((m) => ({ default: m.TelegramCommandPalette }))
+);
+const LazyTelegramFolderModal = React.lazy(() =>
+  import('./TelegramFolderModal').then((m) => ({ default: m.TelegramFolderModal }))
+);
+const LazyTelegramHTMLModal = React.lazy(() =>
+  import('./TelegramHTMLModal').then((m) => ({ default: m.TelegramHTMLModal }))
+);
+const LazyTelegramTriageModal = React.lazy(() =>
+  import('./TelegramTriageModal').then((m) => ({ default: m.TelegramTriageModal }))
+);
 import { AnimatedFloatingPresence, useRetainedValue } from '../hooks/useAnimeMotion';
 import type { ChatSwitchDirection } from '../utils/animeMotion';
 import {
@@ -86,13 +119,9 @@ import type { OTPBotSubFilter } from './stream/TelegramBotComposer';
 import {
   TelegramChatList, type ActiveChatTarget, type TelegramActiveChatTarget, type TGFolderFilter, type TGViewMode,
 } from './TelegramChatList';
-import { TelegramActionBotView } from './TelegramActionBotView';
 import { subscribeActionsChanged } from '../utils/actionsHelpers';
-import { TelegramCommandPalette } from './TelegramCommandPalette';
 import { TelegramContactInspector } from './TelegramContactInspector';
-import { TelegramFolderModal } from './TelegramFolderModal';
-import { TelegramHTMLModal } from './TelegramHTMLModal';
-import { TelegramTriageModal, type TriageExecutionResult } from './TelegramTriageModal';
+import type { TriageExecutionResult } from './TelegramTriageModal';
 import { resolveThreadScene } from './chatlist/TelegramChatRows';
 import { shouldHideFeedbackBotForOfficialSelf } from '../utils/officialFeedback';
 import { pickBestOTPMessageForShortcut } from '../utils/mailShortcuts';
@@ -153,6 +182,9 @@ import { TGSeamQuickSwitcher } from './TGSeamQuickSwitcher';
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() => import('./TelegramComposeModal').then((m) => ({ default: m.TelegramComposeModal })))
   : null;
+const LazyTelegramActionBotView = !IS_LITE_EDITION
+  ? React.lazy(() => import('./TelegramActionBotView').then((m) => ({ default: m.TelegramActionBotView })))
+  : null;
 
 const THREADS_PAGE_SIZE = 160;
 const MAX_THREADS_SILENT_REFRESH_LIMIT = 300;
@@ -193,6 +225,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [accounts, setAccounts] = useState<Account[]>(
     () => initialWarmOverview?.accounts ?? []
   );
+  const [oauthBannerDismissed, setOauthBannerDismissed] = useState(false);
   const [presets, setPresets] = useState<ProviderPreset[]>(
     () => initialWarmPresets ?? []
   );
@@ -448,6 +481,30 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [botsRefreshTick, setBotsRefreshTick] = useState(0);
 
   const [messagesDesc, setMessagesDesc] = useState<ChatBubbleMessage[]>([]);
+
+  useEffect(() => {
+    let maxId = 0;
+    for (const item of messagesDesc) {
+      if (typeof item.id === 'number' && item.id > maxId) maxId = item.id;
+    }
+    if (maxId > 0) primeOTPRadarMessageBaseline(maxId);
+  }, [messagesDesc]);
+  const [diagnoseMessageId, setDiagnoseMessageId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const onDiagnoseEvent = (ev: Event) => {
+      const mid = Number(
+        (ev as CustomEvent<{ messageId?: number }>).detail?.messageId || 0
+      );
+      if (mid > 0) setDiagnoseMessageId(mid);
+    };
+    window.addEventListener(OTP_DIAGNOSE_EVENT, onDiagnoseEvent as EventListener);
+    return () =>
+      window.removeEventListener(
+        OTP_DIAGNOSE_EVENT,
+        onDiagnoseEvent as EventListener
+      );
+  }, []);
   const [messagesChatIdentity, setMessagesChatIdentity] = useState('');
   const [totalChatMessages, setTotalChatMessages] = useState(0);
   const [loadedStreamKey, setLoadedStreamKey] = useState<string>('');
@@ -826,6 +883,15 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     },
     [viewMode, folder, accountScopeId, setViewModePersisted]
   );
+
+  const loadAccountGroups = useCallback(async () => {
+    // TelegramChatTopBar 自行拉取分组并监听该事件刷新，这里只需广播变更通知
+    window.dispatchEvent(new Event('mh:account-groups-changed'));
+  }, []);
+
+  useEffect(() => {
+    void loadAccountGroups();
+  }, [loadAccountGroups]);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -1481,6 +1547,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   }, [loadThreads]);
 
   useEffect(() => {
+    if (IS_LITE_EDITION) return;
     return subscribeActionsChanged(() => {
       setActionRefreshTick((v) => v + 1);
       void loadOverview();
@@ -1591,6 +1658,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const handleSelectChat = useCallback(
     (target: TelegramActiveChatTarget) => {
       if (target.kind === 'action_bot') {
+        if (IS_LITE_EDITION) return;
         setActionBotOpen(true);
         setFocusedMessageTarget(null);
         pendingFocusBubbleRef.current = null;
@@ -1933,22 +2001,26 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     }
 
     const showFeedbackBot =
+      !IS_LITE_EDITION &&
       accounts.length > 0 &&
       !shouldHideFeedbackBotForOfficialSelf(accounts, accountScopeId);
-    const actionTotalCount =
-      (counts.tasks_open ?? 0) +
-      Math.max(
-        counts.upcoming_events ?? 0,
-        counts.upcoming_meetings ?? 0
-      ) +
-      (counts.snoozed ?? 0);
-    const showActionQuickBot = shouldShowActionBotInPinnedStrip({
-      viewingArchived,
-      activeFolderId,
-      folder,
-      actionTotalCount,
-      accountsCount: accounts.length,
-    });
+    const actionTotalCount = IS_LITE_EDITION
+      ? 0
+      : (counts.tasks_open ?? 0) +
+        Math.max(
+          counts.upcoming_events ?? 0,
+          counts.upcoming_meetings ?? 0
+        ) +
+        (counts.snoozed ?? 0);
+    const showActionQuickBot =
+      !IS_LITE_EDITION &&
+      shouldShowActionBotInPinnedStrip({
+        viewingArchived,
+        activeFolderId,
+        folder,
+        actionTotalCount,
+        accountsCount: accounts.length,
+      });
     const canShowRail = shouldShowPinnedStripRail({
       viewingArchived,
       searchQuery: searchInput,
@@ -1970,20 +2042,25 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         otpUnreadCount: otpBot.unread_count,
       });
     const manualStripShowingActionBot =
-      canShowRail && !pinnedStripCollapsed && showActionQuickBot;
-    const actionPlacement = resolveActionBotListPlacement({
-      viewMode,
-      viewingArchived,
-      activeFolderId,
-      folder,
-      groupSortMode,
-      searchQuery: searchInput,
-      manualStripShowingActionBot,
-      desktopCollapsed: sidebarCollapsed,
-      accountsCount: accounts.length,
-      actionBotPinned,
-      actionTotalCount,
-    });
+      !IS_LITE_EDITION &&
+      canShowRail &&
+      !pinnedStripCollapsed &&
+      showActionQuickBot;
+    const actionPlacement = IS_LITE_EDITION
+      ? { showInPinnedDock: false, showInMainList: false, insertBeforeIndex: -1 }
+      : resolveActionBotListPlacement({
+          viewMode,
+          viewingArchived,
+          activeFolderId,
+          folder,
+          groupSortMode,
+          searchQuery: searchInput,
+          manualStripShowingActionBot,
+          desktopCollapsed: sidebarCollapsed,
+          accountsCount: accounts.length,
+          actionBotPinned,
+          actionTotalCount,
+        });
     const actionTarget: TelegramActiveChatTarget = { kind: 'action_bot' };
     const placement = resolveOTPBotListPlacement({
       viewMode,
@@ -2421,6 +2498,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
     },
     onNewMessage: (incoming) => {
+      notifyOTPRadarIncomingMessage(incoming);
       const cur = runtimeRef.current;
       const excludedFromUnified =
         incoming.exclude_from_unified === true ||
@@ -3667,6 +3745,18 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     ]
   );
 
+  const oauthReauthAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (acc) =>
+          acc.status === 'error' &&
+          Boolean(
+            parseAccountConnectionError(acc.last_error).oauthReauthNeeded
+          )
+      ),
+    [accounts]
+  );
+
   const handleOpenPalette = useCallback(() => setPaletteOpen(true), []);
   const handleTogglePinnedStrip = useStableCallback(() => {
     setPinnedStripCollapsed(!pinnedStripCollapsed);
@@ -3713,9 +3803,35 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         aria-hidden="true"
         className="hidden md:block absolute inset-x-0 top-0 h-3 z-1 desktop-drag-region"
       />
+      {oauthReauthAccounts.length > 0 && !oauthBannerDismissed && (
+        <div className="absolute left-1/2 top-3.5 -translate-x-1/2 z-40 pointer-events-auto desktop-no-drag flex items-center gap-2 max-w-[92vw] px-3 py-1.5 rounded-full bg-amber-50 dark:bg-amber-950/85 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-100 text-[11.5px] shadow-sm">
+          <span className="truncate">
+            {tr(
+              `检测到 ${oauthReauthAccounts.length} 个邮箱 OAuth2 授权已失效（如 ${oauthReauthAccounts[0].email}）`,
+              `${oauthReauthAccounts.length} mailbox OAuth2 authorization(s) expired (e.g. ${oauthReauthAccounts[0].email})`
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => openEditAccountModal(oauthReauthAccounts[0])}
+            className="shrink-0 px-2 py-0.5 rounded-full bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold cursor-pointer"
+          >
+            {tr('立即重授权', 'Re-authorize')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOauthBannerDismissed(true)}
+            title={tr('关闭提示', 'Dismiss')}
+            aria-label={tr('关闭提示', 'Dismiss')}
+            className="shrink-0 p-0.5 rounded-full hover:bg-amber-500/15 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <div
         className={`tg-left-pane-slot ${
-          mobileInRoom && (activeChat || actionBotOpen) ? 'hidden' : 'flex'
+          mobileInRoom && (activeChat || (!IS_LITE_EDITION && actionBotOpen)) ? 'hidden' : 'flex'
         } md:flex w-full md:w-auto h-full shrink-0 relative z-25`}
       >
         <div
@@ -3730,7 +3846,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           senders={senders} totalSenders={totalSenders} hasMoreThreads={hasMoreThreads}
           loadingMoreThreads={loadingMoreThreads} loadMoreThreadsFailed={loadMoreThreadsFailed}
           pinnedSenders={pinnedSenders} channels={channels}
-          otpBot={otpBot} triageBadgeCount={triageBadgeCount} activeChat={actionBotOpen ? { kind: 'action_bot' as const } : activeChat}
+          otpBot={otpBot} triageBadgeCount={triageBadgeCount} activeChat={!IS_LITE_EDITION && actionBotOpen ? { kind: 'action_bot' as const } : activeChat}
           searchQuery={searchInput} searchError={searchError} searchInputRef={searchInputRef} loading={loadingThreads}
           syncingAll={syncingAll} sseConnected={sseConnected}
           themeMode={themeMode} resolvedTheme={resolvedTheme}
@@ -3811,22 +3927,30 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             ? ({ '--mh-tg-inspector-w': `${effectiveInspectorWidth}px` } as React.CSSProperties)
             : undefined
         }
-        className={`${mobileInRoom && (activeChat || actionBotOpen) ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full relative z-10 overflow-hidden`}
+        className={`${mobileInRoom && (activeChat || (!IS_LITE_EDITION && actionBotOpen)) ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 h-full relative z-10 overflow-hidden`}
       >
         <div
           aria-hidden="true"
           className="hidden md:block absolute inset-x-0 top-0 h-3 -z-10 desktop-drag-region"
         />
-        {actionBotOpen ? (
-          <TelegramActionBotView
-            onLocateMessage={(id) => {
-              setActionBotOpen(false);
-              void focusMessageById(id);
-            }}
-            refreshTick={actionRefreshTick}
-            onChanged={() => void loadOverview()}
-            onToast={showQuickToast}
-          />
+        <OTPWaitingRadarBar
+          onLocateMessage={(mid) => {
+            if (!IS_LITE_EDITION) setActionBotOpen(false);
+            void focusMessageById(mid);
+          }}
+        />
+        {!IS_LITE_EDITION && actionBotOpen && LazyTelegramActionBotView ? (
+          <Suspense fallback={null}>
+            <LazyTelegramActionBotView
+              onLocateMessage={(id) => {
+                setActionBotOpen(false);
+                void focusMessageById(id);
+              }}
+              refreshTick={actionRefreshTick}
+              onChanged={() => void loadOverview()}
+              onToast={showQuickToast}
+            />
+          </Suspense>
         ) : (
         <>
         <TelegramBubbleStream
@@ -4008,72 +4132,84 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         </AnimatedFloatingPresence>
       </div>
 
-      <TelegramCommandPalette
-        open={paletteOpen} senders={senders} channels={channels}
-        customFolders={customFolders} groupSortMode={groupSortMode}
-        accounts={accounts} otpBot={otpBot} accountScopeId={accountScopeId}
-        resolvedTheme={resolvedTheme} chatDisplayMode={chatDisplayMode}
-        pinnedStripCollapsed={pinnedStripCollapsed}
-        onClose={() => setPaletteOpen(false)} onSelectChat={handleSelectChat}
-        onFocusMessage={(mid) => focusMessageById(mid)}
-        onSelectCustomFolder={(fid) => { setViewMode('sender'); setActiveFolderId(fid); setMobileInRoom(false); }}
-        onOpenCreateFolder={() => handleOpenCreateFolder('')}
-        onChangeGroupSortMode={setGroupSortMode} onOpenTriage={() => setTriageOpen(true)}
-        onSyncAll={handleSyncAll}
-        onToggleChatDisplayMode={() => setChatDisplayMode(chatDisplayMode === 'bubble' ? 'card' : 'bubble')}
-        onTogglePinnedStrip={() =>
-          setPinnedStripCollapsed(!pinnedStripCollapsed)
-        }
-        onToggleTheme={toggleQuickTheme}
-        onOpenCompose={!IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined}
-        onOpenAddAccount={openAddAccountModal}
-        onOpenBackupAccount={openBackupAccountModal}
-        onEditAccount={openEditAccountModal}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenUpdates={() => setUpdateModalOpen(true)}
-        onOpenShareLinks={() => handleOpenShareLinksModal(null)}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onMarkAllRead={handleMarkAllChatsRead}
-        currentSearch={searchInput}
-        savedSearches={savedSearches}
-        onApplySavedSearch={handleApplySavedSearch}
-        onSaveSearch={handleSaveSearchInTG}
-        onDeleteSavedSearch={handleDeleteSavedSearchInTG}
-        onSwitchClassic={onNavigateClassic}
-      />
+      <Suspense fallback={null}>
+        {paletteOpen && (
+          <LazyTelegramCommandPalette
+            open={paletteOpen} senders={senders} channels={channels}
+            customFolders={customFolders} groupSortMode={groupSortMode}
+            accounts={accounts} otpBot={otpBot} accountScopeId={accountScopeId}
+            resolvedTheme={resolvedTheme} chatDisplayMode={chatDisplayMode}
+            pinnedStripCollapsed={pinnedStripCollapsed}
+            onClose={() => setPaletteOpen(false)} onSelectChat={handleSelectChat}
+            onFocusMessage={(mid) => focusMessageById(mid)}
+            onSelectCustomFolder={(fid) => { setViewMode('sender'); setActiveFolderId(fid); setMobileInRoom(false); }}
+            onOpenCreateFolder={() => handleOpenCreateFolder('')}
+            onChangeGroupSortMode={setGroupSortMode} onOpenTriage={() => setTriageOpen(true)}
+            onSyncAll={handleSyncAll}
+            onToggleChatDisplayMode={() => setChatDisplayMode(chatDisplayMode === 'bubble' ? 'card' : 'bubble')}
+            onTogglePinnedStrip={() =>
+              setPinnedStripCollapsed(!pinnedStripCollapsed)
+            }
+            onToggleTheme={toggleQuickTheme}
+            onOpenCompose={!IS_LITE_EDITION ? () => handleOpenComposeModal('', undefined) : undefined}
+            onOpenAddAccount={openAddAccountModal}
+            onOpenBackupAccount={openBackupAccountModal}
+            onEditAccount={openEditAccountModal}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenUpdates={() => setUpdateModalOpen(true)}
+            onOpenShareLinks={() => handleOpenShareLinksModal(null)}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onMarkAllRead={handleMarkAllChatsRead}
+            currentSearch={searchInput}
+            savedSearches={savedSearches}
+            onApplySavedSearch={handleApplySavedSearch}
+            onSaveSearch={handleSaveSearchInTG}
+            onDeleteSavedSearch={handleDeleteSavedSearchInTG}
+            onSwitchClassic={onNavigateClassic}
+          />
+        )}
 
-      <ShortcutsModal
-        open={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
+        {shortcutsOpen && (
+          <ShortcutsModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+          />
+        )}
 
-      <ShareLinksModal
-        open={shareLinksOpen}
-        accounts={accounts}
-        initialAccountId={shareLinksAccountId}
-        onClose={() => setShareLinksOpen(false)}
-      />
+        {shareLinksOpen && (
+          <ShareLinksModal
+            open={shareLinksOpen}
+            accounts={accounts}
+            initialAccountId={shareLinksAccountId}
+            onClose={() => setShareLinksOpen(false)}
+          />
+        )}
 
-      <TelegramTriageModal
-        open={triageOpen} accountScopeId={accountScopeId}
-        onClose={() => setTriageOpen(false)} onApplied={handleTriageApplied}
-      />
+        {triageOpen && (
+          <LazyTelegramTriageModal
+            open={triageOpen} accountScopeId={accountScopeId}
+            onClose={() => setTriageOpen(false)} onApplied={handleTriageApplied}
+          />
+        )}
 
-      <TelegramFolderModal
-        open={folderModalOpen} editingFolder={editingFolder} allFolders={customFolders}
-        initialSenderKey={initialFolderSenderKey} accounts={accounts}
-        knownSenders={allKnownSenders.length > 0 ? allKnownSenders : senders}
-        onClose={() => setFolderModalOpen(false)} onSave={handleSaveCustomFolder}
-        onReorderFolders={handleReorderCustomFolders} onDelete={handleDeleteCustomFolder}
-      />
+        {folderModalOpen && (
+          <LazyTelegramFolderModal
+            open={folderModalOpen} editingFolder={editingFolder} allFolders={customFolders}
+            initialSenderKey={initialFolderSenderKey} accounts={accounts}
+            knownSenders={allKnownSenders.length > 0 ? allKnownSenders : senders}
+            onClose={() => setFolderModalOpen(false)} onSave={handleSaveCustomFolder}
+            onReorderFolders={handleReorderCustomFolders} onDelete={handleDeleteCustomFolder}
+          />
+        )}
 
-      <TelegramHTMLModal
-        message={htmlModalMessage} accounts={accounts} resolvedTheme={resolvedTheme}
-        onClose={handleCloseHTMLModal} onTranslationCached={handleUpdateCachedTranslation}
-      />
+        {htmlModalMessage && (
+          <LazyTelegramHTMLModal
+            message={htmlModalMessage} accounts={accounts} resolvedTheme={resolvedTheme}
+            onClose={handleCloseHTMLModal} onTranslationCached={handleUpdateCachedTranslation}
+          />
+        )}
 
-      {!IS_LITE_EDITION && LazyTelegramComposeModal && composeChunkMounted && (
-        <Suspense fallback={null}>
+        {!IS_LITE_EDITION && LazyTelegramComposeModal && composeChunkMounted && (
           <LazyTelegramComposeModal
             open={composeOpen}
             accounts={accounts}
@@ -4115,45 +4251,68 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             onSent={handleSentMessage}
             onQueued={handleOutboxQueued}
           />
-        </Suspense>
+        )}
+
+        {accountModalOpen && (
+          <LazyAccountModal
+            open={accountModalOpen} editingAccount={liveEditingAccount}
+            initialTab={accountModalTab}
+            accounts={accounts} onSelectAccount={setEditingAccount}
+            onSyncAccount={handleSyncSingleAccount} presets={presets}
+            onClose={() => setAccountModalOpen(false)}
+            onSaved={() => {
+              loadOverview();
+              loadThreads(true);
+              if (activeChat) loadChatMessages(activeChat, true, 0);
+              void loadAccountGroups();
+            }}
+          />
+        )}
+
+        {settingsOpen && (
+          <LazySettingsModal
+            open={settingsOpen}
+            viewContext="tg"
+            accounts={accounts}
+            onSwitchView={(target) => {
+              if (target === 'classic') onNavigateClassic();
+            }}
+            onAccountsChanged={() => {
+              loadOverview();
+              loadThreads(true);
+              if (activeChat) loadChatMessages(activeChat, true, 0);
+              void loadAccountGroups();
+            }}
+            onClose={() => {
+              setSettingsOpen(false);
+              void loadAccountGroups();
+            }}
+          />
+        )}
+
+        {diagnoseMessageId !== null && (
+          <LazyOTPDiagnoseModal
+            messageId={diagnoseMessageId}
+            onClose={() => setDiagnoseMessageId(null)}
+          />
+        )}
+
+        {updateModalOpen && (
+          <LazyUpdateModal
+            open={updateModalOpen}
+            onClose={() => setUpdateModalOpen(false)}
+          />
+        )}
+      </Suspense>
+
+      {!IS_LITE_EDITION && (
+        <TGSeamQuickSwitcher
+          visible={seamLabVisible}
+          seamStyle={seamStyle}
+          onSelect={setSeamStyle}
+          onDismiss={() => setSeamLabVisible(false)}
+        />
       )}
-
-      <AccountModal
-        open={accountModalOpen} editingAccount={liveEditingAccount}
-        initialTab={accountModalTab}
-        accounts={accounts} onSelectAccount={setEditingAccount}
-        onSyncAccount={handleSyncSingleAccount} presets={presets}
-        onClose={() => setAccountModalOpen(false)}
-        onSaved={() => {
-          loadOverview();
-          loadThreads(true);
-          if (activeChat) loadChatMessages(activeChat, true, 0);
-        }}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        viewContext="tg"
-        accounts={accounts}
-        onAccountsChanged={() => {
-          loadOverview();
-          loadThreads(true);
-          if (activeChat) loadChatMessages(activeChat, true, 0);
-        }}
-        onClose={() => setSettingsOpen(false)}
-      />
-
-      <UpdateModal
-        open={updateModalOpen}
-        onClose={() => setUpdateModalOpen(false)}
-      />
-
-      <TGSeamQuickSwitcher
-        visible={seamLabVisible}
-        seamStyle={seamStyle}
-        onSelect={setSeamStyle}
-        onDismiss={() => setSeamLabVisible(false)}
-      />
     </div>
   );
 };

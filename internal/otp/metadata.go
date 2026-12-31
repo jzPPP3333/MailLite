@@ -45,6 +45,12 @@ var (
 		// 日文句式：10分間有効 / 有効期限は15分 / 15分以内（必须带前缀或后缀，避免误匹配中文时间戳与重发冷却秒数）
 		regexp.MustCompile(`(?i)(\d{1,3})\s*(秒|分間?|時間)\s*(?:以内|有効)`),
 		regexp.MustCompile(`(?i)有効期限\s*(?:は|:|：)?\s*(\d{1,3})\s*(秒|分間?|時間)`),
+		// 韩文句式：10분 이내 / 5분 동안 유효 / 유효시간 5분
+		regexp.MustCompile(`(?i)(\d{1,3})\s*(분|초)\s*(?:이내|동안|간)`),
+		regexp.MustCompile(`(?i)유효\s*시간\s*(?:은|는|:|：)?\s*(\d{1,3})\s*(분|초|시간)`),
+		// 法/德/西语有效期声明：valable 15 minutes / gültig für 10 Minuten / válido por 10 minutos / expire dans 10 minutes / läuft in 15 Minuten ab / expira en 15 minutos
+		regexp.MustCompile(`(?i)\b(?:valable|gültig\s+für|válido\s+por)\s+(\d{1,3})\s*(secondes?|sekunden?|segundos?|minutes?|minuten?|minutos?|heures?|stunden?|horas?)\b`),
+		regexp.MustCompile(`(?i)\b(?:expire(?:nt)?\s+dans|läuft\s+in|expira\s+en)\s+(\d{1,3})\s*(secondes?|sekunden?|segundos?|minutes?|minuten?|minutos?|heures?|stunden?|horas?)(?:\s+ab)?\b`),
 	}
 
 	multiPartTLDs = map[string]bool{
@@ -180,11 +186,16 @@ func ExtractTTLSeconds(subject, textBody, htmlBody string) int {
 			unit := strings.ToLower(strings.TrimSpace(m[2]))
 			sec := 0
 			switch {
-			case strings.HasPrefix(unit, "sec") || strings.HasPrefix(unit, "秒"):
+			case strings.HasPrefix(unit, "sec") || strings.HasPrefix(unit, "秒") ||
+				strings.HasPrefix(unit, "초") || strings.HasPrefix(unit, "sek") || strings.HasPrefix(unit, "seg"):
 				sec = val
-			case strings.HasPrefix(unit, "min") || strings.HasPrefix(unit, "分"):
+			case strings.HasPrefix(unit, "min") || strings.HasPrefix(unit, "分") ||
+				strings.HasPrefix(unit, "분"):
 				sec = val * 60
-			case strings.HasPrefix(unit, "hour") || strings.HasPrefix(unit, "hr") || strings.Contains(unit, "时") || strings.Contains(unit, "時"):
+			case strings.HasPrefix(unit, "hour") || strings.HasPrefix(unit, "hr") ||
+				strings.Contains(unit, "时") || strings.Contains(unit, "時") ||
+				strings.HasPrefix(unit, "heure") || strings.HasPrefix(unit, "stunde") ||
+				strings.HasPrefix(unit, "hora") || strings.HasPrefix(unit, "시간"):
 				sec = val * 3600
 			}
 			if sec >= 60 && sec <= 86400 {
@@ -421,6 +432,7 @@ func Diagnose(subject, textBody, htmlBody, fromAddr string, recipientHints ...st
 	if strings.TrimSpace(htmlBody) != "" && IsCSSPollutedText(effectiveText) {
 		effectiveText = ""
 	}
+	effectiveText = stripQuotedReplyPlainText(effectiveText)
 	cleanText := sanitizeText(effectiveText)
 	if plainFromHTML != "" {
 		cleanHTML := sanitizeText(plainFromHTML)

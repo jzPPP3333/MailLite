@@ -134,6 +134,10 @@ export function extractDistinctRecipientTarget(
     return single;
   }
   if (addrs.length > 1) {
+    if (acct) {
+      const external = addrs.filter((a) => a.toLowerCase() !== acct);
+      return external.length === 0 ? '' : external.join(', ');
+    }
     return addrs.join(', ');
   }
   if (acct && rawTo.toLowerCase() === acct) {

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Clock,
+  Columns3,
   Image as ImageIcon,
   Languages,
   LayoutPanelLeft,
+  MessageSquare,
   MessageSquareText,
   RotateCcw,
 } from 'lucide-react';
@@ -53,6 +55,7 @@ export interface AppearancePrefsSectionProps {
   settings: SystemSettings;
   highlightedAnchor?: string;
   onPatchSettings: (patch: Partial<SystemSettings>) => void;
+  onSwitchView?: (target: 'tg' | 'classic') => void;
 }
 
 export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
@@ -61,6 +64,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
   settings,
   highlightedAnchor,
   onPatchSettings,
+  onSwitchView,
 }) => {
   const { tr } = useI18n();
   const resolvedViewContext: 'classic' | 'tg' =
@@ -157,6 +161,69 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
     <div className="space-y-4">
       {showAppearance && (
         <>
+          {/* 界面视图模式（按需懒加载：切换后自动记住为下次默认启动视图） */}
+          {onSwitchView && (
+            <SettingsGroup
+              id="settings-appearance-view"
+              highlighted={highlightedAnchor === 'settings-appearance-view'}
+              title={tr('界面视图模式', 'Interface View Mode')}
+              action={
+                <span className="text-[11px] text-slate-400 dark:text-tg-faint">
+                  {tr('随时可切换 · 支持 ⌘K', 'Switch anytime · ⌘K')}
+                </span>
+              }
+            >
+              <div data-settings-view-switcher="1" className="p-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-view-mode-opt="tg"
+                  aria-pressed={resolvedViewContext === 'tg'}
+                  onClick={() => {
+                    if (resolvedViewContext !== 'tg') onSwitchView?.('tg');
+                  }}
+                  className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    resolvedViewContext === 'tg'
+                      ? 'border-emerald-500/70 bg-emerald-50/70 dark:border-emerald-500/60 dark:bg-emerald-500/12 text-slate-900 dark:text-white'
+                      : 'border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-input/70 dark:hover:bg-tg-hover text-slate-700 dark:text-tg-text'
+                  }`}
+                >
+                  <MessageSquare className="w-4 h-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold">
+                      {tr('TeleMail 对话', 'TeleMail Chat')}
+                    </span>
+                    <span className="block text-[10.5px] text-slate-500 dark:text-tg-muted mt-0.5 leading-snug">
+                      {tr('聚合验证码与对话流（默认）', 'OTP feed & chat stream')}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-view-mode-opt="classic"
+                  aria-pressed={resolvedViewContext === 'classic'}
+                  onClick={() => {
+                    if (resolvedViewContext !== 'classic') onSwitchView?.('classic');
+                  }}
+                  className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    resolvedViewContext === 'classic'
+                      ? 'border-emerald-500/70 bg-emerald-50/70 dark:border-emerald-500/60 dark:bg-emerald-500/12 text-slate-900 dark:text-white'
+                      : 'border-slate-200 dark:border-tg-border-strong bg-white hover:bg-slate-50 dark:bg-tg-input/70 dark:hover:bg-tg-hover text-slate-700 dark:text-tg-text'
+                  }`}
+                >
+                  <Columns3 className="w-4 h-4 mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                  <span className="min-w-0">
+                    <span className="block text-xs font-semibold">
+                      {tr('经典三栏', 'Classic 3-Pane')}
+                    </span>
+                    <span className="block text-[10.5px] text-slate-500 dark:text-tg-muted mt-0.5 leading-snug">
+                      {tr('传统多邮箱列表与正文分栏', 'Classic mailbox & list panes')}
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </SettingsGroup>
+          )}
+
           <WallpaperPrefsCard
             highlighted={highlightedAnchor === 'settings-appearance-wallpaper'}
           />
@@ -279,7 +346,7 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
               </div>
             )}
 
-            <EmptyMoodPrefsCard />
+            {!IS_LITE_EDITION && <EmptyMoodPrefsCard />}
           </SettingsGroup>
 
           {/* 阅读显示尺寸（默认紧凑呈现快捷档位，按需展开滑块精调） */}
@@ -782,6 +849,39 @@ export const AppearancePrefsSection: React.FC<AppearancePrefsSectionProps> = ({
                   <option value={120}>{tr('每 2 分钟', 'Every 2 min')}</option>
                   <option value={180}>{tr('每 3 分钟', 'Every 3 min')}</option>
                 </select>
+              }
+            />
+          </SettingsGroup>
+
+          <SettingsGroup
+            id="settings-general-clipboard"
+            highlighted={highlightedAnchor === 'settings-general-clipboard'}
+            title={tr('剪贴板清理', 'Clipboard Cleanup')}
+          >
+            <SettingsRow
+              icon={<Clock className="w-4 h-4" />}
+              title={tr(
+                '自动复制验证码后清空剪贴板',
+                'Clear clipboard after auto-copying OTP'
+              )}
+              description={tr(
+                '倒计时结束后自动清空系统剪贴板，避免验证码长期残留',
+                'Automatically clear clipboard after the countdown to avoid OTP residue'
+              )}
+              control={
+                <SettingsSegmented
+                  size="xs"
+                  value={String(settings.clipboard_clear_sec ?? 60)}
+                  onChange={(next) =>
+                    onPatchSettings({ clipboard_clear_sec: Number(next) })
+                  }
+                  options={[
+                    { value: '0', label: tr('不自动清空', 'Never') },
+                    { value: '30', label: tr('30 秒', '30s') },
+                    { value: '60', label: tr('60 秒（默认）', '60s (default)') },
+                    { value: '90', label: tr('90 秒', '90s') },
+                  ]}
+                />
               }
             />
           </SettingsGroup>

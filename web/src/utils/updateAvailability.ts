@@ -2,7 +2,8 @@ import {
   compareSemVerTags,
   normalizeSemVerTag,
   OFFICIAL_RELEASES_URL,
-  sanitizeHttpsExternalUrl,
+  sanitizeOfficialGitHubUrl,
+  resolveOfficialRepoForEdition,
   type UpdateReleaseCheckResult,
   type UpdateRuntimeInfo,
   type UpdateStagedInfo,
@@ -63,9 +64,10 @@ export function normalizeUpdateAvailabilityCache(
     typeof obj.edition === 'string' ? obj.edition.trim().toLowerCase() : '';
   const latestVersion =
     typeof obj.latestVersion === 'string' ? obj.latestVersion.trim() : '';
-  const releaseUrl = sanitizeHttpsExternalUrl(
+  const releaseUrl = sanitizeOfficialGitHubUrl(
     typeof obj.releaseUrl === 'string' ? obj.releaseUrl : '',
-    OFFICIAL_RELEASES_URL
+    OFFICIAL_RELEASES_URL,
+    resolveOfficialRepoForEdition(edition)
   );
   const checkedAt =
     typeof obj.checkedAt === 'number' && Number.isFinite(obj.checkedAt) && obj.checkedAt > 0
@@ -103,9 +105,10 @@ export function deriveUpdateAvailability(params: {
     ? normalizeSemVerTag(rawCurrent)
     : rawCurrent;
   const edition = (params.edition || '').trim().toLowerCase();
-  const releaseUrl = sanitizeHttpsExternalUrl(
+  const releaseUrl = sanitizeOfficialGitHubUrl(
     params.releaseUrl || '',
-    OFFICIAL_RELEASES_URL
+    OFFICIAL_RELEASES_URL,
+    resolveOfficialRepoForEdition(edition)
   );
   const checkedAt =
     typeof params.checkedAt === 'number' && Number.isFinite(params.checkedAt)

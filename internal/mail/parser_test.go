@@ -122,9 +122,9 @@ func TestParseCatchAllFallbackRecipientHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseRawMessage failed: %v", err)
 	}
-	// RFC 5322 栈顶优先级修正后：Delivered-To(第 1 条栈顶记录) 高于 X-Original-To
-	if parsed.ToAddress != "master@gmail.com" {
-		t.Fatalf("expected Delivered-To top-priority recipient master@gmail.com, got %q", parsed.ToAddress)
+	// Catch-All 终端主邮箱剥离：DeliveredTo 保留栈顶终端主号，ToAddress 还原原始子地址便于接码匹配
+	if parsed.ToAddress != "dev-sub09@catchall.example" {
+		t.Fatalf("expected Catch-All sub-address dev-sub09@catchall.example in ToAddress, got %q", parsed.ToAddress)
 	}
 	if parsed.DeliveredTo != "master@gmail.com" {
 		t.Fatalf("expected trusted DeliveredTo master@gmail.com, got %q", parsed.DeliveredTo)
