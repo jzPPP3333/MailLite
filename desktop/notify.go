@@ -196,7 +196,7 @@ func (c *DesktopController) sendDesktopNotificationPayload(svc desktopNotificati
 	return svc.SendNotification(opts)
 }
 
-// DispatchDesktopNotify 统一承接单进程内存回调或 SSE 事件：自动拷码 + 刷新托盘最新 OTP + 发送跨平台原生系统通知
+// DispatchDesktopNotify 统一承接单进程内存回调或 SSE 事件：自动拷码 + 刷新托盘最近 OTP/确认链接 + 发送跨平台原生系统通知
 func (c *DesktopController) DispatchDesktopNotify(payload notify.DesktopNotifyPayload) {
 	c.mu.RLock()
 	quitting := c.quitting
@@ -205,11 +205,15 @@ func (c *DesktopController) DispatchDesktopNotify(payload notify.DesktopNotifyPa
 		return
 	}
 
-	if payload.OTPCode != "" {
+	if payload.OTPCode != "" || payload.VerifyURL != "" {
 		c.recordLatestOTP(payload.OTPCode, payload.SenderName, payload.VerifyURL, payload.MessageID)
-		if payload.AutoCopyOTP {
-			_ = c.CopyText(payload.OTPCode)
-		}
+	}
+	// 免打扰期间仅静默入队最近历史并刷新托盘，绝不顶替剪贴板也不弹系统通知
+	if c.IsAutoCopyDNDActive() {
+		return
+	}
+	if payload.AutoCopyOTP && payload.OTPCode != "" {
+		_ = c.CopyConcealedOTP(payload.OTPCode)
 	}
 
 	svc := c.activeNotifyBackend()

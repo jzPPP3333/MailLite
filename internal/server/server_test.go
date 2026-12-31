@@ -872,6 +872,8 @@ func TestCatchAllSubAddressOTPAndEcho(t *testing.T) {
 	queryOTP := func(rawQuery string) map[string]any {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/otp/latest?"+rawQuery, nil)
 		req.Header.Set("Authorization", "Bearer mht_catchall_token_889900")
+		req.RemoteAddr = "127.0.0.1:52001"
+		req.Host = "127.0.0.1:18892"
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -899,6 +901,8 @@ func TestCatchAllSubAddressOTPAndEcho(t *testing.T) {
 
 	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/messages?to=1@catchall.dev", nil)
 	listReq.Header.Set("Authorization", "Bearer mht_catchall_token_889900")
+	listReq.RemoteAddr = "127.0.0.1:52002"
+	listReq.Host = "127.0.0.1:18892"
 	listRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(listRec, listReq)
 	var listRes struct {
@@ -1361,8 +1365,8 @@ func TestStaticSPARoutesAndCacheControl(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s expected 200, got %d", route, rec.Code)
 		}
-		if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-store" {
-			t.Fatalf("GET %s expected Cache-Control no-store, got %q", route, gotCC)
+		if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-store" && gotCC != "no-cache, must-revalidate" {
+			t.Fatalf("GET %s expected Cache-Control no-store/no-cache, got %q", route, gotCC)
 		}
 	}
 

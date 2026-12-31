@@ -11,12 +11,14 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-sasl"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/obs"
@@ -30,6 +32,9 @@ const (
 	maxOnDemandRFC822Bytes int64 = maxOnDemandAttachmentBytes*4/3 + 4*1024*1024
 	// 全局并发 IMAP 附件按需拉取槽位上限，防止并发 Range/视频请求挤占内存与连接池
 	maxConcurrentAttachmentFetch = 3
+	// 全局与单 Host IMAP 拨号（建连+登录握手）并发上限，避免突发 OTP 重连风暴触发邮局并发连接封禁
+	maxConcurrentGlobalDials  = 6
+	maxConcurrentPerHostDials = 3
 )
 
 const (
@@ -67,6 +72,7 @@ type Manager struct {
 	freeMemTimer   *time.Timer
 	freeMemDelay   time.Duration
 	freeMemFn      func()
+	strictReadonly atomic.Int32 // 0 is the zero-value default, which means enabled
 	desktopManaged bool
 	notifyFn       func(notify.DesktopNotifyPayload)
 	graphFlagQueue GraphFlagQueue
@@ -83,6 +89,15 @@ type Manager struct {
 	attFetchMu  sync.Mutex
 	attInFlight map[int64]*attachmentFetchFlight
 	attFetchSem chan struct{}
+
+	dialMu           sync.Mutex
+	dialGlobalSem    chan struct{}
+	dialHostSems     map[string]chan struct{}
+	dialGlobalLimit  int // 测试覆盖钩子，零值取 maxConcurrentGlobalDials
+	dialPerHostLimit int // 测试覆盖钩子，零值取 maxConcurrentPerHostDials
+
+	syncStatsMu sync.Mutex
+	syncStats   map[int64]*accountSyncStats
 }
 
 // SetDesktopNotifier 配置桌面宿主通知回调；当 desktopManaged 为 true 时，由宿主接管系统通知与自动拷码，跳过旧版 osascript
@@ -254,6 +269,12 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 		freeMemDelay:   15 * time.Second,
 		freeMemFn:      debug.FreeOSMemory,
 		attFetchSem:    make(chan struct{}, maxConcurrentAttachmentFetch),
+		syncStats:      make(map[int64]*accountSyncStats),
+	}
+	if config.IsLite {
+		m.strictReadonly.Store(1)
+	} else {
+		m.strictReadonly.Store(-1)
 	}
 	m.fullGate = newFullSyncGate(maxConcurrentFullSync, func(nextAccountID int64) {
 		m.mu.RLock()
@@ -267,6 +288,30 @@ func NewManager(st *store.Store, hub *notify.Hub, attachmentsDir string) *Manage
 	m.outboxWorker = newOutboxWorker(m)
 	m.actionWorker = newActionWorker(m)
 	return m
+}
+
+// SetStrictReadonly controls whether local flag changes may be sent back to IMAP.
+// A zero-value Manager follows config.IsLite until this method is called.
+func (m *Manager) SetStrictReadonly(enabled bool) {
+	if m == nil {
+		return
+	}
+	if enabled {
+		m.strictReadonly.Store(1)
+	} else {
+		m.strictReadonly.Store(-1)
+	}
+}
+
+func (m *Manager) strictReadonlyEnabled() bool {
+	if m == nil {
+		return config.IsLite
+	}
+	v := m.strictReadonly.Load()
+	if v == 0 {
+		return config.IsLite
+	}
+	return v > 0
 }
 
 // AttachmentsDir 返回当前管理器受控的本地附件缓存根目录
@@ -700,8 +745,15 @@ func (m *Manager) SetGraphFlagQueue(q GraphFlagQueue) {
 // QueueFlagUpdate 将本地 Flag 变更分发到对应账号的 IMAP 回写队列；
 // Transport 为 graph 的远端邮件绝不交给 IMAP Worker（不产生无效 UID 操作），统一转交预留的 Graph 队列钩子
 func (m *Manager) QueueFlagUpdate(targets []store.MessageFlagTarget, flag imap.Flag, add bool) {
+	if m == nil || m.strictReadonlyEnabled() {
+		return
+	}
 	var graphTargets []store.MessageFlagTarget
 	m.mu.RLock()
+	if m.strictReadonlyEnabled() {
+		m.mu.RUnlock()
+		return
+	}
 	for _, t := range targets {
 		if strings.EqualFold(strings.TrimSpace(t.Transport), "graph") {
 			graphTargets = append(graphTargets, t)
@@ -1519,6 +1571,171 @@ func isPathWithinDir(targetPath, baseDir string) bool {
 // IsPathWithinDir 导出受控目录边界校验，供 HTTP 附件与 EML 读取路径复用
 func IsPathWithinDir(targetPath, baseDir string) bool {
 	return isPathWithinDir(targetPath, baseDir)
+}
+
+// ActivateOTPBurst 激活指定账号的 OTP 突发热窗；账号未在线但已启用时自动拉起 Worker
+func (m *Manager) ActivateOTPBurst(accountID int64, d time.Duration) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return false
+	}
+	wk := m.workers[accountID]
+	ctxReady := m.ctx != nil
+	m.mu.Unlock()
+
+	if wk == nil {
+		if m.store == nil || !ctxReady {
+			return false
+		}
+		acc, err := m.store.GetAccount(accountID)
+		if err != nil || acc == nil || !acc.Enabled {
+			return false
+		}
+		m.startWorker(accountID)
+		m.mu.Lock()
+		wk = m.workers[accountID]
+		m.mu.Unlock()
+	}
+	if wk == nil {
+		return false
+	}
+	wk.ActivateOTPBurst(d)
+	return true
+}
+
+func (m *Manager) activateBurstForAllOnlineWorkers(d time.Duration) int {
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	workers := make([]*AccountWorker, 0, len(m.workers))
+	for _, wk := range m.workers {
+		if wk != nil {
+			workers = append(workers, wk)
+		}
+	}
+	m.mu.RUnlock()
+	for _, wk := range workers {
+		wk.ActivateOTPBurst(d)
+	}
+	return len(workers)
+}
+
+// ActivateOTPBurstForRecipient 根据收件人地址定位目标账号并激活 OTP 突发热窗，兼容 +tag 子地址、同域多账号与外部域名转发兜底
+func (m *Manager) ActivateOTPBurstForRecipient(toEmail string, d time.Duration) int {
+	if m == nil {
+		return 0
+	}
+	if strings.TrimSpace(toEmail) == "" {
+		return m.activateBurstForAllOnlineWorkers(d)
+	}
+	q := strings.ToLower(strings.Trim(strings.TrimSpace(toEmail), "\"'<> "))
+	qDom := ""
+	baseEmail := q
+	if at := strings.LastIndex(q, "@"); at >= 0 {
+		qDom = q[at+1:]
+		local := q[:at]
+		if plus := strings.Index(local, "+"); plus >= 0 {
+			baseEmail = local[:plus] + q[at:]
+		}
+	}
+	if m.store == nil {
+		return 0
+	}
+	accounts, err := m.store.ListAccounts()
+	if err != nil {
+		return 0
+	}
+	matched := make(map[int64]struct{})
+	for _, acc := range accounts {
+		if !acc.Enabled {
+			continue
+		}
+		ae := strings.ToLower(strings.TrimSpace(acc.Email))
+		if ae == q || ae == baseEmail {
+			matched[acc.ID] = struct{}{}
+		}
+	}
+	if len(matched) == 0 && qDom != "" {
+		for _, acc := range accounts {
+			if !acc.Enabled {
+				continue
+			}
+			ae := strings.ToLower(strings.TrimSpace(acc.Email))
+			at := strings.LastIndex(ae, "@")
+			if at >= 0 && ae[at+1:] == qDom {
+				matched[acc.ID] = struct{}{}
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return m.activateBurstForAllOnlineWorkers(d)
+	}
+	activated := 0
+	for id := range matched {
+		if m.ActivateOTPBurst(id, d) {
+			activated++
+		}
+	}
+	return activated
+}
+
+func (m *Manager) acquireDialSlot(ctx context.Context, imapHost string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.dialMu.Lock()
+	if m.dialGlobalSem == nil {
+		limit := m.dialGlobalLimit
+		if limit <= 0 {
+			limit = maxConcurrentGlobalDials
+		}
+		m.dialGlobalSem = make(chan struct{}, limit)
+	}
+	globalSem := m.dialGlobalSem
+	m.dialMu.Unlock()
+
+	select {
+	case globalSem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	hostKey := strings.ToLower(strings.TrimSpace(imapHost))
+	m.dialMu.Lock()
+	if m.dialHostSems == nil {
+		m.dialHostSems = make(map[string]chan struct{})
+	}
+	hostSem := m.dialHostSems[hostKey]
+	if hostSem == nil {
+		limit := m.dialPerHostLimit
+		if limit <= 0 {
+			limit = maxConcurrentPerHostDials
+		}
+		hostSem = make(chan struct{}, limit)
+		m.dialHostSems[hostKey] = hostSem
+	}
+	m.dialMu.Unlock()
+
+	select {
+	case hostSem <- struct{}{}:
+	case <-ctx.Done():
+		<-globalSem
+		return nil, ctx.Err()
+	}
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			<-hostSem
+			<-globalSem
+		})
+	}
+	return release, nil
 }
 
 func (m *Manager) acquireAttachmentFetchSlot(ctx context.Context) (func(), error) {

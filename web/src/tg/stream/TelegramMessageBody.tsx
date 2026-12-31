@@ -28,7 +28,12 @@ import {
 } from '../../utils/mailActionLink';
 import { hasExternalImageCandidateInHTML } from '../../utils/mailUnsubscribe';
 import { NativeRichMailBody } from '../NativeRichMailBody';
-import { resolveMailRouteDisplay } from '../../utils/mailRouteDisplay';
+import { IS_LITE_EDITION } from '../../edition';
+import {
+  extractDistinctRecipientTarget,
+  resolveMailRouteDisplay,
+} from '../../utils/mailRouteDisplay';
+import { requestOTPDiagnose } from '../../utils/otpRadarBus';
 import { resolveStableRichCollapseState } from '../../utils/tgScrollState';
 import {
   estimateBubbleVisualLength, normalizeBubbleText, renderLinkedText,
@@ -342,6 +347,7 @@ interface TelegramMessageBodyProps {
   onPreviewAttachment?: (att: Attachment) => void;
   prioritizeImages?: boolean;
   highlightTerms?: readonly string[];
+  onDiagnoseOTP?: (msgId: number) => void;
 }
 
 const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
@@ -351,7 +357,7 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
   transErr, copiedId, hideInlineOTPActions = false,
   hideAttachments = false, onToggleExpand,
   onContentResize, onCopyTextWithKey, onChangeModeOverride, onOpenHTMLModal,
-  onPreviewAttachment, prioritizeImages = true, highlightTerms,
+  onPreviewAttachment, prioritizeImages = true, highlightTerms, onDiagnoseOTP,
 }) => {
   const onToggleExpandRef = useRef(onToggleExpand);
   onToggleExpandRef.current = onToggleExpand;
@@ -365,6 +371,8 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
   onOpenHTMLModalRef.current = onOpenHTMLModal;
   const onPreviewAttachmentRef = useRef(onPreviewAttachment);
   onPreviewAttachmentRef.current = onPreviewAttachment;
+  const onDiagnoseOTPRef = useRef(onDiagnoseOTP);
+  onDiagnoseOTPRef.current = onDiagnoseOTP;
   const { isEn, tr } = useI18n();
   const { remoteImagePolicy } = useMailDisplayPrefs();
   const [proxyImageOverrideForMsgId, setProxyImageOverrideForMsgId] = useState<
@@ -379,7 +387,9 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
     resolvedAccountProxyMode.toLowerCase() === 'custom';
   const proxyImagesUnlocked =
     isCustomProxyAccount && proxyImageOverrideForMsgId === msg.id;
-  const effectiveRemoteImageMode = proxyImagesUnlocked
+  const effectiveRemoteImageMode = IS_LITE_EDITION
+    ? 'strict'
+    : proxyImagesUnlocked
     ? 'proxy'
     : !allowRemoteImages
     ? 'strict'
@@ -397,6 +407,7 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
   } = bodyState;
   const showCustomProxyLoadImagesPill = useMemo(
     () =>
+      !IS_LITE_EDITION &&
       isCustomProxyAccount &&
       effectiveRemoteImageMode === 'strict' &&
       effectiveBodyMode !== 'plain' &&
@@ -634,6 +645,18 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
   const isCard = variant === 'card';
   const isCopiedOTP = copiedId === msg.id;
   const isCopiedVerify = copiedId === `verify:${msg.id}`;
+  const isCopiedSubaddress = copiedId === `subaddr:${msg.id}`;
+  const distinctSubaddress = extractDistinctRecipientTarget(
+    msg.account_email,
+    msg.to_address
+  );
+  const triggerDiagnoseOTP = () => {
+    if (onDiagnoseOTPRef.current) {
+      onDiagnoseOTPRef.current(msg.id);
+    } else {
+      requestOTPDiagnose(msg.id);
+    }
+  };
 
   const hasPrecedingBody = Boolean(
     showNativeRich ||
@@ -665,6 +688,29 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
             <span>
               {tr('经账号代理加载图片', 'Load images via account proxy')}
             </span>
+          </button>
+        </div>
+      )}
+
+      {distinctSubaddress && !isOutbound && (
+        <div className={`${isCard ? 'mt-2' : 'mb-1'} flex items-center`}>
+          <button
+            type="button"
+            data-privacy="identity"
+            onClick={() => onCopyTextWithKeyRef.current(distinctSubaddress, `subaddr:${msg.id}`)}
+            title={tr(
+              `点击复制子地址 ${distinctSubaddress}`,
+              `Click to copy sub-address ${distinctSubaddress}`
+            )}
+            className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-md bg-emerald-500/10 hover:bg-emerald-500/18 border border-emerald-500/20 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer"
+          >
+            <span className="opacity-70 shrink-0">→</span>
+            <span className="truncate">{distinctSubaddress}</span>
+            {isCopiedSubaddress ? (
+              <Check className="w-2.5 h-2.5 shrink-0" />
+            ) : (
+              <Copy className="w-2.5 h-2.5 opacity-70 shrink-0" />
+            )}
           </button>
         </div>
       )}
@@ -801,56 +847,88 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
               {msg.otp_code}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => onCopyTextWithKeyRef.current(msg.otp_code, msg.id)}
-            className={`w-full py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 border-t transition-colors cursor-pointer tabular-nums ${
-              isCopiedOTP
-                ? 'bg-emerald-600 text-white border-emerald-600'
-                : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-200/80 dark:border-emerald-800/60'
-            }`}
-          >
-            {isCopiedOTP ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span data-privacy="otp">
-              {isCopiedOTP
-                ? tr(`已复制 ${msg.otp_code}`, `Copied ${msg.otp_code}`)
-                : tr(`复制验证码 ${msg.otp_code}`, `Copy OTP ${msg.otp_code}`)}
-            </span>
-          </button>
+          <div className="flex items-stretch border-t border-emerald-200/80 dark:border-emerald-800/60">
+            <button
+              type="button"
+              onClick={() => onCopyTextWithKeyRef.current(msg.otp_code, msg.id)}
+              className={`flex-1 min-w-0 py-1.5 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer tabular-nums ${
+                isCopiedOTP
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
+              }`}
+            >
+              {isCopiedOTP ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span data-privacy="otp">
+                {isCopiedOTP
+                  ? tr(`已复制 ${msg.otp_code}`, `Copied ${msg.otp_code}`)
+                  : tr(`复制验证码 ${msg.otp_code}`, `Copy OTP ${msg.otp_code}`)}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerDiagnoseOTP();
+              }}
+              title={tr('诊断提码规则', 'Diagnose OTP extraction')}
+              className="shrink-0 px-2.5 py-1.5 text-[10.5px] font-medium flex items-center gap-1 border-l border-emerald-200/80 dark:border-emerald-800/60 text-emerald-700/85 hover:bg-emerald-500/15 dark:text-emerald-300/90 transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-3 h-3" />
+              <span>{tr('提码诊断', 'Diagnose')}</span>
+            </button>
+          </div>
         </div>
       )}
 
       {smartActionLink && !hideInlineOTPActions && (
-        <div className="mt-2 grid grid-cols-5 gap-1.5">
-          <a
-            href={smartActionLink.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={smartActionLink.url}
-            className="col-span-3 py-1.5 px-2.5 rounded-xl bg-tg-accent/12 hover:bg-tg-accent/20 dark:bg-tg-accent/25 dark:hover:bg-tg-accent/35 text-tg-accent-ink dark:text-tg-accent-bright text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors min-w-0"
-          >
-            <Link2 className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
-              {smartActionLink.isVerify
-                ? tr('打开确认链接', 'Verify Link')
-                : formatSmartActionButtonLabel(smartActionLink, isEn)}
-            </span>
-            <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
-          </a>
+        <>
+          <div className="mt-2 grid grid-cols-5 gap-1.5">
+            <a
+              href={smartActionLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={smartActionLink.url}
+              className="col-span-3 py-1.5 px-2.5 rounded-xl bg-tg-accent/12 hover:bg-tg-accent/20 dark:bg-tg-accent/25 dark:hover:bg-tg-accent/35 text-tg-accent-ink dark:text-tg-accent-bright text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors min-w-0"
+            >
+              <Link2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {smartActionLink.isVerify
+                  ? tr('打开确认链接', 'Verify Link')
+                  : formatSmartActionButtonLabel(smartActionLink, isEn)}
+              </span>
+              <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
+            </a>
 
-          <button
-            type="button"
-            onClick={() => onCopyTextWithKeyRef.current(smartActionLink.url, `verify:${msg.id}`)}
-            className={`col-span-2 py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-              isCopiedVerify
-                ? 'bg-emerald-600 text-white'
-                : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            {isCopiedVerify ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{isCopiedVerify ? tr('已复制', 'Copied') : tr('复制链接', 'Copy Link')}</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => onCopyTextWithKeyRef.current(smartActionLink.url, `verify:${msg.id}`)}
+              className={`col-span-2 py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                isCopiedVerify
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-100 hover:bg-slate-200/80 dark:bg-tg-elevated dark:hover:bg-tg-hover text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {isCopiedVerify ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{isCopiedVerify ? tr('已复制', 'Copied') : tr('复制链接', 'Copy Link')}</span>
+            </button>
+          </div>
+          {!msg.otp_code && (
+            <div className="mt-1 flex justify-end">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerDiagnoseOTP();
+                }}
+                title={tr('诊断提码规则', 'Diagnose OTP extraction')}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] text-slate-400 hover:text-emerald-600 dark:text-tg-subtle dark:hover:text-emerald-300 cursor-pointer"
+              >
+                <KeyRound className="w-2.5 h-2.5" />
+                <span>{tr('提码诊断', 'Diagnose')}</span>
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {!hideAttachments && msg.attachments.length > 0 && (
@@ -871,7 +949,11 @@ function isCopiedRelevantToMessage(
   copiedId: string | number | null,
   messageId: number
 ): boolean {
-  return copiedId === messageId || copiedId === `verify:${messageId}`;
+  return (
+    copiedId === messageId ||
+    copiedId === `verify:${messageId}` ||
+    copiedId === `subaddr:${messageId}`
+  );
 }
 
 function areBodyStatesEqual(

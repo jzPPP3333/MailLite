@@ -5,6 +5,11 @@ import type { Attachment } from '../api/client';
 import { installHostLinkInterceptor } from '../platform/bridge';
 import { ByteBudgetLRU } from '../utils/byteBudgetLru';
 import { stripTrackingParamsPreservingOrder } from '../utils/trackingStrip';
+import { IS_LITE_EDITION } from '../edition';
+import {
+  BLANK_PIXEL_URI,
+  resolveSafeImgSrc as resolveLiteSafeImgSrc,
+} from './mailImagePolicy';
 import type { ResolvedTheme } from '../theme';
 import {
   PANE_TRANSITION_SETTLED_EVENT,
@@ -63,9 +68,6 @@ export {
   sanitizeCssValueUrls,
   sanitizeMailStyleSheet,
 };
-
-const BLANK_PIXEL_URI =
-  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 const RICH_SANITIZE_CACHE_MAX_ENTRIES = 64;
 const RICH_SANITIZE_CACHE_MAX_BYTES = 8 * 1024 * 1024;
@@ -1156,10 +1158,14 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
   const onRemoteMediaStatsRef = useRef(onRemoteMediaStats);
   onRemoteMediaStatsRef.current = onRemoteMediaStats;
   const effectiveRemoteImageMode: 'strict' | 'smart' | 'always' | 'proxy' =
-    remoteImageMode ?? (allowRemoteImages === false ? 'strict' : 'smart');
+    IS_LITE_EDITION
+      ? 'strict'
+      : remoteImageMode ?? (allowRemoteImages === false ? 'strict' : 'smart');
   const allowRemoteCss =
-    effectiveRemoteImageMode === 'smart' || effectiveRemoteImageMode === 'always';
-  const allowRemoteImagesFlag = effectiveRemoteImageMode !== 'strict';
+    !IS_LITE_EDITION &&
+    (effectiveRemoteImageMode === 'smart' || effectiveRemoteImageMode === 'always');
+  const allowRemoteImagesFlag =
+    !IS_LITE_EDITION && effectiveRemoteImageMode !== 'strict';
   const hostRef = useRef<HTMLDivElement | null>(null);
   const measureTargetRef = useRef<HTMLDivElement | null>(null);
 
@@ -1518,6 +1524,15 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
         }
 
         if ((targetTag === 'img' || targetTag === 'source') && name === 'src') {
+          if (IS_LITE_EDITION) {
+            if (targetTag === 'img') {
+              const safeSrc = resolveLiteSafeImgSrc(val, messageId, cidMap);
+              if (safeSrc) {
+                cleanEl.setAttribute('src', safeSrc);
+              }
+            }
+            continue;
+          }
           const decision = resolveSafeImgSrc(
             val,
             messageId,
@@ -1559,6 +1574,10 @@ const NativeRichMailBodyInner: React.FC<NativeRichMailBodyProps> = ({
           (targetTag === 'img' || targetTag === 'source') &&
           name === 'srcset'
         ) {
+          if (IS_LITE_EDITION) {
+            cleanEl.removeAttribute('srcset');
+            continue;
+          }
           if (srcsetCleared) {
             cleanEl.removeAttribute('srcset');
             continue;

@@ -5,8 +5,10 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   KeyRound,
+  Loader2,
   Pause,
   Play,
   Plus,
@@ -55,6 +57,28 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
     token: string;
   } | null>(null);
   const [legacyExpanded, setLegacyExpanded] = useState(false);
+
+  // 多语言接入代码切换器
+  const [codeLang, setCodeLang] = useState<'curl' | 'python' | 'node' | 'playwright'>('curl');
+  const [selectedBotId, setSelectedBotId] = useState<number | null>(null);
+
+  // 在线模拟取码沙盒（Dry-Run Tester）
+  const [testToken, setTestToken] = useState('');
+  const [testTo, setTestTo] = useState('');
+  const [testPlatform, setTestPlatform] = useState('');
+  const [testRunning, setTestRunning] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    status: number;
+    ms: number;
+    body: string;
+    error?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!justIssued) return;
+    setSelectedBotId(justIssued.bot.id);
+    setTestToken(justIssued.token);
+  }, [justIssued?.token, justIssued?.bot.id]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -108,6 +132,10 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
     typeof window !== 'undefined'
       ? window.location.origin
       : 'http://127.0.0.1:18888';
+  const pairingHost =
+    typeof window !== 'undefined' ? window.location.host : '127.0.0.1:18888';
+  const buildExtensionPairingString = (token: string) =>
+    `mlbot://${pairingHost}#${token}`;
 
   const handleCreateSubBot = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -197,13 +225,121 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
     }
   };
 
-  const buildBotCurl = (tok: string, targets: string) => {
-    let toPart = '';
-    if (targets && targets !== '*') {
-      const first = targets.split(',')[0].trim().replace(/\*/g, 'reg01');
-      if (first) toPart = `&to=${encodeURIComponent(first)}`;
+  const buildWaitUrl = (
+    targets: string,
+    consume: 0 | 1,
+    wait: string,
+    toOverride?: string
+  ) => {
+    let to = (toOverride || '').trim();
+    if (!to && targets && targets !== '*') {
+      to = targets.split(',')[0].trim().replace(/\*/g, 'reg01');
     }
-    return `curl -s -H "Authorization: Bearer ${tok}" "${origin}/api/bot/v1/otp/wait?fresh_only=1&consume=1&wait=25s${toPart}"`;
+    const toPart = to ? `&to=${encodeURIComponent(to)}` : '';
+    return `${origin}/api/bot/v1/otp/wait?fresh_only=1&consume=${consume}&wait=${wait}${toPart}`;
+  };
+
+  const buildBotCurl = (tok: string, targets: string) =>
+    `curl -s -H "Authorization: Bearer ${tok}" "${buildWaitUrl(targets, 1, '25s')}"`;
+
+  const activeBot = bots.find((b) => b.id === selectedBotId) || null;
+  const tokenMatchesActive =
+    Boolean(justIssued) &&
+    (!activeBot || (justIssued?.bot.id ?? 0) === activeBot.id);
+  const activePlaintextToken =
+    justIssued && tokenMatchesActive ? justIssued.token : '';
+  const snippetToken = activePlaintextToken || 'mhb_YOUR_BOT_TOKEN';
+  const extensionPairingString = buildExtensionPairingString(
+    activePlaintextToken || 'mhb_YOUR_BOT_TOKEN'
+  );
+  const hasActivePlaintextToken = Boolean(activePlaintextToken);
+  const activeTargets =
+    activeBot?.allowed_targets || justIssued?.bot.allowed_targets || '*';
+  const snippetUrl = buildWaitUrl(activeTargets, 1, '25s');
+
+  const codeSnippets: Record<'curl' | 'python' | 'node' | 'playwright', string> = {
+    curl: `curl -s -H "Authorization: Bearer ${snippetToken}" "${snippetUrl}"`,
+    python: [
+      'import json, urllib.request',
+      '',
+      'req = urllib.request.Request(',
+      `    "${snippetUrl}",`,
+      `    headers={"Authorization": "Bearer ${snippetToken}"},`,
+      ')',
+      'with urllib.request.urlopen(req, timeout=35) as resp:',
+      '    print(json.dumps(json.loads(resp.read()), ensure_ascii=False, indent=2))',
+    ].join('\n'),
+    node: [
+      `const res = await fetch("${snippetUrl}", {`,
+      `  headers: { Authorization: "Bearer ${snippetToken}" },`,
+      '});',
+      'console.log(await res.text());',
+    ].join('\n'),
+    playwright: [
+      `const res = await page.request.get("${snippetUrl}", {`,
+      `  headers: { Authorization: "Bearer ${snippetToken}" },`,
+      '});',
+      'console.log(res.status(), await res.text());',
+    ].join('\n'),
+  };
+  const codeLangLabels: Array<{
+    key: 'curl' | 'python' | 'node' | 'playwright';
+    label: string;
+  }> = [
+    { key: 'curl', label: 'cURL' },
+    { key: 'python', label: 'Python' },
+    { key: 'node', label: 'Node.js / TS' },
+    { key: 'playwright', label: 'Playwright' },
+  ];
+
+  const handleRunSandbox = async () => {
+    const token = testToken.trim();
+    if (!token || testRunning) return;
+    setTestRunning(true);
+    setTestResult(null);
+    const startedAt =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
+    try {
+      const params = new URLSearchParams({
+        fresh_only: '1',
+        consume: '0',
+        wait: '0',
+      });
+      if (testTo.trim()) params.set('to', testTo.trim());
+      if (testPlatform.trim()) params.set('platform', testPlatform.trim());
+      const res = await fetch(`/api/bot/v1/otp/wait?${params.toString()}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const rawText = await res.text();
+      let formatted = rawText;
+      try {
+        formatted = JSON.stringify(JSON.parse(rawText), null, 2);
+      } catch {
+        // 保留原始文本响应
+      }
+      const endedAt =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      setTestResult({
+        status: res.status,
+        ms: Math.max(0, Math.round(endedAt - startedAt)),
+        body: formatted,
+      });
+    } catch (err) {
+      const endedAt =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+      setTestResult({
+        status: 0,
+        ms: Math.max(0, Math.round(endedAt - startedAt)),
+        body: '',
+        error:
+          err instanceof Error
+            ? err.message
+            : tr('请求失败', 'Request failed'),
+      });
+    } finally {
+      setTestRunning(false);
+    }
   };
 
   const legacyPlaceholder =
@@ -354,6 +490,31 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() =>
+                    void handleCopy(
+                      buildExtensionPairingString(justIssued.token),
+                      'issued_pairing'
+                    )
+                  }
+                  title={tr(
+                    '复制浏览器扩展一键配对串（仅本机回环地址 + 当前子 Bot 令牌）',
+                    'Copy browser extension pairing string (loopback host + current token)'
+                  )}
+                  className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedKey === 'issued_pairing' ? (
+                    <Check className="w-2.5 h-2.5" />
+                  ) : (
+                    <Copy className="w-2.5 h-2.5" />
+                  )}
+                  <span>
+                    {copiedKey === 'issued_pairing'
+                      ? tr('已复制配对串', 'Pair Copied')
+                      : tr('复制扩展配对串', 'Copy Extension Pair')}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setJustIssued(null)}
                   title={tr('关闭一次性明文令牌提示', 'Dismiss one-time token')}
                   aria-label={tr('关闭一次性明文令牌提示', 'Dismiss one-time token')}
@@ -402,7 +563,12 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
             {bots.map((b) => (
               <div
                 key={b.id}
-                className="rounded-xl bg-white dark:bg-tg-canvas border border-black/[0.06] dark:border-white/[0.07] px-2.5 py-2 space-y-1"
+                onClick={() => setSelectedBotId(b.id)}
+                className={`rounded-xl bg-white dark:bg-tg-canvas border px-2.5 py-2 space-y-1 cursor-pointer transition-colors ${
+                  selectedBotId === b.id
+                    ? 'border-tg-accent/55 ring-1 ring-tg-accent/20'
+                    : 'border-black/[0.06] dark:border-white/[0.07]'
+                }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -595,6 +761,179 @@ export const OTPBotConnectPanel: React.FC<OTPBotConnectPanelProps> = ({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* 2.5 多语言接入代码一键切换 + 在线模拟取码沙盒 */}
+      <div className="rounded-xl bg-white dark:bg-tg-canvas border border-black/[0.06] dark:border-white/[0.07] p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1d1d1f] dark:text-tg-text">
+            <Code2 className="w-3.5 h-3.5 text-tg-accent" />
+            <span>{tr('多语言接入代码', 'Integration Snippets')}</span>
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void handleCopy(codeSnippets[codeLang], 'snippet')}
+              className="px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.09] dark:hover:bg-white/[0.14] text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              {copiedKey === 'snippet' ? (
+                <Check className="w-2.5 h-2.5 text-emerald-500" />
+              ) : (
+                <Copy className="w-2.5 h-2.5" />
+              )}
+              <span>
+                {copiedKey === 'snippet'
+                  ? tr('已复制', 'Copied')
+                  : tr('复制当前代码', 'Copy Snippet')}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void handleCopy(extensionPairingString, 'ext_pairing')
+              }
+              title={
+                hasActivePlaintextToken
+                  ? tr(
+                      '复制浏览器扩展一键配对串（含当前子 Bot 明文令牌）',
+                      'Copy browser extension pairing string with the active plaintext token'
+                    )
+                  : tr(
+                      '当前无明文令牌，将复制占位模板；请先新建或轮换子 Bot 令牌',
+                      'No plaintext token yet; copies a placeholder template. Create or rotate a sub-bot token first.'
+                    )
+              }
+              className="px-2 py-0.5 rounded-md bg-emerald-500/12 hover:bg-emerald-500/22 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              {copiedKey === 'ext_pairing' ? (
+                <Check className="w-2.5 h-2.5 text-emerald-500" />
+              ) : (
+                <Copy className="w-2.5 h-2.5" />
+              )}
+              <span>
+                {copiedKey === 'ext_pairing'
+                  ? tr('已复制配对串', 'Pair Copied')
+                  : tr('复制扩展配对串', 'Copy Extension Pair')}
+              </span>
+            </button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {codeLangLabels.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setCodeLang(item.key)}
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors cursor-pointer ${
+                codeLang === item.key
+                  ? 'bg-tg-accent text-white'
+                  : 'bg-black/[0.05] dark:bg-white/[0.08] text-[#6e6e73] dark:text-tg-muted hover:bg-black/[0.09]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <pre className="rounded-lg bg-[#1c1c1e] dark:bg-tg-canvas-deep text-slate-100 p-2 font-mono text-[10px] leading-relaxed overflow-x-auto whitespace-pre select-text">
+          {codeSnippets[codeLang]}
+        </pre>
+        <div className="flex items-center justify-between gap-2 rounded-lg bg-black/[0.03] dark:bg-white/[0.05] px-2 py-1 text-[10px] text-[#6e6e73] dark:text-tg-muted">
+          <span className="font-mono truncate select-text">
+            {hasActivePlaintextToken
+              ? `mlbot://${pairingHost}#${activePlaintextToken}`
+              : extensionPairingString}
+          </span>
+          <span className="shrink-0">
+            {hasActivePlaintextToken
+              ? tr('扩展一键配对串已就绪', 'Extension pairing ready')
+              : tr(
+                  '占位模板：请先新建或轮换令牌',
+                  'Placeholder: create or rotate a token first'
+                )}
+          </span>
+        </div>
+        <p className="text-[10px] text-[#86868b] dark:text-tg-subtle leading-relaxed">
+          {tr(
+            '所有示例仅通过 Authorization: Bearer 请求头鉴权，禁止使用 ?token= 查询参数。',
+            'All snippets authenticate via the Authorization: Bearer header; never use ?token= query params.'
+          )}
+        </p>
+      </div>
+
+      <div className="rounded-xl bg-amber-500/[0.06] dark:bg-amber-500/10 border border-amber-500/25 p-2.5 space-y-2 text-[11px]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-amber-800 dark:text-amber-200">
+            {tr('在线模拟取码沙盒（Dry-Run）', 'Dry-Run OTP Sandbox')}
+          </span>
+          <span className="text-[10px] text-amber-700/80 dark:text-amber-300/80">
+            {tr('强制 consume=0 只读', 'Forced consume=0 read-only')}
+          </span>
+        </div>
+        <div className="space-y-1.5">
+          <input
+            type="text"
+            value={testToken}
+            onChange={(e) => setTestToken(e.target.value)}
+            placeholder="mhb_..."
+            className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-tg-panel border border-black/[0.08] dark:border-white/[0.1] font-mono text-[10px] text-[#1d1d1f] dark:text-tg-text outline-none focus:border-tg-accent"
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            <input
+              type="text"
+              value={testTo}
+              onChange={(e) => setTestTo(e.target.value)}
+              placeholder={tr('to（可选，如 reg01@example.com）', 'to (optional alias)')}
+              className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-tg-panel border border-black/[0.08] dark:border-white/[0.1] font-mono text-[10px] text-[#1d1d1f] dark:text-tg-text outline-none focus:border-tg-accent"
+            />
+            <input
+              type="text"
+              value={testPlatform}
+              onChange={(e) => setTestPlatform(e.target.value)}
+              placeholder={tr('platform（可选，如 github.com）', 'platform (optional)')}
+              className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-tg-panel border border-black/[0.08] dark:border-white/[0.1] font-mono text-[10px] text-[#1d1d1f] dark:text-tg-text outline-none focus:border-tg-accent"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={testRunning || !testToken.trim()}
+            onClick={() => void handleRunSandbox()}
+            className="w-full px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+          >
+            {testRunning && <Loader2 className="w-3 h-3 animate-spin" />}
+            <span>{tr('测试拉取（强制 consume=0）', 'Test Pull (force consume=0)')}</span>
+          </button>
+        </div>
+        {testResult && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 text-[10.5px] font-semibold">
+              <span
+                className={`px-2 py-0.5 rounded-full text-white ${
+                  testResult.status === 200
+                    ? 'bg-emerald-600'
+                    : testResult.status === 401 || testResult.status === 403
+                    ? 'bg-rose-600'
+                    : testResult.status === 429
+                    ? 'bg-amber-500'
+                    : 'bg-slate-500'
+                }`}
+              >
+                HTTP {testResult.status || 'ERR'}
+              </span>
+              <span className="text-[#6e6e73] dark:text-tg-muted tabular-nums">
+                {testResult.ms} ms
+              </span>
+            </div>
+            {testResult.error ? (
+              <div className="text-[10.5px] text-rose-600 dark:text-rose-300 break-words">
+                {testResult.error}
+              </div>
+            ) : (
+              <pre className="rounded-lg bg-white/90 dark:bg-tg-canvas border border-black/[0.06] dark:border-white/[0.08] p-2 font-mono text-[10px] leading-relaxed overflow-x-auto max-h-56 overflow-y-auto whitespace-pre-wrap break-all select-text text-[#1d1d1f] dark:text-tg-text">
+                {testResult.body || '{}'}
+              </pre>
+            )}
           </div>
         )}
       </div>

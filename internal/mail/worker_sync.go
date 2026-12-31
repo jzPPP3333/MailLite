@@ -38,6 +38,9 @@ func (w *AccountWorker) syncMailbox(
 
 	lastUID := acc.LastSyncedUID
 	if acc.UIDValidity != 0 && mbox.UIDValidity != 0 && acc.UIDValidity != mbox.UIDValidity {
+		w.mu.Lock()
+		w.remoteFlagSnapshot = make(map[uint32]uint8)
+		w.mu.Unlock()
 		if _, err := w.store.ResetAccountUIDsForValidityChange(acc.ID, mbox.UIDValidity); err != nil {
 			return fmt.Errorf("重置账号 UIDValidity 游标失败: %w", err)
 		}
@@ -126,6 +129,10 @@ func (w *AccountWorker) syncIncremental(
 		}
 		return fmt.Errorf("检索增量新邮件 UID 失败: %w", err)
 	}
+	if err := w.reconcileRemoteFlags(ctx, client, rawConn, acc.ID); err != nil {
+		// Flag 对账是增量同步的轻量补充，单次对账失败不应丢失新邮件同步机会。
+		log.Printf("[worker:%d] 远端 Flag 对账失败: %v", w.accountID, err)
+	}
 
 	if len(newUIDs) == 0 {
 		w.recordVerifiedEmptyPoll(mbox)
@@ -171,6 +178,133 @@ func (w *AccountWorker) searchUIDsSince(ctx context.Context, client *imapclient.
 		return nil, searchErr
 	}
 	return dedupeAndSortUIDsAsc(searchData.AllUIDs()), nil
+}
+
+const (
+	flagReconcileInterval = 30 * time.Second
+	flagReconcileLimit    = 200
+	remoteSeenBit         = uint8(1 << iota)
+	remoteFlaggedBit
+)
+
+func (w *AccountWorker) shouldReconcileFlags(now time.Time) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.lastFlagReconcile.IsZero() && now.Sub(w.lastFlagReconcile) < flagReconcileInterval {
+		return false
+	}
+	w.lastFlagReconcile = now
+	return true
+}
+
+// reconcileRemoteFlags fetches only FLAGS for already persisted INBOX UIDs and
+// merges remote Seen/Flagged state into SQLite through the existing local update
+// paths. Those paths update only the boolean columns and never enqueue IMAP STORE.
+func (w *AccountWorker) reconcileRemoteFlags(ctx context.Context, client *imapclient.Client, rawConn net.Conn, accountID int64) error {
+	if w == nil || client == nil || rawConn == nil || accountID <= 0 || !w.shouldReconcileFlags(time.Now()) {
+		return nil
+	}
+	items, _, err := w.store.ListMessages(store.MessageQuery{AccountID: accountID, Limit: flagReconcileLimit})
+	if err != nil {
+		return err
+	}
+	localByUID := make(map[uint32]store.MessageSummary, len(items))
+	for _, item := range items {
+		if item.UID == 0 || !strings.EqualFold(strings.TrimSpace(item.Mailbox), "INBOX") {
+			continue
+		}
+		localByUID[item.UID] = item
+	}
+	if len(localByUID) == 0 {
+		w.pruneRemoteFlagSnapshot(localByUID)
+		return nil
+	}
+
+	var uidSet imap.UIDSet
+	uids := make([]uint32, 0, len(localByUID))
+	for uid := range localByUID {
+		uids = append(uids, uid)
+	}
+	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	rangeStart, rangeEnd := uids[0], uids[0]
+	for _, uid := range uids[1:] {
+		if uid == rangeEnd+1 {
+			rangeEnd = uid
+			continue
+		}
+		uidSet.AddRange(imap.UID(rangeStart), imap.UID(rangeEnd))
+		rangeStart, rangeEnd = uid, uid
+	}
+	uidSet.AddRange(imap.UID(rangeStart), imap.UID(rangeEnd))
+	var fetched []*imapclient.FetchMessageBuffer
+	err = runWithConnTimeout(ctx, rawConn, 20*time.Second, func() error {
+		var fetchErr error
+		fetched, fetchErr = client.Fetch(uidSet, &imap.FetchOptions{UID: true, Flags: true}).Collect()
+		return fetchErr
+	})
+	if err != nil {
+		return err
+	}
+	w.pruneRemoteFlagSnapshot(localByUID)
+	var readIDs, starredIDs []int64
+	for _, item := range fetched {
+		local, ok := localByUID[uint32(item.UID)]
+		if !ok {
+			continue
+		}
+		remoteRead := hasFlag(item.Flags, imap.FlagSeen)
+		remoteStarred := hasFlag(item.Flags, imap.FlagFlagged)
+		var remoteMask uint8
+		if remoteRead {
+			remoteMask |= remoteSeenBit
+		}
+		if remoteStarred {
+			remoteMask |= remoteFlaggedBit
+		}
+		w.mu.Lock()
+		previousMask, hadPrevious := w.remoteFlagSnapshot[uint32(item.UID)]
+		if w.remoteFlagSnapshot == nil {
+			w.remoteFlagSnapshot = make(map[uint32]uint8)
+		}
+		w.remoteFlagSnapshot[uint32(item.UID)] = remoteMask
+		w.mu.Unlock()
+		// Strict readonly reconciliation is intentionally one-way. On the first
+		// observation, remote positive flags seed the local mirror. Later passes
+		// merge only genuine remote additions, preserving local explicit changes
+		// while the remote state remains unchanged.
+		seenAdded := remoteRead && (!hadPrevious || previousMask&remoteSeenBit == 0)
+		flaggedAdded := remoteStarred && (!hadPrevious || previousMask&remoteFlaggedBit == 0)
+		if seenAdded && !local.IsRead {
+			readIDs = append(readIDs, local.ID)
+		}
+		if flaggedAdded && !local.IsStarred {
+			starredIDs = append(starredIDs, local.ID)
+		}
+	}
+	if len(readIDs) > 0 {
+		if _, err := w.store.SetMessagesRead(readIDs, true); err != nil {
+			return err
+		}
+	}
+	if len(starredIDs) > 0 {
+		if _, err := w.store.SetMessagesStarred(starredIDs, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *AccountWorker) pruneRemoteFlagSnapshot(visible map[uint32]store.MessageSummary) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.remoteFlagSnapshot == nil {
+		return
+	}
+	for uid := range w.remoteFlagSnapshot {
+		if _, ok := visible[uid]; !ok {
+			delete(w.remoteFlagSnapshot, uid)
+		}
+	}
 }
 
 // fetchNewUIDsAfter 使用轻量无 literal 的 UID FETCH <last+1>:* (UID RFC822.SIZE) 扫描增量邮件（避免大收件箱 UID SEARCH 超时或报 LIMIT，

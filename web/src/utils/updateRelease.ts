@@ -84,7 +84,9 @@ export const OFFICIAL_GITHUB_REPO = OFFICIAL_FULL_GITHUB_REPO;
 export const OFFICIAL_GITHUB_PATH_PREFIX = `/${OFFICIAL_GITHUB_REPO}/`;
 export const OFFICIAL_RELEASES_URL = `https://github.com/${OFFICIAL_GITHUB_REPO}/releases`;
 export const OFFICIAL_LATEST_RELEASE_URL = `${OFFICIAL_RELEASES_URL}/latest`;
-export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${OFFICIAL_GITHUB_REPO}/releases?per_page=30`;
+// 保留完整静态地址，方便直接审计构建产物。
+export const GITHUB_RELEASES_API_URL =
+  'https://api.github.com/repos/jzPPP3333/MailLite/releases?per_page=30';
 export const ONLYIN_RELEASE_TAG_PREFIX = 'onlyin-';
 export const BROWSER_UPDATE_CHECK_TIMEOUT_MS = 15_000;
 
@@ -420,6 +422,7 @@ export interface BrowserReleaseCheckOptions {
   locale?: 'zh' | 'en';
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 /**
@@ -440,7 +443,10 @@ export async function checkGitHubReleaseFromBrowser(
       : BROWSER_UPDATE_CHECK_TIMEOUT_MS;
   const fetchFn = options?.fetchImpl || fetch;
 
+  if (options?.signal?.aborted) throw options.signal.reason;
   const controller = new AbortController();
+  const cancel = () => controller.abort();
+  options?.signal?.addEventListener('abort', cancel, { once: true });
   const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
   const timer = setTimeout(() => {
     controller.abort();
@@ -448,52 +454,7 @@ export async function checkGitHubReleaseFromBrowser(
 
   const targetRepo = resolveOfficialRepoForEdition(localInfo.edition);
   const targetReleasesUrl = `https://github.com/${targetRepo}/releases`;
-  const targetApiUrl = `https://api.github.com/repos/${targetRepo}/releases?per_page=30`;
-
-  let res: Response;
-  try {
-    res = await fetchFn(targetApiUrl, {
-      headers: { Accept: 'application/vnd.github+json' },
-      signal: controller.signal,
-    });
-  } catch (err) {
-    const isAbort =
-      controller.signal.aborted ||
-      (err instanceof Error && err.name === 'AbortError');
-    if (isAbort) {
-      throw new Error(
-        msg(
-          `直连 GitHub 官方源检查更新超时（${timeoutSec} 秒），请检查网络或代理后重试`,
-          `Timed out after ${timeoutSec}s checking GitHub Official releases. Check your network or proxy and try again.`
-        )
-      );
-    }
-    throw new Error(
-      msg(
-        '直连 GitHub 官方源检查更新失败，请检查网络连接或浏览器代理后重试',
-        'Failed to reach GitHub Official from the browser. Check your network or proxy and try again.'
-      )
-    );
-  } finally {
-    clearTimeout(timer);
-  }
-
-  if (!res.ok) {
-    if (res.status === 403 || res.status === 429) {
-      throw new Error(
-        msg(
-          `GitHub API 访问受限或触发速率限制 (HTTP ${res.status})，请稍后重试或前往 GitHub Releases 页面查看`,
-          `GitHub API rate limit or access denied (HTTP ${res.status}). Retry later or open GitHub Releases directly.`
-        )
-      );
-    }
-    throw new Error(
-      msg(
-        `通过 GitHub 官方源检查更新失败 (HTTP ${res.status})，请检查网络或代理后重试`,
-        `Failed to check updates from GitHub Official (HTTP ${res.status}). Check your network or proxy and try again.`
-      )
-    );
-  }
+  const targetApiUrl = GITHUB_RELEASES_API_URL.replace(OFFICIAL_GITHUB_REPO, targetRepo);
 
   type GHRel = {
     tag_name?: string;
@@ -510,14 +471,62 @@ export async function checkGitHubReleaseFromBrowser(
     }>;
   };
 
-  let rawList: GHRel[] | GHRel;
+  let res: Response | undefined;
+  let rawList: GHRel[] | GHRel = [];
   try {
-    rawList = (await res.json()) as GHRel[] | GHRel;
-  } catch {
+    res = await fetchFn(targetApiUrl, {
+      headers: { Accept: 'application/vnd.github+json' },
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      signal: controller.signal,
+    });
+    if (res.ok) rawList = (await res.json()) as GHRel[] | GHRel;
+  } catch (err) {
+    if (options?.signal?.aborted) throw options.signal.reason;
+    const isAbort =
+      controller.signal.aborted ||
+      (err instanceof Error && err.name === 'AbortError');
+    if (isAbort) {
+      throw new Error(
+        msg(
+          `直连 GitHub 官方源检查更新超时（${timeoutSec} 秒），请检查网络或代理后重试`,
+          `Timed out after ${timeoutSec}s checking GitHub Official releases. Check your network or proxy and try again.`
+        )
+      );
+    }
+    if (res) {
+      throw new Error(
+        msg(
+          '解析 GitHub 官方版本响应失败，请稍后重试',
+          'Failed to parse GitHub Official releases response. Please try again.'
+        )
+      );
+    }
     throw new Error(
       msg(
-        '解析 GitHub 官方版本响应失败，请稍后重试',
-        'Failed to parse GitHub Official releases response. Please try again.'
+        '直连 GitHub 官方源检查更新失败，请检查网络连接或浏览器代理后重试',
+        'Failed to reach GitHub Official from the browser. Check your network or proxy and try again.'
+      )
+    );
+  } finally {
+    clearTimeout(timer);
+    options?.signal?.removeEventListener('abort', cancel);
+  }
+
+  if (!res.ok) {
+    if (res.status === 403 || res.status === 429) {
+      throw new Error(
+        msg(
+          `GitHub API 访问受限或触发速率限制 (HTTP ${res.status})，请稍后重试或前往 GitHub Releases 页面查看`,
+          `GitHub API rate limit or access denied (HTTP ${res.status}). Retry later or open GitHub Releases directly.`
+        )
+      );
+    }
+    throw new Error(
+      msg(
+        `通过 GitHub 官方源检查更新失败 (HTTP ${res.status})，请检查网络或代理后重试`,
+        `Failed to check updates from GitHub Official (HTTP ${res.status}). Check your network or proxy and try again.`
       )
     );
   }

@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import type { Account, ChatBubbleMessage, SenderThread } from '../../api/client';
 import { getProviderDotColor } from '../../components/ProviderBadge';
+import { IS_LITE_EDITION } from '../../edition';
 import { useI18n } from '../../i18n';
 import type { DefaultMailBodyMode } from '../../mailPrefs';
 import { parseAccountConnectionError } from '../../utils/accountError';
@@ -921,24 +922,26 @@ export const TelegramStreamHeader: React.FC<TelegramStreamHeaderProps> = (props)
                 </button>
 
                 <div className="my-1 border-t border-black/[0.07] dark:border-white/[0.09]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleAllowRemoteImages();
-                    setViewFilterOpen(false);
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    {allowRemoteImages ? (
-                      <ImageIcon className="w-3.5 h-3.5 text-tg-accent" />
-                    ) : (
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                    )}
-                    <span>{tr('屏蔽外链追踪像素', 'Block Remote Trackers')}</span>
-                  </span>
-                  {!allowRemoteImages && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
-                </button>
+                {!IS_LITE_EDITION && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleAllowRemoteImages();
+                      setViewFilterOpen(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.06] dark:hover:bg-white/[0.09] cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {allowRemoteImages ? (
+                        <ImageIcon className="w-3.5 h-3.5 text-tg-accent" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                      )}
+                      <span>{tr('屏蔽外链追踪像素', 'Block Remote Trackers')}</span>
+                    </span>
+                    {!allowRemoteImages && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
+                  </button>
+                )}
 
                 <button
                   type="button"

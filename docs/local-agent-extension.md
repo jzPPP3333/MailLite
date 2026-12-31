@@ -96,7 +96,72 @@ CGO_ENABLED=0 go build -tags custom_agent_cli -o bin/maillite-custom ./cmd/mailb
 
 无论是命令行后台服务还是 Wails v3 桌面客户端，启动成功后均会在当前数据目录下写入权限为 `0600` 的 `runtime.json`（仅含 `pid`、`port`、`url`、`data_dir`、`edition`、`version`，**绝不存储密码、主密钥或 API Token**），退出时自动清理。
 
-### 3. 安全红线建议
+### 3. 推荐接入方式：零正文隔离舱子 Bot 接口
+
+本地 Agent 接入时，默认优先使用 `/tg` 中「新建 /newbot」签发的零正文隔离子 Bot 令牌（`mhb_*`）调用：
+
+```http
+GET /api/bot/v1/otp/wait?fresh_only=1&consume=1&wait=25s
+Authorization: Bearer mhb_你的子Bot令牌
+```
+
+- 仅通过 `Authorization: Bearer mhb_...` 请求头鉴权，**明确禁止使用 URL `?token=` 查询参数**（避免令牌落入访问日志、浏览器历史与 Referer）；
+- `consume=1` 提供原子防撞车消费锁，`fresh_only=1` 只取新验证码，`wait=25s` 长轮询零延迟唤醒；可按需追加 `&to=`、`&domain=`、`&platform=` 与子 Bot 白名单匹配；
+- 响应只包含验证码与基础元数据，不回传任何邮件正文。
+
+#### Python（纯标准库 `urllib.request`，自动读取 `runtime.json`）
+
+```python
+import json
+import os
+import urllib.parse
+import urllib.request
+
+data_dir = os.environ.get("MAILLITE_DATA_DIR", os.path.expanduser("~/.mailbox-hub"))
+base_url = "http://127.0.0.1:18888"
+try:
+    with open(os.path.join(data_dir, "runtime.json"), "r", encoding="utf-8") as f:
+        rt = json.load(f)
+    if str(rt.get("url", "")).strip():
+        base_url = str(rt["url"]).rstrip("/")
+except OSError:
+    pass
+
+token = os.environ["MAILLITE_BOT_TOKEN"]  # mhb_...
+query = urllib.parse.urlencode({"fresh_only": "1", "consume": "1", "wait": "25s"})
+req = urllib.request.Request(
+    f"{base_url}/api/bot/v1/otp/wait?{query}",
+    headers={"Authorization": f"Bearer {token}"},
+)
+with urllib.request.urlopen(req, timeout=35) as resp:
+    print(resp.read().decode("utf-8"))
+```
+
+#### Node.js（原生 `fetch`，自动读取 `runtime.json`）
+
+```js
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+const dataDir = process.env.MAILLITE_DATA_DIR || join(homedir(), '.mailbox-hub');
+let baseUrl = 'http://127.0.0.1:18888';
+try {
+  const rt = JSON.parse(await readFile(join(dataDir, 'runtime.json'), 'utf8'));
+  if (String(rt.url || '').trim()) baseUrl = String(rt.url).trim().replace(/\/+$/, '');
+} catch {
+  // 回退默认本机端口
+}
+
+const token = process.env.MAILLITE_BOT_TOKEN; // mhb_...
+const url = `${baseUrl}/api/bot/v1/otp/wait?fresh_only=1&consume=1&wait=25s`;
+const res = await fetch(url, {
+  headers: { Authorization: `Bearer ${token}` },
+});
+console.log(await res.text());
+```
+
+### 4. 安全红线建议
 
 - **始终附加 `?redact=1`**：只返回 `otp_code`、`verify_url` 与基础收发元数据，不回传 `snippet` 与任何邮件正文；
 - **独立只读令牌 + 定期审计**：在 `/tg` 验证码速递 Bot 的右侧「接码连接与审计」抽屉中生成 `mht_*` 令牌，通过环境变量注入（切勿硬编码进 Prompt 或仓库），并随时查看实时调用审计流水、一键吊销异常令牌。

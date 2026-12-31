@@ -38,15 +38,20 @@ import {
   CalendarDays,
   Video,
   Clock,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   applyAccountOrder,
+  copyText,
   type Account,
   type MailFilter,
   type OverviewCounts,
   type SavedSearch,
   type TGCustomFolder,
 } from '../api/client';
+import { MailAliasPopover } from './OTPWaitingRadarBar';
+import { startOTPRadar } from '../utils/otpRadarBus';
 import { renderTGFolderIcon } from '../tg/TelegramFolderModal';
 import { getFolderColorStyles } from '../tg/tgUtils';
 import { IS_LITE_EDITION } from '../edition';
@@ -141,6 +146,7 @@ function buildAccountHoverTitle(
 interface SidebarProps {
   counts: OverviewCounts;
   accounts: Account[];
+  accountGroups?: Record<string, string>;
   selectedFilter: MailFilter;
   selectedAccountId: number;
   layoutStyle?: ClassicLayoutStyle;
@@ -202,6 +208,7 @@ interface DragSession {
 export const Sidebar: React.FC<SidebarProps> = ({
   counts,
   accounts,
+  accountGroups = {},
   selectedFilter,
   selectedAccountId,
   layoutStyle = 'floating-paper',
@@ -447,6 +454,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const [draggingAccountId, setDraggingAccountId] = useState<number | null>(null);
   const [dragOrderIds, setDragOrderIds] = useState<number[] | null>(null);
+  const [copiedMailboxId, setCopiedMailboxId] = useState<number | null>(null);
+  const copiedMailboxTimerRef = useRef<number | null>(null);
+  const [aliasPopover, setAliasPopover] = useState<{
+    account: Account;
+    rect: DOMRect;
+  } | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copiedMailboxTimerRef.current !== null) {
+        window.clearTimeout(copiedMailboxTimerRef.current);
+      }
+    },
+    []
+  );
+
+  const handleCopyMailboxAndRadar = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      e.stopPropagation();
+      e.preventDefault();
+      void copyText(acc.email);
+      startOTPRadar({
+        accountId: acc.id,
+        targetAddress: acc.email,
+        accountEmail: acc.email,
+      });
+      setCopiedMailboxId(acc.id);
+      if (copiedMailboxTimerRef.current !== null) {
+        window.clearTimeout(copiedMailboxTimerRef.current);
+      }
+      copiedMailboxTimerRef.current = window.setTimeout(() => {
+        setCopiedMailboxId((prev) => (prev === acc.id ? null : prev));
+        copiedMailboxTimerRef.current = null;
+      }, 1600);
+    },
+    []
+  );
+
+  const handleToggleAliasPopover = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      setAliasPopover((prev) =>
+        prev?.account.id === acc.id ? null : { account: acc, rect }
+      );
+    },
+    []
+  );
 
   const smartNavActiveKey =
     activeFolderId === 0 && selectedFilter !== 'feedback' ? selectedFilter : null;
@@ -454,6 +510,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     draggingAccountId === null && !accountsFolded && selectedAccountId > 0
       ? String(selectedAccountId)
       : null;
+
+  const [selectedAccountGroup, setSelectedAccountGroup] = useState<string>('all');
 
   const desktopSmartNavPill = useAnimeSlidingPill<HTMLDivElement>(
     smartNavActiveKey,
@@ -465,11 +523,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
   const desktopAccountsActivePill = useAnimeSlidingPill<HTMLDivElement>(
     activeAccountPillKey,
-    `${accountsViewMode}:${accounts.length}:${desktopCollapsed}`
+    `${accountsViewMode}:${accounts.length}:${desktopCollapsed}:${selectedAccountGroup}`
   );
   const mobileAccountsActivePill = useAnimeSlidingPill<HTMLDivElement>(
     mobileDrawer.mounted ? activeAccountPillKey : null,
-    `${accountsViewMode}:${accounts.length}`
+    `${accountsViewMode}:${accounts.length}:${selectedAccountGroup}`
   );
 
   const desktopAccountsItemsRef = useRef<HTMLDivElement | null>(null);
@@ -522,6 +580,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
       );
     });
   }, [orderedAccounts, normalizedAccountFilter]);
+
+  const accountGroupNames = useMemo(() => {
+    const seen: string[] = [];
+    for (const acc of accounts) {
+      const g = (accountGroups[String(acc.id)] || '').trim();
+      if (g && !seen.includes(g)) seen.push(g);
+    }
+    return seen;
+  }, [accounts, accountGroups]);
+  const hasUngroupedAccounts = useMemo(
+    () => accounts.some((acc) => !(accountGroups[String(acc.id)] || '').trim()),
+    [accounts, accountGroups]
+  );
+  const hasAnyAccountGroup = accountGroupNames.length > 0;
+  const accountGroupKeys = useMemo(() => {
+    const keys = ['all', ...accountGroupNames];
+    if (hasUngroupedAccounts) keys.push('__ungrouped__');
+    return keys;
+  }, [accountGroupNames, hasUngroupedAccounts]);
+  const effectiveAccountGroup = accountGroupKeys.includes(selectedAccountGroup)
+    ? selectedAccountGroup
+    : 'all';
+  const visibleAccounts = useMemo(() => {
+    if (!hasAnyAccountGroup || effectiveAccountGroup === 'all') {
+      return renderedAccounts;
+    }
+    if (effectiveAccountGroup === '__ungrouped__') {
+      return renderedAccounts.filter(
+        (acc) => !(accountGroups[String(acc.id)] || '').trim()
+      );
+    }
+    return renderedAccounts.filter(
+      (acc) => (accountGroups[String(acc.id)] || '').trim() === effectiveAccountGroup
+    );
+  }, [renderedAccounts, accountGroups, hasAnyAccountGroup, effectiveAccountGroup]);
 
   const canReorder =
     Boolean(onReorderAccounts) && accounts.length > 1 && !isAccountFilterActive;
@@ -1258,7 +1351,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         onScroll={(e) => markQuietPaneScrolling(e.currentTarget)}
         className={`classic-sidebar-scroll-body pane-quiet-scrollbar flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col`}
       >
-      {/* 顶部 K1 均衡三胶囊：写信（仅 Full 版） + 官方反馈 + TeleMail 视图切换（展开态吸顶，窄轨态随整轨统一滚动） */}
+      {/* 顶部 K1 均衡三胶囊：写信（仅 Full 版） + 官方反馈 + TeleMail 视图切换（展开态吸顶，窄轨态随整轨统一滚动；OnlyIn 极简版视图切换已收进设置与 ⌘K） */}
+      {!IS_LITE_EDITION && (
       <div
         className={`classic-nav-section classic-nav-sticky-surface sticky top-0 z-20 p-3 pb-2 space-y-1 shrink-0 ${
           isTriIslands
@@ -1420,6 +1514,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           );
         })()}
       </div>
+      )}
 
         <div className="classic-smart-nav-wrap px-3 pt-1 pb-2 space-y-1 shrink-0">
         <div className="classic-section-caption px-2 pb-1 flex items-center justify-between gap-1.5 text-[11px] font-medium tracking-wide text-[#8A8780] dark:text-[#7D7C76] whitespace-nowrap overflow-hidden">
@@ -1557,7 +1652,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         </div>
 
-      {/* 行动分组：待办 / 日程 / 会议 / 稍后处理（通过 CSS Grid 0fr 随左栏丝滑同步折叠，零末尾二次跳变） */}
+      {/* 行动分组：待办 / 日程 / 会议 / 稍后处理（通过 CSS Grid 0fr 随左栏丝滑同步折叠，零末尾二次跳变；仅 Full 版展示） */}
+      {!IS_LITE_EDITION && (
       <div
         className="classic-rail-fold-grid shrink-0"
         aria-hidden={isRail || undefined}
@@ -1656,6 +1752,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* 已保存搜索：置顶优先，点击立即回填关键词/账号/视图过滤，悬停可删除 */}
       {savedSearches.length > 0 && (
@@ -1665,7 +1762,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           inert={isRail || undefined}
         >
         <div className="classic-rail-fold-inner">
-        <div className="classic-saved-searches-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06]">
+        <div className="classic-saved-searches-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0 overflow-hidden">
           <div className="flex items-center justify-between gap-1 px-1 mb-1">
             <span className="text-[11px] font-medium tracking-wide text-[#7E7B74] dark:text-[#86847E]">
               {tr(`已保存搜索 (${savedSearches.length})`, `Saved Searches (${savedSearches.length})`)}
@@ -1674,7 +1771,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {tr('⌘K 可保存', 'Save via ⌘K')}
             </span>
           </div>
-          <div className="space-y-0.5">
+          <div className="space-y-0.5 max-h-40 overflow-y-auto pane-quiet-scrollbar">
             {savedSearches.map((item) => (
               <div key={item.id} className="group relative flex items-center">
                 <button
@@ -1724,7 +1821,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           inert={isRail || undefined}
         >
         <div className="classic-rail-fold-inner">
-        <div className="classic-folders-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06]">
+        <div className="classic-folders-section px-3 py-2 border-t border-black/[0.055] dark:border-white/[0.06] shrink-0 overflow-hidden">
           <div
             className="classic-accounts-header-inner flex items-center justify-between gap-1 w-full min-w-0 mb-1"
           >
@@ -1773,7 +1870,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             inert={foldersFolded || undefined}
           >
             <div className="classic-fold-clip">
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 max-h-36 overflow-y-auto pane-quiet-scrollbar">
               {customFolders.length === 0 ? (
                 onOpenCreateFolder && (
                   <button
@@ -2024,6 +2121,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           data-accounts-list
           className="px-3 pb-3 pt-0.5 space-y-0"
         >
+          {hasAnyAccountGroup && (
+            <div className="flex flex-wrap items-center gap-1 pb-1.5 pt-0.5">
+              {[
+                { key: 'all', label: tr('全部', 'All') },
+                ...accountGroupNames.map((g) => ({ key: g, label: g })),
+                ...(hasUngroupedAccounts
+                  ? [{ key: '__ungrouped__', label: tr('未分组', 'Ungrouped') }]
+                  : []),
+              ].map((chip) => {
+                const active = effectiveAccountGroup === chip.key;
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() => setSelectedAccountGroup(chip.key)}
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#1C1B19] text-white border-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] dark:border-[#ECEAE3]'
+                        : 'bg-black/[0.04] text-[#57554F] border-black/[0.07] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:text-[#C9C7C0] dark:border-white/[0.08] dark:hover:bg-white/[0.1]'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {accounts.length === 0 ? (
             <div className="mt-3 p-4 rounded-xl bg-white dark:bg-tg-input border border-slate-200/90 dark:border-white/[0.08] text-center">
               <p className="text-xs text-slate-500 dark:text-tg-muted leading-relaxed mb-3">
@@ -2043,14 +2167,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {tr('+ 立即添加邮箱', '+ Add Mailbox')}
               </button>
             </div>
-          ) : renderedAccounts.length === 0 ? (
+          ) : visibleAccounts.length === 0 ? (
             <div className="mt-3 p-4 rounded-xl bg-white dark:bg-tg-input border border-slate-200/90 dark:border-white/[0.08] text-center">
               <p className="text-xs text-slate-500 dark:text-tg-muted leading-relaxed mb-2">
                 {tr('没有匹配的邮箱账号', 'No mailboxes match your filter')}
               </p>
               <button
                 type="button"
-                onClick={() => setAccountFilterQuery('')}
+                onClick={() => {
+                  setAccountFilterQuery('');
+                  setSelectedAccountGroup('all');
+                }}
                 className="text-[11px] font-medium text-tg-accent-ink dark:text-tg-accent-soft hover:underline cursor-pointer"
               >
                 {tr('清空筛选', 'Clear filter')}
@@ -2070,7 +2197,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 aria-hidden="true"
                 className="anime-sliding-pill rounded-[10px] bg-[#E4E1D9] ring-1 ring-black/[0.13] shadow-2xs dark:bg-white/[0.11] dark:ring-white/[0.18]"
               />
-              {renderedAccounts.map((acc) => {
+              {visibleAccounts.map((acc) => {
                 const active = selectedAccountId === acc.id;
                 const unreadActive = active && selectedFilter === 'unread';
                 const showUnreadBadge = acc.unread_count > 0 || unreadActive;
@@ -2203,39 +2330,79 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         ) : null}
                       </div>
 
-                      {!parsedErr && (
-                        <div className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-white/92 dark:bg-[#26262C]/95 shadow-2xs border border-black/[0.06] dark:border-white/[0.08] opacity-0 translate-x-1 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:translate-x-0 focus-within:pointer-events-auto transition-[opacity,transform] duration-150 ease-out">
+                      <div className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-white/92 dark:bg-[#26262C]/95 shadow-2xs border border-black/[0.06] dark:border-white/[0.08] opacity-0 translate-x-1 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:translate-x-0 focus-within:pointer-events-auto transition-[opacity,transform] duration-150 ease-out">
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSyncAccount(acc.id);
-                            }}
-                            title={tr('立即同步此邮箱', 'Sync this mailbox now')}
-                            className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-white cursor-pointer"
+                            data-alias-popover-anchor={acc.id}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
+                            title={tr(
+                              '一键复制邮箱地址并开启接码待命',
+                              'Copy email & watch for OTP'
+                            )}
+                            aria-label={tr(
+                              '一键复制邮箱并开启接码待命',
+                              'Copy email & watch for OTP'
+                            )}
+                            className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
                           >
-                            <RefreshCw
-                              className={`w-2.5 h-2.5 ${
-                                acc.status === 'syncing'
-                                  ? 'animate-spin text-blue-600 dark:text-blue-400'
-                                  : ''
-                              }`}
-                            />
+                            {copiedMailboxId === acc.id ? (
+                              <Check className="w-2.5 h-2.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-2.5 h-2.5" />
+                            )}
                           </button>
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onEditAccount(acc);
-                            }}
-                            title={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
-                            aria-label={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
-                            className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-white cursor-pointer"
+                            data-alias-popover-anchor={acc.id}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => handleToggleAliasPopover(e, acc)}
+                            title={tr(
+                              '生成子地址并开启接码待命',
+                              'Generate sub-address & watch for OTP'
+                            )}
+                            aria-label={tr(
+                              '生成子地址并开启接码待命',
+                              'Generate sub-address & watch for OTP'
+                            )}
+                            className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
                           >
-                            <SlidersHorizontal className="w-2.5 h-2.5" />
+                            <Plus className="w-2.5 h-2.5" />
                           </button>
+                          {!parsedErr && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSyncAccount(acc.id);
+                              }}
+                              title={tr('立即同步此邮箱', 'Sync this mailbox now')}
+                              className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-white cursor-pointer"
+                            >
+                              <RefreshCw
+                                className={`w-2.5 h-2.5 ${
+                                  acc.status === 'syncing'
+                                    ? 'animate-spin text-blue-600 dark:text-blue-400'
+                                    : ''
+                                }`}
+                              />
+                            </button>
+                          )}
+                          {!parsedErr && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onEditAccount(acc);
+                              }}
+                              title={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+                              aria-label={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+                              className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-white cursor-pointer"
+                            >
+                              <SlidersHorizontal className="w-2.5 h-2.5" />
+                            </button>
+                          )}
                         </div>
-                      )}
                     </div>
 
                     <div className="min-w-0">
@@ -2323,7 +2490,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 aria-hidden="true"
                 className="anime-sliding-pill anime-sliding-pill-fullwidth rounded-[9px] bg-[#E4E1D9]/95 dark:bg-white/[0.095] before:content-[''] before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[2.5px] before:rounded-full before:bg-[#1C1B19] dark:before:bg-[#E7E4DC]"
               />
-              {renderedAccounts.map((acc) => {
+              {visibleAccounts.map((acc) => {
               const active = selectedAccountId === acc.id;
               const unreadActive = active && selectedFilter === 'unread';
               const showUnreadBadge = acc.unread_count > 0 || unreadActive;
@@ -2515,9 +2682,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </button>
                     )}
 
-                    {!anyDragging && !hasError && (
+                    {!anyDragging && (
                       <div className="absolute right-0 top-1/2 -translate-y-1/2 z-20 flex items-center gap-0.5 px-1 py-0.5 rounded-lg bg-[#EAE8E1]/95 dark:bg-[#222227]/95 backdrop-blur-xs shadow-2xs border border-black/[0.06] dark:border-white/[0.08] opacity-0 translate-x-1 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:translate-x-0 focus-within:pointer-events-auto transition-[opacity,transform] duration-150 ease-out">
-                        {onFullSyncAccount && !acc.syncing_full && !acc.sync_queued && acc.enabled && (
+                        <button
+                          type="button"
+                          data-alias-popover-anchor={acc.id}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
+                          title={tr(
+                            '一键复制邮箱地址并开启接码待命',
+                            'Copy email & watch for OTP'
+                          )}
+                          aria-label={tr(
+                            '一键复制邮箱并开启接码待命',
+                            'Copy email & watch for OTP'
+                          )}
+                          className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
+                        >
+                          {copiedMailboxId === acc.id ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          data-alias-popover-anchor={acc.id}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => handleToggleAliasPopover(e, acc)}
+                          title={tr(
+                            '生成子地址并开启接码待命',
+                            'Generate sub-address & watch for OTP'
+                          )}
+                          aria-label={tr(
+                            '生成子地址并开启接码待命',
+                            'Generate sub-address & watch for OTP'
+                          )}
+                          className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                        {!hasError && onFullSyncAccount && !acc.syncing_full && !acc.sync_queued && acc.enabled && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -2540,35 +2745,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <Download className="w-3 h-3" />
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSyncAccount(acc.id);
-                          }}
-                          title={tr('立即同步此邮箱', 'Sync this mailbox now')}
-                          className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-white cursor-pointer"
-                        >
-                          <RefreshCw
-                            className={`w-3 h-3 ${
-                              acc.status === 'syncing'
-                                ? 'animate-spin text-tg-accent dark:text-tg-accent-soft'
-                                : ''
-                            }`}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onEditAccount(acc);
-                          }}
-                          title={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
-                          aria-label={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
-                          className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-white cursor-pointer"
-                        >
-                          <SlidersHorizontal className="w-3 h-3" />
-                        </button>
+                        {!hasError && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSyncAccount(acc.id);
+                            }}
+                            title={tr('立即同步此邮箱', 'Sync this mailbox now')}
+                            className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-white cursor-pointer"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                acc.status === 'syncing'
+                                  ? 'animate-spin text-tg-accent dark:text-tg-accent-soft'
+                                  : ''
+                              }`}
+                            />
+                          </button>
+                        )}
+                        {!hasError && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditAccount(acc);
+                            }}
+                            title={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+                            aria-label={tr('查看邮箱详情与配置', 'View mailbox details & settings')}
+                            className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-slate-900 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-white cursor-pointer"
+                          >
+                            <SlidersHorizontal className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2706,7 +2915,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             inert={!isRail || undefined}
             className="classic-accounts-rail-stage mh-rail-dock-scroll py-2 px-1 flex flex-col items-center gap-1.5"
           >
-            {renderedAccounts.map((acc) => {
+            {visibleAccounts.map((acc) => {
               const active = selectedAccountId === acc.id;
               const hasError = acc.status === 'error' && Boolean(acc.last_error);
               const identity = resolveAccountRailIdentity(acc, accounts);
@@ -2873,7 +3082,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </a>
               )}
 
-              {showFeedbackPill && (
+              {!IS_LITE_EDITION && showFeedbackPill && (
                 <button
                   type="button"
                   onClick={onClickFeedback}
@@ -3130,6 +3339,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {renderClassicDockTooltipPortal()}
+      {aliasPopover && (
+        <MailAliasPopover
+          account={aliasPopover.account}
+          anchorRect={aliasPopover.rect}
+          onClose={() => setAliasPopover(null)}
+          onStarted={() => setAliasPopover(null)}
+        />
+      )}
     </>
   );
 };

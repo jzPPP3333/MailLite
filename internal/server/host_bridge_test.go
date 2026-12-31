@@ -263,6 +263,7 @@ func TestHostBridgeEndpointsAndOTPRedactAudit(t *testing.T) {
 	otpReq := httptest.NewRequest(http.MethodGet, "/api/v1/otp/latest?to=dev@example.com&redact=1", nil)
 	otpReq.Header.Set("Authorization", "Bearer mht_test_token_123456")
 	otpReq.RemoteAddr = "127.0.0.1:50001"
+	otpReq.Host = "127.0.0.1:18888"
 	otpRR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(otpRR, otpReq)
 	if otpRR.Code != http.StatusOK {
@@ -619,6 +620,7 @@ func TestRemoteModeHostPrefsAutostartLockConnectionGuardAndAutomationAudit(t *te
 	listReq.Header.Set("Authorization", "Bearer mht_list_audit_token")
 	listReq.Header.Set("User-Agent", longChineseUA)
 	listReq.RemoteAddr = "127.0.0.1:53004"
+	listReq.Host = "127.0.0.1:18888"
 	listRR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(listRR, listReq)
 	if listRR.Code != http.StatusOK || !strings.Contains(listRR.Body.String(), "TOP_SECRET_BODY_SNIPPET") {
@@ -628,6 +630,7 @@ func TestRemoteModeHostPrefsAutostartLockConnectionGuardAndAutomationAudit(t *te
 	redactedListReq := httptest.NewRequest(http.MethodGet, "/api/v1/messages?to=dev@example.com&from=openai&redact=1&limit=5", nil)
 	redactedListReq.Header.Set("Authorization", "Bearer mht_list_audit_token")
 	redactedListReq.RemoteAddr = "127.0.0.1:53004"
+	redactedListReq.Host = "127.0.0.1:18888"
 	redactedListRR := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(redactedListRR, redactedListReq)
 	if redactedListRR.Code != http.StatusOK {

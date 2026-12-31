@@ -3,6 +3,7 @@ import {
   checkGitHubReleaseFromBrowser,
   extractSemVerFromReleaseTag,
   getLocalizedUpdateSourceName,
+  GITHUB_RELEASES_API_URL,
   isReleaseTagForEdition,
   isTrustedOfficialGitHubUrl,
   OFFICIAL_RELEASES_URL,
@@ -126,10 +127,29 @@ const runtime: UpdateRuntimeInfo = {
   assert.equal(isReleaseTagForEdition('onlyin-v1.4.0', 'full'), false);
   assert.equal(extractSemVerFromReleaseTag('onlyin-v1.4.0', 'lite'), 'v1.4.0');
 
+  const cancelled = new AbortController();
+  cancelled.abort();
+  let calls = 0;
+  await assert.rejects(
+    checkGitHubReleaseFromBrowser(runtime, {
+      signal: cancelled.signal,
+      fetchImpl: async () => {
+        calls++;
+        return Response.json([]);
+      },
+    }),
+    { name: 'AbortError' }
+  );
+  assert.equal(calls, 0);
+
   const result = await checkGitHubReleaseFromBrowser(runtime, {
     locale: 'en',
-    fetchImpl: (async () =>
-      new Response(
+    fetchImpl: (async (input, init) => {
+      assert.equal(input, GITHUB_RELEASES_API_URL);
+      assert.equal(init?.redirect, 'error');
+      assert.equal(init?.credentials, 'omit');
+      assert.equal(init?.referrerPolicy, 'no-referrer');
+      return new Response(
         JSON.stringify([
           {
             tag_name: 'v1.3.23',
@@ -162,7 +182,8 @@ const runtime: UpdateRuntimeInfo = {
           },
         ]),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )) as typeof fetch,
+      );
+    }) as typeof fetch,
   });
 
   assert.equal(result.has_update, true);

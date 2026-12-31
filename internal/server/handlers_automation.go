@@ -18,6 +18,12 @@ func (s *Server) checkAutomationToken(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 
+	if queryToken := strings.TrimSpace(r.URL.Query().Get("token")); queryToken != "" {
+		s.recordAuthFailure(ip, "token-query:"+queryToken)
+		writeError(w, http.StatusUnauthorized, "禁止在 URL 查询参数中传递令牌，请通过 Authorization: Bearer 或 X-API-Token 请求头传递")
+		return false
+	}
+
 	cfg, err := s.store.GetSettings()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -36,9 +42,6 @@ func (s *Server) checkAutomationToken(w http.ResponseWriter, r *http.Request) bo
 	}
 	if provided == "" {
 		provided = strings.TrimSpace(r.Header.Get("X-API-Token"))
-	}
-	if provided == "" {
-		provided = strings.TrimSpace(r.URL.Query().Get("token"))
 	}
 
 	if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
@@ -168,8 +171,9 @@ func (s *Server) handleAutomationLatestOTP(w http.ResponseWriter, r *http.Reques
 	}
 
 	if len(items) == 0 && waitDur > 0 {
-		if s.manager != nil {
-			s.manager.TriggerSyncAll()
+		if s.manager != nil && s.shouldTriggerBotSyncAll(time.Now()) {
+			// 精准唤醒匹配收件人或 Catch-All 候选账号的 OTP 突发热窗，避免全库惊群同步；同样受 5s 冷却节流约束
+			s.manager.ActivateOTPBurstForRecipient(toEmail, waitDur+15*time.Second)
 		}
 		ch, unsubscribe := s.hub.Subscribe()
 		defer unsubscribe()

@@ -202,9 +202,12 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
   const [remoteImageMode, setRemoteImageMode] = useState<
     'strict' | 'smart' | 'always' | 'proxy'
   >(() =>
-    resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode)
+    IS_LITE_EDITION
+      ? 'strict'
+      : resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode)
   );
-  const allowRemoteImages = remoteImageMode !== 'strict';
+  const effectiveRemoteImageMode = IS_LITE_EDITION ? 'strict' : remoteImageMode;
+  const allowRemoteImages = !IS_LITE_EDITION && effectiveRemoteImageMode !== 'strict';
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
   const [unsubscribeBusy, setUnsubscribeBusy] = useState(false);
@@ -229,7 +232,9 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
     setHasTranslatedHTML(Boolean(message.has_translated_html));
     setMailDarkOverride(null);
     setRemoteImageMode(
-      resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode)
+      IS_LITE_EDITION
+        ? 'strict'
+        : resolveInitialMailRemoteMode(remoteImagePolicy, accountProxyMode)
     );
     setTransRev(0);
     setCopiedOTP(false);
@@ -345,9 +350,9 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
       allowRemoteImages,
       hostApp,
     });
-    if (remoteImageMode === 'strict') return base;
+    if (effectiveRemoteImageMode === 'strict') return base;
     const sep = base.includes('?') ? '&' : '?';
-    return `${base}${sep}remote_img=${remoteImageMode}`;
+    return `${base}${sep}remote_img=${effectiveRemoteImageMode}`;
   })();
 
   const nonInlineAttachments = (retainedMsg.attachments || []).filter(
@@ -446,65 +451,74 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
               )}
             </button>
 
-            {retainedMsg.has_remote_images && (
-              <button
-                type="button"
-                onClick={() =>
-                  setRemoteImageMode((m) =>
+            {retainedMsg.has_remote_images &&
+              (IS_LITE_EDITION ? (
+                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                  <span className="hidden sm:inline">
+                    {tr('已阻断远程图片', 'Remote images blocked')}
+                  </span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRemoteImageMode((m) =>
+                      isCustomProxyAccount
+                        ? m === 'proxy'
+                          ? 'strict'
+                          : 'proxy'
+                        : m === 'strict'
+                        ? 'always'
+                        : 'strict'
+                    )
+                  }
+                  title={
                     isCustomProxyAccount
-                      ? m === 'proxy'
-                        ? 'strict'
-                        : 'proxy'
-                      : m === 'strict'
-                      ? 'always'
-                      : 'strict'
-                  )
-                }
-                title={
-                  isCustomProxyAccount
-                    ? remoteImageMode === 'proxy'
+                      ? remoteImageMode === 'proxy'
+                        ? tr(
+                            '当前已通过该账号独立代理加载图片，点击重新屏蔽',
+                            'Images loaded via account proxy; click to block again'
+                          )
+                        : tr(
+                            '零外联：独立代理邮箱默认拦截外部图片，点击经账号代理加载',
+                            'Zero outbound: click to load images via account proxy'
+                          )
+                      : allowRemoteImages
                       ? tr(
-                          '当前已通过该账号独立代理加载图片，点击重新屏蔽',
-                          'Images loaded via account proxy; click to block again'
+                          '当前已加载外部图片，点击可临时屏蔽本封外链图',
+                          'Remote images loaded; click to block external images for this email'
                         )
                       : tr(
-                          '零外联：独立代理邮箱默认拦截外部图片，点击经账号代理加载',
-                          'Zero outbound: click to load images via account proxy'
+                          '当前已屏蔽外链图片，点击恢复显示图片',
+                          'External images blocked; click to load images'
                         )
-                    : allowRemoteImages
-                    ? tr(
-                        '当前已加载外部图片，点击可临时屏蔽本封外链图',
-                        'Remote images loaded; click to block external images for this email'
-                      )
-                    : tr(
-                        '当前已屏蔽外链图片，点击恢复显示图片',
-                        'External images blocked; click to load images'
-                      )
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border cursor-pointer mh-pressable ${
-                  allowRemoteImages
-                    ? 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-tg-canvas dark:text-slate-300 dark:border-tg-elevated'
-                    : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60'
-                }`}
-              >
-                {allowRemoteImages ? (
-                  <ImageIcon className="w-3.5 h-3.5 text-tg-accent" />
-                ) : (
-                  <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
-                )}
-                <span className="hidden sm:inline">
-                  {isCustomProxyAccount
-                    ? remoteImageMode === 'proxy'
-                      ? tr('重新屏蔽', 'Block Again')
-                      : tr('经代理加载', 'Load via Proxy')
-                    : allowRemoteImages
-                    ? tr('屏蔽外链图', 'Block Images')
-                    : tr('显示图片', 'Load Images')}
-                </span>
-              </button>
-            )}
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border cursor-pointer mh-pressable ${
+                    allowRemoteImages
+                      ? 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-tg-canvas dark:text-slate-300 dark:border-tg-elevated'
+                      : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60'
+                  }`}
+                >
+                  {allowRemoteImages ? (
+                    <ImageIcon className="w-3.5 h-3.5 text-tg-accent" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {isCustomProxyAccount
+                      ? remoteImageMode === 'proxy'
+                        ? tr('重新屏蔽', 'Block Again')
+                        : tr('经代理加载', 'Load via Proxy')
+                      : allowRemoteImages
+                      ? tr('屏蔽外链图', 'Block Images')
+                      : tr('显示图片', 'Load Images')}
+                  </span>
+                </button>
+              ))}
 
-            {oneClickUnsubscribeEndpoint &&
+            {!IS_LITE_EDITION &&
+              oneClickUnsubscribeEndpoint &&
               (retainedMsg.dkim_status === 'pass' ? (
                 <button
                   type="button"
@@ -596,7 +610,7 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
           </div>
         )}
 
-        {unsubscribeFeedback && (
+        {!IS_LITE_EDITION && unsubscribeFeedback && (
           <div
             className={`px-4 py-2 text-xs border-b ${
               unsubscribeFeedback.tone === 'ok'
@@ -763,12 +777,19 @@ export const TelegramHTMLModal: React.FC<TelegramHTMLModalProps> = ({
           </div>
         )}
 
+        {IS_LITE_EDITION && retainedMsg.has_remote_images && (
+          <div className="flex items-center gap-1.5 px-4 py-1.5 text-xs text-slate-600 dark:text-tg-muted">
+            <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+            {tr('已阻断远程图片', 'Remote images blocked')}
+          </div>
+        )}
+
         {/* 安全隔离双缓冲沙箱 iframe */}
         <div className="flex-1 min-h-0 p-2 sm:p-3 bg-slate-100 dark:bg-tg-canvas overflow-hidden flex flex-col desktop-no-drag">
           <MailSandboxFrame
             frameKey={`${retainedMsg.id}-${mode}-${transRev}-${
               effectiveMailDark ? 'dark' : 'light'
-            }-${remoteImageMode}-${hostApp ? 'host1' : 'host0'}`}
+            }-${effectiveRemoteImageMode}-${hostApp ? 'host1' : 'host0'}`}
             contentIdentity={String(retainedMsg.id)}
             title={`tg-html-${retainedMsg.id}`}
             src={iframeSrc}

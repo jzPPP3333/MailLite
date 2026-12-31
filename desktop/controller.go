@@ -76,7 +76,15 @@ type DesktopController struct {
 	appStarted  bool
 	unreadCount int
 	latestOTP   latestOTPCache
+	recentOTPs  []latestOTPCache
+	dndUntil    time.Time
 	quitting    bool
+
+	// 隐匿剪贴板写入与序列号安全自动清空
+	clipBackend            concealedClipboardBackend
+	clipClearTimer         *time.Timer
+	clipClearGen           uint64
+	clipClearDelayOverride time.Duration
 
 	// 本地通知点击目标缓存（notifID -> payload）
 	notifTargets map[string]notify.DesktopNotifyPayload
@@ -141,6 +149,7 @@ func newDesktopController(paths DesktopPaths, cliDataDir string) *DesktopControl
 		notifTargets:       make(map[string]notify.DesktopNotifyPayload),
 		allowedRevealPaths: make(map[string]struct{}),
 		execStarter:        startAndReap,
+		clipBackend:        defaultConcealedClipboardBackend(),
 	}
 }
 
@@ -729,7 +738,7 @@ func (c *DesktopController) startInProcessHubWatcher(eng *app.Engine) context.Ca
 					}
 				case "new_message":
 					var msg store.MessageSummary
-					if json.Unmarshal(env.Payload, &msg) == nil && msg.OTPCode != "" {
+					if json.Unmarshal(env.Payload, &msg) == nil && (msg.OTPCode != "" || msg.VerifyURL != "") {
 						sender := msg.FromName
 						if sender == "" {
 							sender = msg.FromAddress
@@ -750,7 +759,7 @@ func (c *DesktopController) seedInitialTrayCountersFromStore(st *store.Store) {
 	if counts, err := st.GetOverviewCounts(); err == nil {
 		c.updateUnreadCount(counts.Unread)
 	}
-	if otpSummary, err := st.GetOTPBotSummary(0); err == nil && otpSummary.LastOTPCode != "" && otpSummary.LastReceivedAt != nil {
+	if otpSummary, err := st.GetOTPBotSummary(0); err == nil && (otpSummary.LastOTPCode != "" || otpSummary.LastVerifyURL != "") && otpSummary.LastReceivedAt != nil {
 		if time.Since(*otpSummary.LastReceivedAt) <= 30*time.Minute {
 			c.recordLatestOTPAt(otpSummary.LastOTPCode, otpSummary.LastSenderName, otpSummary.LastVerifyURL, otpSummary.LastMessageID, *otpSummary.LastReceivedAt)
 		}
@@ -795,7 +804,7 @@ func (c *DesktopController) seedInitialTrayCountersFromUpstream(baseURL string, 
 	var tgResp struct {
 		OTPBot store.OTPBotSummary `json:"otp_bot"`
 	}
-	if doGet("/api/tg/threads?limit=1", &tgResp) && tgResp.OTPBot.LastOTPCode != "" && tgResp.OTPBot.LastReceivedAt != nil {
+	if doGet("/api/tg/threads?limit=1", &tgResp) && (tgResp.OTPBot.LastOTPCode != "" || tgResp.OTPBot.LastVerifyURL != "") && tgResp.OTPBot.LastReceivedAt != nil {
 		if time.Since(*tgResp.OTPBot.LastReceivedAt) <= 30*time.Minute {
 			c.recordLatestOTPAt(tgResp.OTPBot.LastOTPCode, tgResp.OTPBot.LastSenderName, tgResp.OTPBot.LastVerifyURL, tgResp.OTPBot.LastMessageID, *tgResp.OTPBot.LastReceivedAt)
 		}
@@ -896,19 +905,57 @@ func (c *DesktopController) recordLatestOTP(code, sender, verifyURL string, msgI
 
 func (c *DesktopController) recordLatestOTPAt(code, sender, verifyURL string, msgID int64, receivedAt time.Time) {
 	code = strings.TrimSpace(code)
-	if code == "" {
+	verifyURL = strings.TrimSpace(verifyURL)
+	if code == "" && verifyURL == "" {
 		return
 	}
 	if receivedAt.IsZero() {
 		receivedAt = time.Now()
 	}
-	c.mu.Lock()
-	c.latestOTP = latestOTPCache{
+	entry := latestOTPCache{
 		Code:       code,
 		Sender:     strings.TrimSpace(sender),
-		VerifyURL:  strings.TrimSpace(verifyURL),
+		VerifyURL:  verifyURL,
 		MessageID:  msgID,
 		ReceivedAt: receivedAt,
+	}
+	c.mu.Lock()
+	next := make([]latestOTPCache, 0, len(c.recentOTPs)+1)
+	next = append(next, entry)
+	for _, prev := range c.recentOTPs {
+		if msgID > 0 {
+			if prev.MessageID == msgID {
+				continue
+			}
+		} else if prev.Code == code && prev.VerifyURL == verifyURL {
+			continue
+		}
+		next = append(next, prev)
+	}
+	if len(next) > 5 {
+		next = next[:5]
+	}
+	c.recentOTPs = next
+	c.latestOTP = next[0]
+	c.mu.Unlock()
+	c.refreshTrayMenu()
+}
+
+// IsAutoCopyDNDActive 返回当前是否处于「暂停自动拷码与弹窗」的 30 分钟免打扰窗口内
+func (c *DesktopController) IsAutoCopyDNDActive() bool {
+	c.mu.RLock()
+	until := c.dndUntil
+	c.mu.RUnlock()
+	return !until.IsZero() && time.Now().Before(until)
+}
+
+// SetAutoCopyDND 开启（d > 0）或取消（d <= 0）自动拷码与系统弹窗免打扰，并刷新托盘勾选状态
+func (c *DesktopController) SetAutoCopyDND(d time.Duration) {
+	c.mu.Lock()
+	if d <= 0 {
+		c.dndUntil = time.Time{}
+	} else {
+		c.dndUntil = time.Now().Add(d)
 	}
 	c.mu.Unlock()
 	c.refreshTrayMenu()
@@ -1002,11 +1049,33 @@ func (c *DesktopController) OpenExternal(rawURL string) error {
 	}
 	c.mu.RLock()
 	wailsApp := c.wailsApp
+	starter := c.execStarter
 	c.mu.RUnlock()
 	if wailsApp != nil && wailsApp.Browser != nil {
 		return wailsApp.Browser.OpenURL(cleaned)
 	}
+	if starter != nil {
+		return starter(buildOpenTargetCommand(runtime.GOOS, cleaned))
+	}
 	return openOSPathOrURL(cleaned)
+}
+
+// OpenVerifyURL 供托盘直接打开邮件中的确认链接，严格限定仅允许 http / https 协议（显式拒绝 mailto: 等）
+func (c *DesktopController) OpenVerifyURL(rawURL string) error {
+	cleaned, ok := server.SanitizeExternalURL(rawURL)
+	if !ok {
+		return errors.New("仅允许打开 http / https 确认链接")
+	}
+	parsed, err := url.Parse(cleaned)
+	if err != nil || strings.TrimSpace(parsed.Host) == "" {
+		return errors.New("无效的确认链接")
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+	default:
+		return errors.New("仅允许打开 http / https 确认链接")
+	}
+	return c.OpenExternal(cleaned)
 }
 
 func (c *DesktopController) CopyText(text string) error {
@@ -1639,13 +1708,17 @@ func startAndReap(cmd *exec.Cmd) error {
 	return nil
 }
 
-func openOSPathOrURL(target string) error {
-	switch runtime.GOOS {
+func buildOpenTargetCommand(goos, target string) *exec.Cmd {
+	switch goos {
 	case "darwin":
-		return startAndReap(exec.Command("/usr/bin/open", "--", target))
+		return exec.Command("/usr/bin/open", "--", target)
 	case "windows":
-		return startAndReap(exec.Command("rundll32", "url.dll,FileProtocolHandler", target))
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
 	default:
-		return startAndReap(exec.Command("xdg-open", target))
+		return exec.Command("xdg-open", target)
 	}
+}
+
+func openOSPathOrURL(target string) error {
+	return startAndReap(buildOpenTargetCommand(runtime.GOOS, target))
 }

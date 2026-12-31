@@ -127,6 +127,7 @@ import {
   resolveContactMessageListFilter,
   type ClassicFilterChangeSource,
 } from '../utils/classicScope';
+import { computeOTPFreshness } from '../utils/aliasGenerator';
 import type { ClassicLayoutStyle } from '../utils/classicLayoutPrefs';
 import {
   formatSnoozeRemainingLabel,
@@ -1919,7 +1920,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     </button>
                   )}
 
-                  {onSwitchTelegram && (
+                  {!IS_LITE_EDITION && onSwitchTelegram && (
                     <a
                       href="/tg"
                       role="menuitem"
@@ -1936,7 +1937,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     </a>
                   )}
 
-                  {onClickFeedback && (
+                  {!IS_LITE_EDITION && onClickFeedback && (
                     <button
                       type="button"
                       role="menuitem"
@@ -4166,6 +4167,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                     ? msg.to_address
                     : msg.from_name;
                   const isCopied = copiedId === msg.id;
+                  const otpFreshness = msg.otp_code
+                    ? computeOTPFreshness(msg.received_at, msg.otp_ttl_sec)
+                    : null;
                   const isSwiped = swipedMsgId === msg.id;
                   const shortAcc = resolveAccountCompactLabel(
                     {
@@ -4471,7 +4475,8 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                   </span>
                                 )
                               )}
-                              {msg.snoozed_until &&
+                              {!IS_LITE_EDITION &&
+                                msg.snoozed_until &&
                                 msg.snoozed_until > 0 &&
                                 (snoozeIsActive(msg.snoozed_until, Date.now()) ||
                                   selectedFilter === 'snoozed') && (
@@ -4561,7 +4566,7 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                 />
                               </button>
 
-                              {onClearSnooze && msg.snoozed_until && msg.snoozed_until > 0 && (
+                              {!IS_LITE_EDITION && onClearSnooze && msg.snoozed_until && msg.snoozed_until > 0 && (
                                 <button
                                   type="button"
                                   onClick={() => onClearSnooze(msg)}
@@ -4623,10 +4628,19 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                 <button
                                   type="button"
                                   onClick={(e) => handleCopyOTP(e, msg)}
-                                  title={tr('点击一键复制验证码', 'Click to copy OTP code')}
+                                  title={
+                                    otpFreshness?.fresh
+                                      ? tr('点击一键复制验证码', 'Click to copy OTP code')
+                                      : tr(
+                                          '该验证码可能已过期 · 点击仍可复制',
+                                          'This code may have expired · Click to copy anyway'
+                                        )
+                                  }
                                   className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-[1px] rounded-[5px] text-[10.8px] font-mono font-semibold border transition-all cursor-pointer ${
                                     isCopied
                                       ? 'bg-[#1C1B19] text-white border-[#1C1B19] dark:bg-[#ECEAE3] dark:text-[#141416] dark:border-[#ECEAE3]'
+                                      : otpFreshness?.fresh === false
+                                      ? 'bg-slate-100 text-slate-400 border-slate-200/90 hover:bg-slate-200/70 dark:bg-white/[0.05] dark:text-slate-500 dark:border-white/[0.08] dark:hover:bg-white/[0.09]'
                                       : 'bg-[#F2EDE1] text-[#35332E] border-[#E4DCCB] hover:bg-[#EAE3D2] dark:bg-[#292620] dark:text-[#E5DEC9] dark:border-[#3A352A] dark:hover:bg-[#332F27]'
                                   }`}
                                 >
@@ -4635,10 +4649,23 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
                                       <Check className="w-2.5 h-2.5" />
                                       <span>{tr('已复制', 'Copied')}</span>
                                     </>
-                                  ) : (
+                                  ) : otpFreshness?.fresh === false ? (
                                     <>
                                       <Copy className="w-2.5 h-2.5" />
                                       <span data-privacy="otp">{msg.otp_code}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      {otpFreshness?.fresh && (
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                                      )}
+                                      <Copy className="w-2.5 h-2.5" />
+                                      <span data-privacy="otp">{msg.otp_code}</span>
+                                      {otpFreshness?.fresh && (
+                                        <span className="font-sans text-[9px] font-medium opacity-75 whitespace-nowrap">
+                                          {isEn ? otpFreshness.labelEn : otpFreshness.labelZh}
+                                        </span>
+                                      )}
                                     </>
                                   )}
                                 </button>
@@ -4762,9 +4789,9 @@ export const MessageList: React.FC<MessageListProps> = React.memo(({
           accounts={accounts}
           onClose={() => setMsgCtxMenu(null)}
           onOpenMessage={onSelectMessage}
-          onSnoozeMessage={onSnoozeMessage}
-          onConvertToTask={onConvertToTask}
-          onAddToCalendar={onAddToCalendar}
+          onSnoozeMessage={!IS_LITE_EDITION ? onSnoozeMessage : undefined}
+          onConvertToTask={!IS_LITE_EDITION ? onConvertToTask : undefined}
+          onAddToCalendar={!IS_LITE_EDITION ? onAddToCalendar : undefined}
           onReply={onReplyMessage}
           onReplyAll={onReplyAllMessage}
           onForward={onForwardMessage}

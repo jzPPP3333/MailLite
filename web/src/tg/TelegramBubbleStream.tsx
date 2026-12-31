@@ -354,52 +354,55 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     },
     [notifyActionsChanged, onQuickToast, tr]
   );
-  const renderBubbleQuickActions = (msg: ChatBubbleMessage) => (
-    <span className="inline-flex items-center gap-0.5 shrink-0">
-      <button
-        type="button"
-        data-bubble-action="snooze"
-        title={tr('稍后处理 (H)', 'Snooze (H)')}
-        aria-label={tr('稍后处理', 'Snooze')}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setActionSnoozeMsg(msg);
-        }}
-        className="p-1 rounded-lg text-[#8e8e93] hover:text-amber-700 hover:bg-amber-500/12 dark:text-tg-subtle dark:hover:text-amber-300 dark:hover:bg-amber-500/15 transition-colors cursor-pointer"
-      >
-        <Clock className="w-3.5 h-3.5" />
-      </button>
-      <button
-        type="button"
-        data-bubble-action="task"
-        title={tr('转为待办 (T)', 'Convert to task (T)')}
-        aria-label={tr('转为待办', 'Convert to task')}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          void handleBubbleConvertToTask(msg);
-        }}
-        className="p-1 rounded-lg text-[#8e8e93] hover:text-sky-700 hover:bg-sky-500/12 dark:text-tg-subtle dark:hover:text-sky-300 dark:hover:bg-sky-500/15 transition-colors cursor-pointer"
-      >
-        <ListTodo className="w-3.5 h-3.5" />
-      </button>
-      <button
-        type="button"
-        data-bubble-action="calendar"
-        title={tr('加入日程', 'Add to calendar')}
-        aria-label={tr('加入日程', 'Add to calendar')}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          void handleBubbleAddToCalendar(msg);
-        }}
-        className="p-1 rounded-lg text-[#8e8e93] hover:text-emerald-700 hover:bg-emerald-500/12 dark:text-tg-subtle dark:hover:text-emerald-300 dark:hover:bg-emerald-500/15 transition-colors cursor-pointer"
-      >
-        <CalendarPlus className="w-3.5 h-3.5" />
-      </button>
-    </span>
-  );
+  const renderBubbleQuickActions = (msg: ChatBubbleMessage) => {
+    if (IS_LITE_EDITION) return null;
+    return (
+      <span className="inline-flex items-center gap-0.5 shrink-0">
+        <button
+          type="button"
+          data-bubble-action="snooze"
+          title={tr('稍后处理 (H)', 'Snooze (H)')}
+          aria-label={tr('稍后处理', 'Snooze')}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setActionSnoozeMsg(msg);
+          }}
+          className="p-1 rounded-lg text-[#8e8e93] hover:text-amber-700 hover:bg-amber-500/12 dark:text-tg-subtle dark:hover:text-amber-300 dark:hover:bg-amber-500/15 transition-colors cursor-pointer"
+        >
+          <Clock className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          data-bubble-action="task"
+          title={tr('转为待办 (T)', 'Convert to task (T)')}
+          aria-label={tr('转为待办', 'Convert to task')}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void handleBubbleConvertToTask(msg);
+          }}
+          className="p-1 rounded-lg text-[#8e8e93] hover:text-sky-700 hover:bg-sky-500/12 dark:text-tg-subtle dark:hover:text-sky-300 dark:hover:bg-sky-500/15 transition-colors cursor-pointer"
+        >
+          <ListTodo className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          data-bubble-action="calendar"
+          title={tr('加入日程', 'Add to calendar')}
+          aria-label={tr('加入日程', 'Add to calendar')}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            void handleBubbleAddToCalendar(msg);
+          }}
+          className="p-1 rounded-lg text-[#8e8e93] hover:text-emerald-700 hover:bg-emerald-500/12 dark:text-tg-subtle dark:hover:text-emerald-300 dark:hover:bg-emerald-500/15 transition-colors cursor-pointer"
+        >
+          <CalendarPlus className="w-3.5 h-3.5" />
+        </button>
+      </span>
+    );
+  };
   const {
     defaultBodyMode,
     allowRemoteImages,
@@ -412,6 +415,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
     setBubbleMaxHeight,
     setCollapseLongBubbles,
   } = useMailDisplayPrefs();
+  const effectiveAllowRemoteImages = IS_LITE_EDITION ? false : allowRemoteImages;
   const orderedMessages = useMemo(() => [...messagesDesc].reverse(), [messagesDesc]);
   const activeStreamMessages = useMemo(
     () => (isCrossChatSwitching ? [] : orderedMessages),
@@ -2520,33 +2524,72 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
   };
 
   if (!activeChat) {
+    const emptyScopeId = sidebarAccountScopeId ?? accountScopeId;
+    const scopedAcc =
+      viewMode === 'sender' && emptyScopeId > 0
+        ? accounts.find((a) => a.id === emptyScopeId)
+        : undefined;
+
+    if (IS_LITE_EDITION) {
+      const scopeHint = activeCustomFolderName
+        ? tr(`分类「${activeCustomFolderName}」`, `Folder "${activeCustomFolderName}"`)
+        : viewingArchived
+        ? tr('已归档会话', 'Archived chats')
+        : scopedAcc
+        ? scopedAcc.display_name || scopedAcc.email
+        : '';
+
+      return (
+        <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center justify-center px-6 pt-[calc(1.25rem+env(safe-area-inset-top,0px))] select-none relative text-center">
+          <WallpaperStage target="tg-chat" resolvedTheme={resolvedTheme} />
+          <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 z-20 desktop-drag-region" />
+          <div className="relative z-10 flex flex-col items-center gap-2 max-w-xs">
+            <div className="w-11 h-11 rounded-2xl bg-black/[0.045] dark:bg-white/[0.07] flex items-center justify-center text-[#6e6e73] dark:text-tg-muted">
+              <MailOpen className="w-5 h-5" />
+            </div>
+            <p className="text-sm font-medium text-[#1d1d1f] dark:text-tg-text">
+              {accounts.length === 0
+                ? tr('添加邮箱以实时接收邮件与验证码', 'Add a mailbox to receive mail & OTPs')
+                : (unreadCount ?? 0) > 0
+                ? tr(`当前有 ${unreadCount ?? 0} 封未读邮件`, `${unreadCount ?? 0} unread emails`)
+                : tr('从左侧选择一个会话开始查看', 'Select a chat on the left')}
+            </p>
+            {scopeHint && (
+              <span className="text-[11px] text-[#86868b] dark:text-tg-subtle">
+                {scopeHint}
+              </span>
+            )}
+            {onOpenPalette && (
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                className="mt-1 px-2.5 py-1 rounded-lg bg-black/[0.05] hover:bg-black/[0.085] dark:bg-white/[0.07] dark:hover:bg-white/[0.12] text-[11px] font-medium text-[#52525b] dark:text-tg-muted transition-colors cursor-pointer"
+              >
+                {tr('按 ⌘K 搜索验证码或切换视图', 'Press ⌘K to search or switch view')}
+              </button>
+            )}
+          </div>
+        </main>
+      );
+    }
+
     return (
       <main className="flex-1 h-full tg-chat-wallpaper flex flex-col items-center px-6 pt-[calc(1.25rem+env(safe-area-inset-top,0px))] select-none relative">
         <WallpaperStage target="tg-chat" resolvedTheme={resolvedTheme} />
         <div className="hidden md:block absolute inset-x-0 top-0 h-13.5 z-20 desktop-drag-region" />
 
-        {(() => {
-          const emptyScopeId = sidebarAccountScopeId ?? accountScopeId;
-          const scopedAcc =
-            viewMode === 'sender' && emptyScopeId > 0
-              ? accounts.find((a) => a.id === emptyScopeId)
-              : undefined;
-
-          return (
-            <EmptyStageMood
-              variant="tg"
-              unreadCount={unreadCount}
-              accountCount={accounts.length}
-              tgViewMode={viewMode}
-              tgViewingArchived={viewingArchived}
-              tgCustomFolderName={activeCustomFolderName}
-              tgScopedAccountLabel={
-                scopedAcc ? scopedAcc.display_name || scopedAcc.email : undefined
-              }
-              onOpenPalette={onOpenPalette}
-            />
-          );
-        })()}
+        <EmptyStageMood
+          variant="tg"
+          unreadCount={unreadCount}
+          accountCount={accounts.length}
+          tgViewMode={viewMode}
+          tgViewingArchived={viewingArchived}
+          tgCustomFolderName={activeCustomFolderName}
+          tgScopedAccountLabel={
+            scopedAcc ? scopedAcc.display_name || scopedAcc.email : undefined
+          }
+          onOpenPalette={onOpenPalette}
+        />
       </main>
     );
   }
@@ -2783,7 +2826,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         accounts={accounts} accountScopeId={accountScopeId} linkedAccountIds={linkedAccountIds} latestOTPMessage={latestOTPMessage}
         copiedId={copiedId} chatDisplayMode={chatDisplayMode} defaultBodyMode={defaultBodyMode}
         chatSwitchDirection={chatSwitchDirection}
-        allowRemoteImages={allowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
+        allowRemoteImages={effectiveAllowRemoteImages} attachmentThumbHeight={attachmentThumbHeight}
         bubbleMaxHeight={bubbleMaxHeight} collapseLongBubbles={collapseLongBubbles}
         searchBarOpen={searchBarOpen} chatSearch={chatSearch}
         inspectorOpen={inspectorOpen}
@@ -3597,7 +3640,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                 bubbleShellState.showSubjectDivider || Boolean(replyTarget);
 
               const remoteTrackerCount =
-                !isOutbound && !allowRemoteImages
+                !isOutbound && !effectiveAllowRemoteImages
                   ? getCachedRemoteTrackerCount(
                       msg.id,
                       fullHTMLById[msg.id] || msg.html_body
@@ -3950,7 +3993,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                         hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                         loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                         resolvedTheme={resolvedTheme}
-                        allowRemoteImages={allowRemoteImages}
+                        allowRemoteImages={effectiveAllowRemoteImages}
                         highlightTerms={chatHighlightTerms}
                         accountProxyMode={
                           msg.account_proxy_mode ||
@@ -4051,7 +4094,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
-                                allowRemoteImages={allowRemoteImages}
+                                allowRemoteImages={effectiveAllowRemoteImages}
                                 highlightTerms={chatHighlightTerms}
                                 accountProxyMode={
                                   msg.account_proxy_mode ||
@@ -4151,7 +4194,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                             />
                           </span>
                         )}
-                        {isTranslatedOpen && (
+                        {!IS_LITE_EDITION && isTranslatedOpen && (
                           <button
                             type="button"
                             onClick={() => handleToggleBubbleTranslate(msg)}
@@ -4329,7 +4372,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
                                 hasCachedFullHTML={fullHTMLById[msg.id] !== undefined}
                                 loadingFullContent={Boolean(loadingFullTextIds[msg.id])}
                                 resolvedTheme={resolvedTheme}
-                                allowRemoteImages={allowRemoteImages}
+                                allowRemoteImages={effectiveAllowRemoteImages}
                                 highlightTerms={chatHighlightTerms}
                                 accountProxyMode={
                                   msg.account_proxy_mode ||
@@ -4463,7 +4506,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
 
                         {accountBadgeNode}
 
-                        {isTranslatedOpen && (
+                        {!IS_LITE_EDITION && isTranslatedOpen && (
                           <button
                             type="button"
                             onClick={() => handleToggleBubbleTranslate(msg)}
@@ -4674,7 +4717,7 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
         )}
       </div>
 
-      {actionSnoozeMsg && (
+      {!IS_LITE_EDITION && actionSnoozeMsg && (
         <ActionSnoozePopover
           open={Boolean(actionSnoozeMsg)}
           messageId={actionSnoozeMsg.id}
@@ -4712,33 +4755,37 @@ export const TelegramBubbleStream: React.FC<TelegramBubbleStreamProps> = React.m
           onToggleStar={onToggleStar}
           onToggleRead={onToggleRead}
           onSelectForBatch={onBatchAction ? handleSelectForBatch : undefined}
-          onUnsubscribe={async (target) => {
-            if (target.dkim_status !== 'pass') {
-              const msg = tr(
-                '该邮件 DKIM 未通过可信验证，已禁用一键退订',
-                'DKIM verification not trusted — one-click unsubscribe disabled'
-              );
-              if (onQuickToast) onQuickToast(msg);
-              else showBotToast(msg);
-              return;
-            }
-            try {
-              await api.unsubscribeMessage(target.id, false);
-              const okMsg = tr(
-                '已提交一键退订请求',
-                'One-click unsubscribe request sent'
-              );
-              if (onQuickToast) onQuickToast(okMsg);
-              else showBotToast(okMsg);
-            } catch (err) {
-              const errMsg =
-                err instanceof Error && err.message
-                  ? err.message
-                  : tr('退订失败，请稍后重试', 'Unsubscribe failed');
-              if (onQuickToast) onQuickToast(errMsg);
-              else showBotToast(errMsg);
-            }
-          }}
+          onUnsubscribe={
+            IS_LITE_EDITION
+              ? undefined
+              : async (target) => {
+                  if (target.dkim_status !== 'pass') {
+                    const msg = tr(
+                      '该邮件 DKIM 未通过可信验证，已禁用一键退订',
+                      'DKIM verification not trusted — one-click unsubscribe disabled'
+                    );
+                    if (onQuickToast) onQuickToast(msg);
+                    else showBotToast(msg);
+                    return;
+                  }
+                  try {
+                    await api.unsubscribeMessage(target.id, false);
+                    const okMsg = tr(
+                      '已提交一键退订请求',
+                      'One-click unsubscribe request sent'
+                    );
+                    if (onQuickToast) onQuickToast(okMsg);
+                    else showBotToast(okMsg);
+                  } catch (err) {
+                    const errMsg =
+                      err instanceof Error && err.message
+                        ? err.message
+                        : tr('退订失败，请稍后重试', 'Unsubscribe failed');
+                    if (onQuickToast) onQuickToast(errMsg);
+                    else showBotToast(errMsg);
+                  }
+                }
+          }
           onChangeBodyMode={changeMessageBodyMode}
           onDelete={(target) => {
             if (quotedMsg && quotedMsg.id === target.id) {

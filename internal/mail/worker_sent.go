@@ -197,7 +197,7 @@ func discoverSpecialMailboxesOnClient(
 				return e
 			})
 			if retryErr := handleListErr(lErr); retryErr != nil {
-				return spamMailbox, "", retryErr
+				return spamMailbox, sentMailbox, retryErr
 			}
 			spamMailbox, sentMailbox = matchSpecialBoxesFromList(subBoxes, spamMailbox, sentMailbox)
 			if sentMailbox != "" && spamMailbox != "" {
@@ -375,7 +375,7 @@ func (w *AccountWorker) syncSentFolder(
 	var inboxData *imap.SelectData
 	if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 		var e error
-		inboxData, e = client.Select("INBOX", nil).Wait()
+		inboxData, e = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 		return e
 	}); err != nil {
 		return nil, fmt.Errorf("从已发送文件夹切回收件箱 INBOX 失败: %w", err)
@@ -404,7 +404,7 @@ func (w *AccountWorker) syncExpandedSentLimitIfNeeded(
 		var inboxData *imap.SelectData
 		if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 			var e error
-			inboxData, e = client.Select("INBOX", nil).Wait()
+			inboxData, e = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 			return e
 		}); err != nil {
 			return nil, fmt.Errorf("恢复选中收件箱 INBOX 失败: %w", err)
@@ -487,7 +487,7 @@ func (w *AccountWorker) syncSentFullHistory(
 		var inboxData *imap.SelectData
 		if err := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 			var e error
-			inboxData, e = client.Select("INBOX", nil).Wait()
+			inboxData, e = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 			return e
 		}); err != nil {
 			return nil, fmt.Errorf("全量同步已发送后切回 INBOX 失败: %w", err)

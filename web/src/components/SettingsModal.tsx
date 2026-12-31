@@ -1,4 +1,5 @@
 import React, {
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -33,10 +34,14 @@ import {
   type Account,
   type ServiceStatus,
   type SystemSettings,
-  type SystemVersionInfo,
 } from '../api/client';
+import { IS_LITE_EDITION } from '../edition';
 import { useModalPresence } from '../hooks/useAnimeMotion';
-import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
+import {
+  setAutoCheckUpdates,
+  useAutoCheckUpdates,
+  useUpdateAvailability,
+} from '../hooks/useUpdateAvailability';
 import { useI18n } from '../i18n';
 import { downloadOrSaveTextFile, useIsHostApp } from '../platform/bridge';
 import { useTheme, type ThemeMode } from '../theme';
@@ -53,8 +58,6 @@ import {
   formatUpdateShortLabel,
 } from '../utils/updateAvailability';
 import { DesktopSettingsCard } from './DesktopSettingsCard';
-import { DiagnosticLogModal } from './DiagnosticLogModal';
-import { UpdateModal } from './UpdateModal';
 import { AppearancePrefsSection } from './settings/AppearancePrefsSection';
 import { MobileAndNotifySection } from './settings/MobileAndNotifySection';
 import { ProxyRoutingSection } from './settings/ProxyRoutingSection';
@@ -67,7 +70,15 @@ import {
   SettingsGroup,
   SettingsRow,
   SettingsSegmented,
+  SettingsToggle,
 } from './settings/SettingsUI';
+
+const LazyDiagnosticLogModal = React.lazy(() =>
+  import('./DiagnosticLogModal').then((m) => ({ default: m.DiagnosticLogModal }))
+);
+const LazyUpdateModal = React.lazy(() =>
+  import('./UpdateModal').then((m) => ({ default: m.UpdateModal }))
+);
 import {
   SETTINGS_NAV_ITEMS,
   filterSettingsSearch,
@@ -80,16 +91,29 @@ export interface SettingsModalProps {
   viewContext?: 'classic' | 'tg';
   accounts?: Account[];
   onAccountsChanged?: () => void;
+  onSwitchView?: (target: 'tg' | 'classic') => void;
   onClose: () => void;
 }
 
 const LAST_SECTION_KEY = 'mh_settings_last_section';
+
+function formatAppVersionTag(): string {
+  const raw =
+    typeof __MAILLITE_APP_VERSION__ === 'string'
+      ? __MAILLITE_APP_VERSION__.trim()
+      : '';
+  if (!raw || raw === 'v0.0.0' || raw === '0.0.0') return '';
+  return /^[vV]/.test(raw) ? `v${raw.slice(1)}` : `v${raw}`;
+}
+
+const APP_VERSION_TAG = formatAppVersionTag();
 
 const INITIAL_SETTINGS: SystemSettings = {
   global_proxy: '',
   desktop_notify: true,
   notify_sound: true,
   auto_copy_otp: false,
+  clipboard_clear_sec: 60,
   idle_keepalive_sec: 55,
   allow_lan: false,
   access_pin: '',
@@ -170,12 +194,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   viewContext,
   accounts,
   onAccountsChanged,
+  onSwitchView,
   onClose,
 }) => {
   const { lang, setLang, tr } = useI18n();
   const { themeMode, setThemeMode } = useTheme();
   const isHost = useIsHostApp();
   const { mounted, backdropRef, panelRef } = useModalPresence(open);
+  const autoCheckUpdates = useAutoCheckUpdates();
   const updateState = useUpdateAvailability();
   const updateHint = formatUpdateBadgeHint(updateState, tr);
   const updateShortLabel = formatUpdateShortLabel(updateState, tr);
@@ -208,9 +234,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     platform: 'darwin',
   });
   const [serviceStatus, setServiceStatus] = useState<ServiceStatus | null>(null);
-  const [systemVersion, setSystemVersion] = useState<SystemVersionInfo | null>(
-    null
-  );
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [diagModalOpen, setDiagModalOpen] = useState(false);
   const [diagExporting, setDiagExporting] = useState(false);
@@ -481,13 +504,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       })
       .catch(() => null);
 
-    api
-      .getSystemVersion()
-      .then((ver) => {
-        if (!cancelled) setSystemVersion(ver);
-      })
-      .catch(() => null);
-
     return () => {
       cancelled = true;
     };
@@ -672,7 +688,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div className="px-4 py-2.5 border-t border-slate-200/70 dark:border-tg-border flex items-center justify-between text-[11px] text-slate-400 dark:text-tg-faint shrink-0">
             <span className="font-mono tabular-nums truncate">
-              {systemVersion?.current_version || 'MailLite'}
+              {APP_VERSION_TAG ? `MailLite ${APP_VERSION_TAG}` : 'MailLite'}
             </span>
             {updateState.hasUpdate && (
               <button
@@ -937,6 +953,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         settings={settings}
                         highlightedAnchor={highlightedAnchor}
                         onPatchSettings={handlePatchSettings}
+                        onSwitchView={onSwitchView}
                       />
                     </div>
                   )}
@@ -949,6 +966,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       settings={settings}
                       highlightedAnchor={highlightedAnchor}
                       onPatchSettings={handlePatchSettings}
+                      onSwitchView={onSwitchView}
                     />
                   )}
 
@@ -1164,9 +1182,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           title={
                             <span className="inline-flex items-center gap-2">
                               <span>MailLite</span>
-                              {systemVersion && (
+                              {APP_VERSION_TAG && (
                                 <span className="font-mono text-[11.5px] text-slate-500 dark:text-tg-muted">
-                                  {systemVersion.current_version}
+                                  {APP_VERSION_TAG}
                                 </span>
                               )}
                             </span>
@@ -1183,11 +1201,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 />
                                 <span>{updateShortLabel}</span>
                               </span>
-                            ) : systemVersion ? (
+                            ) : (
                               <SettingsBadge>
-                                {tr('Full 完整版', 'Full Edition')}
+                                {IS_LITE_EDITION
+                                  ? tr('Lite 纯收件版', 'Lite Inbox Edition')
+                                  : tr('Full 完整版', 'Full Edition')}
                               </SettingsBadge>
-                            ) : undefined
+                            )
                           }
                           description={tr(
                             '支持按需检查更新、SHA-256 验签升级与后台自动更新（默认关闭）',
@@ -1214,6 +1234,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   : tr('检查更新', 'Check Updates')}
                               </span>
                             </button>
+                          }
+                        />
+
+                        <SettingsRow
+                          title={tr('自动检查更新', 'Check Updates Automatically')}
+                          description={tr(
+                            '启动后在后台静默检查新版本并显示角标提示（仅检查不自动下载）',
+                            'Silently check for updates in background on startup (check only, no auto download)'
+                          )}
+                          control={
+                            <SettingsToggle
+                              checked={autoCheckUpdates}
+                              ariaLabel={tr(
+                                '自动检查更新',
+                                'Check Updates Automatically'
+                              )}
+                              onChange={(next) =>
+                                setAutoCheckUpdates(Boolean(next))
+                              }
+                            />
                           }
                         />
                       </SettingsGroup>
@@ -1344,16 +1384,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </form>
       </div>
 
-      <UpdateModal
-        open={updateModalOpen}
-        initialVersionInfo={systemVersion}
-        onClose={() => setUpdateModalOpen(false)}
-      />
-      <DiagnosticLogModal
-        open={diagModalOpen}
-        mode="viewer"
-        onClose={() => setDiagModalOpen(false)}
-      />
+      <Suspense fallback={null}>
+        {updateModalOpen && (
+          <LazyUpdateModal
+            open={updateModalOpen}
+            onClose={() => setUpdateModalOpen(false)}
+          />
+        )}
+        {diagModalOpen && (
+          <LazyDiagnosticLogModal
+            open={diagModalOpen}
+            mode="viewer"
+            onClose={() => setDiagModalOpen(false)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

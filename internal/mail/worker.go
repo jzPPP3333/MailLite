@@ -15,6 +15,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/obs"
 	"mailbox-hub/internal/store"
@@ -67,23 +68,26 @@ type AccountWorker struct {
 	attachmentsDir string
 	fullGate       *fullSyncGate
 
-	wakeupCh         chan struct{}
-	resumeCh         chan struct{}
-	mu               sync.Mutex
-	activeConn       net.Conn
-	flagOps          []flagMutation
-	sentMailbox      string
-	sentAppendOps    []sentAppendOp
-	brokenBodyStruct map[string]struct{}
-	bodyStructTries  map[string]int
-	minimalFetchUIDs map[string]struct{}
-	minimalTries     map[string]int
-	poisonSkipUIDs   map[string]struct{}
-	skipSpamList     bool
-	preferUIDSearch  bool
-	manualPending    bool
-	fgRefreshPending bool
-	lastHotAt        time.Time
+	wakeupCh           chan struct{}
+	resumeCh           chan struct{}
+	mu                 sync.Mutex
+	activeConn         net.Conn
+	flagOps            []flagMutation
+	sentMailbox        string
+	sentAppendOps      []sentAppendOp
+	brokenBodyStruct   map[string]struct{}
+	bodyStructTries    map[string]int
+	minimalFetchUIDs   map[string]struct{}
+	minimalTries       map[string]int
+	poisonSkipUIDs     map[string]struct{}
+	skipSpamList       bool
+	preferUIDSearch    bool
+	manualPending      bool
+	fgRefreshPending   bool
+	lastHotAt          time.Time
+	burstUntil         time.Time
+	lastFlagReconcile  time.Time
+	remoteFlagSnapshot map[uint32]uint8
 
 	lastPersistedStatus   string
 	lastPersistedErr      string
@@ -110,20 +114,21 @@ type AccountWorker struct {
 
 func newAccountWorker(accountID int64, st *store.Store, hub *notify.Hub, attachmentsDir string, fullGate *fullSyncGate) *AccountWorker {
 	return &AccountWorker{
-		accountID:        accountID,
-		store:            st,
-		hub:              hub,
-		attachmentsDir:   attachmentsDir,
-		fullGate:         fullGate,
-		wakeupCh:         make(chan struct{}, 1),
-		resumeCh:         make(chan struct{}, 1),
-		brokenBodyStruct: make(map[string]struct{}),
-		bodyStructTries:  make(map[string]int),
-		minimalFetchUIDs: make(map[string]struct{}),
-		minimalTries:     make(map[string]int),
-		poisonSkipUIDs:   make(map[string]struct{}),
-		syncWaiters:      make(map[uint64]chan struct{}),
-		doneCh:           make(chan struct{}),
+		accountID:          accountID,
+		store:              st,
+		hub:                hub,
+		attachmentsDir:     attachmentsDir,
+		fullGate:           fullGate,
+		wakeupCh:           make(chan struct{}, 1),
+		resumeCh:           make(chan struct{}, 1),
+		brokenBodyStruct:   make(map[string]struct{}),
+		bodyStructTries:    make(map[string]int),
+		minimalFetchUIDs:   make(map[string]struct{}),
+		minimalTries:       make(map[string]int),
+		poisonSkipUIDs:     make(map[string]struct{}),
+		remoteFlagSnapshot: make(map[uint32]uint8),
+		syncWaiters:        make(map[uint64]chan struct{}),
+		doneCh:             make(chan struct{}),
 	}
 }
 
@@ -583,6 +588,61 @@ func (w *AccountWorker) isHotWindow() bool {
 	return hot
 }
 
+// ActivateOTPBurst 进入 OTP 突发热窗，缩短 IDLE 心跳与垃圾箱只读巡检间隔，加速验证码邮件到达感知
+func (w *AccountWorker) ActivateOTPBurst(d time.Duration) {
+	if d <= 0 {
+		d = 90 * time.Second
+	}
+	if d > 3*time.Minute {
+		d = 3 * time.Minute
+	}
+	now := time.Now()
+	w.mu.Lock()
+	w.lastHotAt = now
+	if until := now.Add(d); until.After(w.burstUntil) {
+		w.burstUntil = until
+	}
+	w.mu.Unlock()
+
+	select {
+	case w.wakeupCh <- struct{}{}:
+	default:
+	}
+}
+
+func (w *AccountWorker) isBurstWindow() bool {
+	w.mu.Lock()
+	active := !w.burstUntil.IsZero() && time.Now().Before(w.burstUntil)
+	w.mu.Unlock()
+	return active
+}
+
+// spamFolderUnchangedByStatus 在保持当前 INBOX 选中态不切箱的前提下，通过 STATUS 探测垃圾箱 UIDValidity/UIDNext 是否无新信
+func (w *AccountWorker) spamFolderUnchangedByStatus(
+	ctx context.Context,
+	client *imapclient.Client,
+	rawConn net.Conn,
+	acc *store.Account,
+	spamMailbox string,
+) bool {
+	savedValidity, lastUID, exists := w.store.GetFolderCursor(acc.ID, spamMailbox)
+	if !exists || savedValidity == 0 {
+		return false
+	}
+	var statusData *imap.StatusData
+	statusErr := runWithConnTimeout(ctx, rawConn, 10*time.Second, func() error {
+		var e error
+		statusData, e = client.Status(spamMailbox, &imap.StatusOptions{UIDNext: true, UIDValidity: true}).Wait()
+		return e
+	})
+	if statusErr != nil || statusData == nil {
+		return false
+	}
+	return statusData.UIDValidity == savedValidity &&
+		statusData.UIDNext > 0 &&
+		uint32(statusData.UIDNext-1) <= lastUID
+}
+
 func (w *AccountWorker) notifySyncCompleted() {
 	w.mu.Lock()
 	w.syncSeq++
@@ -597,6 +657,9 @@ func (w *AccountWorker) notifySyncCompleted() {
 }
 
 func (w *AccountWorker) EnqueueFlagOp(mailbox string, uid uint32, flag imap.Flag, add bool) {
+	if w.strictReadonlyEnabled() {
+		return
+	}
 	if strings.TrimSpace(mailbox) == "" {
 		mailbox = "INBOX"
 	}
@@ -636,6 +699,25 @@ func (w *AccountWorker) hasPendingFlagOps() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return len(w.flagOps) > 0
+}
+
+func (w *AccountWorker) strictReadonlyEnabled() bool {
+	if w == nil || w.manager == nil {
+		return config.IsLite
+	}
+	return w.manager.strictReadonlyEnabled()
+}
+
+func (w *AccountWorker) inboxSelectOptions() *imap.SelectOptions {
+	// Standalone workers are used by legacy unit tests and helper flows that do
+	// not belong to a Manager session. Their select behavior remains unchanged.
+	if w == nil || w.manager == nil {
+		return nil
+	}
+	if w.strictReadonlyEnabled() {
+		return &imap.SelectOptions{ReadOnly: true}
+	}
+	return nil
 }
 
 // GetSyncProgress 返回当前协程线程安全的全量历史同步进度快照
@@ -1012,6 +1094,15 @@ func (w *AccountWorker) dialAndAuthenticateSession(
 			}
 		}
 
+		// 仅在真正建连+登录握手期间占用拨号槽位；OAuth 令牌刷新走 HTTP，不占用 IMAP 并发拨号配额
+		if w.manager != nil {
+			releaseDial, slotErr := w.manager.acquireDialSlot(ctx, acc.IMAPHost)
+			if slotErr != nil {
+				return nil, nil, nil, slotErr
+			}
+			defer releaseDial()
+		}
+
 		client, rawConn, dErr := DialIMAPTLS(ctx, acc.IMAPHost, acc.IMAPPort, proxyUsed, unilateral)
 		if dErr != nil {
 			return nil, nil, nil, dErr
@@ -1057,7 +1148,13 @@ func (w *AccountWorker) dialAndAuthenticateSession(
 	return client, rawConn, cleanup, err
 }
 
-func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) error {
+func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) (sessionErr error) {
+	sessionStarted := time.Now()
+	defer func() {
+		if w.manager != nil && acc != nil {
+			w.manager.recordSyncResult(acc.ID, time.Since(sessionStarted), sessionErr)
+		}
+	}()
 	defer func() {
 		if w.fullGate != nil {
 			w.fullGate.release(acc.ID)
@@ -1118,14 +1215,14 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		var box *imap.SelectData
 		sErr := runWithConnTimeout(ctx, r, 20*time.Second, func() error {
 			var innerErr error
-			box, innerErr = c.Select("INBOX", nil).Wait()
+			box, innerErr = c.Select("INBOX", w.inboxSelectOptions()).Wait()
 			return innerErr
 		})
 		if sErr != nil && IsUnsafeLoginNeedID(sErr) && !isClientClosed(c) {
 			_ = sendClientID(ctx, c, r)
 			sErr = runWithConnTimeout(ctx, r, 20*time.Second, func() error {
 				var innerErr error
-				box, innerErr = c.Select("INBOX", nil).Wait()
+				box, innerErr = c.Select("INBOX", w.inboxSelectOptions()).Wait()
 				return innerErr
 			})
 		}
@@ -1166,8 +1263,12 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 
 	// 2. 首次或重连后的增量同步（主收件箱 + 垃圾箱防漏码基线 + 已发送文件夹同步 + 按需执行全量历史回填）
 	beforeInboxUID := acc.LastSyncedUID
+	syncStarted := time.Now()
 	if err := w.syncMailbox(ctx, client, rawConn, acc, mbox); err != nil {
 		return err
+	}
+	if w.manager != nil {
+		w.manager.recordSyncHeartbeat(acc.ID, time.Since(syncStarted))
 	}
 	initialHasNewMail := acc.LastSyncedUID != beforeInboxUID
 	if spamMailbox != "" {
@@ -1287,6 +1388,10 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 
 		curSettings, _ := w.store.GetSettings()
 		keepalive := w.effectiveIdleKeepalive(curSettings.IdleKeepaliveSec)
+		burstWindow := w.isBurstWindow()
+		if burstWindow && keepalive > 6*time.Second {
+			keepalive = 6 * time.Second
+		}
 
 		gotUnilateral := false
 		if supportsIdle {
@@ -1304,8 +1409,11 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 				return err
 			}
 		} else {
-			// QQ 邮箱 (imap.qq.com) 等不支持 IDLE 的邮局前后台统一按 5s 间隔轻量轮询
+			// QQ 邮箱 (imap.qq.com) 等不支持 IDLE 的邮局采用 5s 短间隔轮询（手动刷新、刚收信热敏窗口或 OTP Burst 窗口提速至 3s）
 			pollInterval := w.idlelessPollInterval()
+			if burstWindow && pollInterval > 3*time.Second {
+				pollInterval = 3 * time.Second
+			}
 			timer := time.NewTimer(pollInterval)
 			select {
 			case <-ctx.Done():
@@ -1371,7 +1479,7 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			var refreshedBox *imap.SelectData
 			if selErr := runWithConnTimeout(ctx, rawConn, 15*time.Second, func() error {
 				var e error
-				refreshedBox, e = client.Select("INBOX", nil).Wait()
+				refreshedBox, e = client.Select("INBOX", w.inboxSelectOptions()).Wait()
 				return e
 			}); selErr != nil {
 				return fmt.Errorf("刷新收件箱快照失败: %w", selErr)
@@ -1393,10 +1501,14 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 		}
 
 		if needSearch {
+			syncStarted = time.Now()
 			if err := w.syncIncremental(ctx, client, rawConn, freshAcc, mbox, false); err != nil {
 				return err
 			}
 			didSyncInbox = true
+			if w.manager != nil {
+				w.manager.recordSyncHeartbeat(freshAcc.ID, time.Since(syncStarted))
+			}
 		}
 
 		if latestAcc, gErr := w.store.GetAccount(acc.ID); gErr == nil {
@@ -1454,9 +1566,12 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			}
 		}
 
-		// 垃圾箱（防漏码）后台永不暂停：前后台统一每 15～20 秒巡检一次（先用 STATUS 轻量探测，有新邮件才切箱）；
+		// 垃圾箱（防漏码）后台永不暂停：常态由 power-mode 控制间隔，OTP Burst 窗口提速至 5s（先用 STATUS 轻量探测，有新邮件才切箱）；
 		// 已发送（同步跨端发件）：后台降频到 120 秒，手动同步或回前台补拉时立即执行。
 		spamInterval := w.spamCheckInterval()
+		if w.isBurstWindow() && spamInterval > 5*time.Second {
+			spamInterval = 5 * time.Second
+		}
 		sentInterval := w.sentCheckInterval()
 		if spamMailbox != "" && (manualWakeup || fgRefresh || time.Since(lastSpamCheck) >= spamInterval) {
 			latestAcc, gErr := w.store.GetAccount(acc.ID)
@@ -1466,10 +1581,17 @@ func (w *AccountWorker) runSession(ctx context.Context, acc *store.Account) erro
 			if !freshAcc.Enabled {
 				return errAccountDisabled
 			}
-			if reselected, sErr := w.syncSpamFolder(ctx, client, rawConn, freshAcc, spamMailbox); sErr != nil {
-				return sErr
-			} else if reselected != nil {
-				mbox = reselected
+			skipSpamSync := false
+			if !manualWakeup && w.spamFolderUnchangedByStatus(ctx, client, rawConn, freshAcc, spamMailbox) {
+				// 保持 INBOX 选中态零切箱快巡：STATUS 确认 UIDValidity 未变且 UIDNext 未增长，无需 EXAMINE 垃圾箱
+				skipSpamSync = true
+			}
+			if !skipSpamSync {
+				if reselected, sErr := w.syncSpamFolder(ctx, client, rawConn, freshAcc, spamMailbox); sErr != nil {
+					return sErr
+				} else if reselected != nil {
+					mbox = reselected
+				}
 			}
 			lastSpamCheck = time.Now()
 		}
@@ -1507,6 +1629,9 @@ func (w *AccountWorker) waitInIdle(
 		return iErr
 	}); err != nil {
 		return fmt.Errorf("进入 IMAP IDLE 失败: %w", err)
+	}
+	if w.manager != nil {
+		w.manager.recordIdleHit(w.accountID)
 	}
 	// IDLE 阻塞等待期间清空固定超时，由 keepalive 定时器主动唤醒
 	_ = rawConn.SetDeadline(time.Time{})

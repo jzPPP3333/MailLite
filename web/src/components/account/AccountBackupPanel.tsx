@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  copyText,
   formatBytes,
   type Account,
   type BackupConflictMode,
@@ -72,6 +73,19 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
     folderCount: number;
     savedPath?: string;
   } | null>(null);
+
+  // 受控明文多段文本导出（复用 BackupGuard）
+  const [plainOpen, setPlainOpen] = useState(false);
+  const [plainExporting, setPlainExporting] = useState(false);
+  const [plainError, setPlainError] = useState('');
+  const [plainResult, setPlainResult] = useState<{
+    filename: string;
+    content: string;
+    accountCount: number;
+    savedPath?: string;
+  } | null>(null);
+  const [plainShowRaw, setPlainShowRaw] = useState(false);
+  const [plainCopied, setPlainCopied] = useState(false);
 
   // 导入状态
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -202,6 +216,106 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
     } finally {
       setExporting(false);
     }
+  };
+
+  const plainBlockedByLanHttp =
+    guard !== null && !guard.is_loopback && window.location.protocol !== 'https:';
+  const plainMissingStepUp = Boolean(
+    guard?.reauth_required &&
+      ((guard.need_pin && !authPin.trim()) ||
+        (guard.need_totp && !totpCode.replace(/\s+/g, '')))
+  );
+  const canSubmitPlaintext =
+    guard !== null &&
+    guard.export_allowed &&
+    !plainBlockedByLanHttp &&
+    !plainExporting &&
+    accounts.length > 0 &&
+    !plainMissingStepUp;
+
+  const maskMiddle = (value: string, head = 2, tail = 2) => {
+    if (!value) return '';
+    if (value.length <= head + tail + 2) return '••••••';
+    return `${value.slice(0, head)}••••••${value.slice(-tail)}`;
+  };
+
+  const formatPlaintextPreview = (
+    content: string,
+    reveal: boolean
+  ): string => {
+    if (reveal) return content;
+    return content
+      .split(/\r?\n/)
+      .map((line) => {
+        if (!line.includes('----')) return line;
+        const parts = line.split('----');
+        if (parts.length < 4) return line;
+        return [
+          parts[0],
+          maskMiddle(parts[1], 1, 1),
+          maskMiddle(parts[2], 4, 4),
+          parts[3],
+          ...parts.slice(4),
+        ].join('----');
+      })
+      .join('\n');
+  };
+
+  const handleExportPlaintext = async () => {
+    if (!canSubmitPlaintext) return;
+    setPlainExporting(true);
+    setPlainError('');
+    setPlainResult(null);
+    setPlainShowRaw(false);
+    setPlainCopied(false);
+    try {
+      const res = await api.exportAccountsPlaintext({
+        account_ids: selectedIds.length > 0 ? selectedIds : undefined,
+        auth_pin: guard?.need_pin ? authPin.trim() : undefined,
+        totp_code: guard?.need_totp
+          ? totpCode.replace(/\s+/g, '')
+          : undefined,
+      });
+      setPlainResult({
+        filename: res.filename,
+        content: res.content,
+        accountCount: res.account_count,
+      });
+    } catch (err: unknown) {
+      setPlainError(
+        err instanceof Error
+          ? err.message
+          : tr('导出明文账号凭据失败', 'Failed to export plaintext credentials')
+      );
+    } finally {
+      setPlainExporting(false);
+    }
+  };
+
+  const handleSavePlaintextFile = async () => {
+    if (!plainResult) return;
+    const saveRes = await downloadOrSaveTextFile(
+      plainResult.filename,
+      plainResult.content,
+      'text/plain'
+    );
+    if (!saveRes.ok) {
+      setPlainError(
+        saveRes.error || tr('保存明文文件失败', 'Failed to save text file')
+      );
+      return;
+    }
+    if (saveRes.cancelled) return;
+    setPlainResult((prev) =>
+      prev ? { ...prev, savedPath: saveRes.saved_path } : prev
+    );
+  };
+
+  const handleCopyPlaintext = async () => {
+    if (!plainResult) return;
+    await copyText(plainResult.content);
+    setPlainCopied(true);
+    window.setTimeout(() => setPlainCopied(false), 1800);
   };
 
   const loadBackupFile = useCallback(
@@ -672,6 +786,185 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
               <span>{exportError}</span>
             </div>
           )}
+
+          {/* 受控明文多段文本格式导出（复用 BackupGuard） */}
+          <div className="rounded-xl border border-rose-200 dark:border-rose-800/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => {
+                setPlainOpen((v) => !v);
+                setPlainError('');
+              }}
+              className="w-full px-3 py-2 bg-rose-50/70 dark:bg-rose-950/30 flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold text-rose-800 dark:text-rose-200">
+                {plainOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-rose-400" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-rose-400" />
+                )}
+                <span>
+                  {tr(
+                    '导出多段文本格式 (email----password----refresh_token----client_id)',
+                    'Export Plaintext Lines (email----password----refresh_token----client_id)'
+                  )}
+                </span>
+              </span>
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+            </button>
+
+            {plainOpen && (
+              <div className="p-3 space-y-2.5 bg-white dark:bg-tg-panel border-t border-rose-100 dark:border-rose-900/50">
+                <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-300 text-[11px] leading-relaxed flex items-start gap-2">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    {tr(
+                      '明文导出包含邮箱密码 / 授权码与 OAuth2 刷新令牌，请仅在受信任的本机环境使用，导出后请妥善保管并及时删除临时文件。',
+                      'Plaintext export contains mailbox passwords and OAuth2 refresh tokens. Use only on a trusted local machine and delete the file when done.'
+                    )}
+                  </span>
+                </div>
+
+                {plainBlockedByLanHttp && (
+                  <div className="p-3 rounded-lg bg-rose-100 dark:bg-rose-950/60 border-2 border-rose-500 text-rose-900 dark:text-rose-200 font-semibold text-[11.5px] leading-relaxed flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                    <span>
+                      {tr(
+                        '局域网明文 HTTP 禁止导出明文账号凭据，请在本机客户端操作或改用加密备份包',
+                        'Plaintext credential export is forbidden over LAN HTTP. Use the local client or export an encrypted backup instead.'
+                      )}
+                    </span>
+                  </div>
+                )}
+
+                {!plainBlockedByLanHttp && guard?.reauth_required && (
+                  <div className="p-2.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-700/50 space-y-2">
+                    <div className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                      {tr(
+                        '明文导出二次安全验证',
+                        'Step-up Verification for Plaintext Export'
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {guard.need_pin && (
+                        <input
+                          type="password"
+                          autoComplete="current-password"
+                          value={authPin}
+                          onChange={(e) => setAuthPin(e.target.value)}
+                          placeholder={tr('访问口令 (PIN)', 'Access PIN')}
+                          className={`${inputCls} font-mono`}
+                        />
+                      )}
+                      {guard.need_totp && (
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          autoComplete="one-time-code"
+                          value={totpCode}
+                          onChange={(e) =>
+                            setTotpCode(e.target.value.replace(/[^\d]/g, ''))
+                          }
+                          placeholder={tr('6 位 2FA 验证码', '6-digit 2FA Code')}
+                          className={`${inputCls} font-mono tracking-widest`}
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {plainError && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-300 text-[11px] flex items-start gap-2">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{plainError}</span>
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={!canSubmitPlaintext}
+                    onClick={() => void handleExportPlaintext()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11.5px] font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>
+                      {plainExporting
+                        ? tr('正在生成明文...', 'Generating plaintext...')
+                        : tr('生成受控明文导出', 'Generate Plaintext Export')}
+                    </span>
+                  </button>
+                </div>
+
+                {plainResult && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {tr(
+                          `已生成 ${plainResult.filename}（${plainResult.accountCount} 个邮箱，默认掩码预览）`,
+                          `Generated ${plainResult.filename} (${plainResult.accountCount} mailbox(es), masked preview)`
+                        )}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPlainShowRaw((v) => !v)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-tg-hover cursor-pointer"
+                        >
+                          {plainShowRaw ? (
+                            <EyeOff className="w-3 h-3" />
+                          ) : (
+                            <Eye className="w-3 h-3" />
+                          )}
+                          <span>
+                            {plainShowRaw
+                              ? tr('掩码显示', 'Mask')
+                              : tr('切换明文显示', 'Reveal Plaintext')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyPlaintext()}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-tg-hover cursor-pointer"
+                        >
+                          {plainCopied ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <Download className="w-3 h-3" />
+                          )}
+                          <span>
+                            {plainCopied
+                              ? tr('已复制', 'Copied')
+                              : tr('一键复制', 'Copy')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSavePlaintextFile()}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>
+                            {tr('保存为 .txt 文件', 'Save as .txt')}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                    <pre className="rounded-lg bg-slate-50 dark:bg-tg-canvas/70 border border-slate-200 dark:border-slate-700 p-2 font-mono text-[10.5px] leading-relaxed overflow-x-auto max-h-48 overflow-y-auto whitespace-pre select-text text-slate-800 dark:text-slate-200">
+                      {formatPlaintextPreview(plainResult.content, plainShowRaw)}
+                    </pre>
+                    <div className="text-[10.5px] text-rose-600 dark:text-rose-400 font-medium">
+                      {tr(
+                        '安全提示：明文内容可被直接用于登录邮箱，请勿通过聊天工具或公共网络发送。',
+                        'Security note: plaintext credentials can sign in to these mailboxes directly. Never share them over chat or public networks.'
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             {!embedded && onClose && (

@@ -6,7 +6,7 @@ import React, {
   useState,
 } from 'react';
 import { X, Layers, UserPlus, Server, KeyRound, AlertCircle, CheckCircle2, FileKey2 } from 'lucide-react';
-import type { Account, ProviderPreset } from '../api/client';
+import { api, type Account, type ProviderPreset, type SystemSettings } from '../api/client';
 import {
   useAnimeSlidingPill,
   useModalPresence,
@@ -134,6 +134,14 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     null
   );
   const [recentlyHandledEmail, setRecentlyHandledEmail] = useState('');
+  const [groupInput, setGroupInput] = useState('');
+  const [groupLoadedFor, setGroupLoadedFor] = useState<number | null>(null);
+  const [groupSaving, setGroupSaving] = useState(false);
+  const [groupSavedHint, setGroupSavedHint] = useState(false);
+  const groupQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const groupPendingRef = useRef(0);
+  const activeAccountIdRef = useRef<number | null>(null);
+  const groupPresets = ['常用主号', 'Outlook 接码池', 'Catch-All 域名'];
   const switcherScrollRef = useRef<HTMLDivElement | null>(null);
   const bodyStageRef = useRef<HTMLDivElement | null>(null);
   const bodyRevealRef = useRef<CancellableMotionHandle | null>(null);
@@ -155,6 +163,82 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingAccount?.id, initialTab]);
+
+  useEffect(() => {
+    if (!open || !activeEditingAccount) {
+      setGroupLoadedFor(null);
+      return;
+    }
+    let cancelled = false;
+    const accountId = activeEditingAccount.id;
+    api
+      .getSettings()
+      .then((res) => {
+        if (cancelled) return;
+        setGroupInput(res.settings.account_groups?.[String(accountId)] || '');
+        setGroupLoadedFor(accountId);
+      })
+      .catch(() => {
+        if (!cancelled) setGroupLoadedFor(accountId);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeEditingAccount?.id]);
+
+  activeAccountIdRef.current = activeEditingAccount?.id ?? null;
+
+  // 分组保存串行队列：每次执行前重新拉取最新设置，仅合并 account_groups 变更，避免：
+  // 1) 失焦保存与预设标签点击并发时后一次保存被 groupSaving 直接丢弃；
+  // 2) 用打开弹窗时的旧设置快照覆盖其它端刚修改的代理/通知/安全配置。
+  const persistAccountGroup = (value: string): Promise<void> => {
+    const account = activeEditingAccount;
+    if (!account) return Promise.resolve();
+    const accountId = account.id;
+    const key = String(accountId);
+    const nextValue = value.trim();
+    groupPendingRef.current += 1;
+    setGroupSaving(true);
+    const task = groupQueueRef.current.then(async () => {
+      try {
+        const freshRes = await api.getSettings();
+        const fresh = freshRes.settings;
+        const prevValue = (fresh.account_groups?.[key] || '').trim();
+        if (nextValue === prevValue) return;
+        const nextGroups: Record<string, string> = {
+          ...(fresh.account_groups || {}),
+        };
+        if (nextValue) {
+          nextGroups[key] = nextValue;
+        } else {
+          delete nextGroups[key];
+        }
+        const nextSettings: SystemSettings = {
+          ...fresh,
+          account_groups: nextGroups,
+        };
+        await api.saveSettings(nextSettings);
+        if (activeAccountIdRef.current === accountId) {
+          setGroupSavedHint(true);
+          window.setTimeout(() => setGroupSavedHint(false), 1600);
+        }
+        onSaved();
+      } catch {
+        // 保留本地输入供用户重试
+      }
+    });
+    const tracked = task.finally(() => {
+      groupPendingRef.current = Math.max(0, groupPendingRef.current - 1);
+      if (groupPendingRef.current === 0) setGroupSaving(false);
+    });
+    groupQueueRef.current = tracked;
+    return tracked;
+  };
+
+  const handleAccountFormSaved = () => {
+    void persistAccountGroup(groupInput);
+    onSaved();
+  };
 
   const localizedPresets = useMemo(
     () => presets.map((p) => localizePreset(p, isEn)),
@@ -469,6 +553,61 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </div>
         )}
 
+        {activeEditingAccount && (
+          <div className="px-6 py-2 bg-white dark:bg-tg-panel border-b border-slate-100 dark:border-tg-border flex flex-wrap items-center gap-2 shrink-0">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+              {tr('账号分组标签', 'Account Group Tag')}
+            </span>
+            <input
+              type="text"
+              value={groupInput}
+              disabled={groupLoadedFor !== activeEditingAccount.id}
+              onChange={(e) => setGroupInput(e.target.value)}
+              onBlur={() => void persistAccountGroup(groupInput)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void persistAccountGroup(groupInput);
+                }
+              }}
+              placeholder={tr('输入自定义分组或留空取消分组', 'Custom group or leave empty')}
+              className="flex-1 min-w-[140px] px-2 py-1 rounded-lg border border-slate-200 dark:border-tg-border-strong bg-white dark:bg-tg-input text-[11.5px] text-slate-900 dark:text-tg-text outline-none focus:border-tg-accent"
+            />
+            <div className="flex items-center gap-1 flex-wrap">
+              {groupPresets.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    setGroupInput(preset);
+                    void persistAccountGroup(preset);
+                  }}
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] border cursor-pointer transition-colors ${
+                    groupInput.trim() === preset
+                      ? 'bg-tg-accent text-white border-tg-accent'
+                      : 'border-slate-200 dark:border-tg-border-strong text-slate-600 dark:text-tg-muted hover:bg-slate-50 dark:hover:bg-tg-hover'
+                  }`}
+                >
+                  {tr(preset, preset === '常用主号' ? 'Primary' : preset === 'Outlook 接码池' ? 'Outlook OTP Pool' : 'Catch-All Domain')}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={groupSaving || groupLoadedFor !== activeEditingAccount.id}
+                onClick={() => void persistAccountGroup(groupInput)}
+                className="px-2 py-0.5 rounded-lg bg-tg-accent hover:bg-tg-accent-hover disabled:opacity-50 text-white text-[10.5px] font-semibold cursor-pointer"
+              >
+                {groupSaving
+                  ? tr('保存中...', 'Saving...')
+                  : groupSavedHint
+                  ? tr('已保存', 'Saved')
+                  : tr('保存分组', 'Save')}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 顶部模式切换栏 */}
         {!activeEditingAccount && (
           <div className="px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-tg-border shrink-0">
@@ -515,7 +654,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               presets={presets}
               localizedPresets={localizedPresets}
               onBackToPicker={() => setStep('pick')}
-              onSaved={onSaved}
+              onSaved={handleAccountFormSaved}
               onSyncAccount={onSyncAccount}
               onCompletedCurrentAccount={handleCompletedCurrentAccount}
               onClose={onClose}

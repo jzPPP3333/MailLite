@@ -295,16 +295,18 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
     setBatchTestStatus(null);
     setPendingOutbox([]);
     let cancelled = false;
-    api
-      .listOutbox('pending')
-      .then((items) => {
-        if (!cancelled) {
-          setPendingOutbox(Array.isArray(items) ? items : []);
-        }
-      })
-      .catch(() => {
-        // 忽略待发队列查询失败
-      });
+    if (!IS_LITE_EDITION) {
+      api
+        .listOutbox('pending')
+        .then((items) => {
+          if (!cancelled) {
+            setPendingOutbox(Array.isArray(items) ? items : []);
+          }
+        })
+        .catch(() => {
+          // 忽略待发队列查询失败
+        });
+    }
     const t = setTimeout(() => {
       inputRef.current?.focus();
     }, 20);
@@ -436,24 +438,26 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
         },
       });
 
-      list.push({
-        id: 'action-bot-open',
-        section: 'otp',
-        title: tr('打开「行动助手 Bot」', 'Open Actions Assistant Bot'),
-        subtitle: tr(
-          '查看全局待办、日程与稍后处理，支持完成、RSVP 与定位原对话',
-          'Browse tasks, events & snoozed mail with one-click actions'
-        ),
-        icon: (
-          <div className="w-8 h-8 rounded-full bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
-            <Clock className="w-4 h-4" />
-          </div>
-        ),
-        run: () => {
-          onSelectChat({ kind: 'action_bot' });
-          onClose();
-        },
-      });
+      if (!IS_LITE_EDITION) {
+        list.push({
+          id: 'action-bot-open',
+          section: 'otp',
+          title: tr('打开「行动助手 Bot」', 'Open Actions Assistant Bot'),
+          subtitle: tr(
+            '查看全局待办、日程与稍后处理，支持完成、RSVP 与定位原对话',
+            'Browse tasks, events & snoozed mail with one-click actions'
+          ),
+          icon: (
+            <div className="w-8 h-8 rounded-full bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+              <Clock className="w-4 h-4" />
+            </div>
+          ),
+          run: () => {
+            onSelectChat({ kind: 'action_bot' });
+            onClose();
+          },
+        });
+      }
     }
 
     // 1.5 已保存搜索（无输入或匹配时展示，点击直接回填到 /tg 搜索框，支持右侧一键删除）
@@ -881,32 +885,36 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
           onClose();
         },
       },
-      {
-        id: 'cmd-remote-images',
-        keywords: 'image remote block show 外链 图片 屏蔽 展示 显示',
-        title: allowRemoteImages
-          ? tr(
-              '切换为「默认屏蔽外链图片」',
-              'Switch to Block Remote Images by Default'
-            )
-          : tr(
-              '切换为「默认展示外链图片」',
-              'Switch to Show Remote Images by Default'
-            ),
-        subtitle: tr(
-          '控制打开邮件时默认加载外部图标配图，或默认拦截外链图片',
-          'Control whether external images in emails are loaded or blocked by default'
-        ),
-        icon: allowRemoteImages ? (
-          <ShieldCheck className="w-4 h-4 text-amber-500" />
-        ) : (
-          <ImageIcon className="w-4 h-4 text-tg-accent" />
-        ),
-        run: () => {
-          setAllowRemoteImages(!allowRemoteImages);
-          onClose();
-        },
-      },
+      ...(!IS_LITE_EDITION
+        ? [
+            {
+              id: 'cmd-remote-images',
+              keywords: 'image remote block show 外链 图片 屏蔽 展示 显示',
+              title: allowRemoteImages
+                ? tr(
+                    '切换为「默认屏蔽外链图片」',
+                    'Switch to Block Remote Images by Default'
+                  )
+                : tr(
+                    '切换为「默认展示外链图片」',
+                    'Switch to Show Remote Images by Default'
+                  ),
+              subtitle: tr(
+                '控制打开邮件时默认加载外部图标配图，或默认拦截外链图片',
+                'Control whether external images in emails are loaded or blocked by default'
+              ),
+              icon: allowRemoteImages ? (
+                <ShieldCheck className="w-4 h-4 text-amber-500" />
+              ) : (
+                <ImageIcon className="w-4 h-4 text-tg-accent" />
+              ),
+              run: () => {
+                setAllowRemoteImages(!allowRemoteImages);
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-attachment-thumb-height',
         keywords:
@@ -1409,6 +1417,11 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
                 : tr('软件更新', 'Software Updates'),
               subtitle: updateState.hasUpdate
                 ? `${updateHint} · ${tr('点击查看更新说明与升级选项', 'Click to view release notes & upgrade')}`
+                : IS_LITE_EDITION
+                ? tr(
+                    '检查新版本并查看更新说明',
+                    'Check for updates and read release notes'
+                  )
                 : tr(
                     '检查新版本、查看更新说明与自动更新',
                     'Check for updates, release notes & auto-update'
@@ -1463,7 +1476,8 @@ const TelegramCommandPaletteInner: React.FC<TelegramCommandPaletteInnerProps> = 
           onSwitchClassic();
         },
       },
-      ...(accounts.length > 0 &&
+      ...(!IS_LITE_EDITION &&
+      accounts.length > 0 &&
       !shouldHideFeedbackBotForOfficialSelf(accounts, accountScopeId)
         ? [
             {

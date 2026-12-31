@@ -141,6 +141,13 @@ const trEn = (_zh: string, en: string) => en;
   });
   assert.ok(freshCache);
   assert.equal(freshCache.releaseUrl, OFFICIAL_RELEASES_URL);
+  // 重新开启检查时，旧缓存中的第三方链接也不得成为更新入口。
+  const legacy = normalizeUpdateAvailabilityCache({
+    ...freshCache,
+    edition: 'lite',
+    releaseUrl: 'https://mirror.example/releases/latest',
+  });
+  assert.equal(legacy?.releaseUrl, OFFICIAL_RELEASES_URL);
 
   // 1 小时内同版本同 edition 不重复请求
   assert.equal(

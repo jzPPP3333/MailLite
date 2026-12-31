@@ -23,6 +23,32 @@ import (
 	"mailbox-hub/internal/store"
 )
 
+// normalizeAccountGroupsMap 清理空白账号分组键值，限制分组名长度 <= 40 runes、条目数 <= 500，防止恶意超大 map
+func normalizeAccountGroupsMap(groups map[string]string) map[string]string {
+	if len(groups) == 0 {
+		return nil
+	}
+	cleaned := make(map[string]string, len(groups))
+	for rawKey, rawVal := range groups {
+		if len(cleaned) >= 500 {
+			break
+		}
+		key := strings.TrimSpace(rawKey)
+		val := strings.TrimSpace(rawVal)
+		if key == "" || val == "" {
+			continue
+		}
+		if runes := []rune(val); len(runes) > 40 {
+			val = string(runes[:40])
+		}
+		cleaned[key] = val
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	return cleaned
+}
+
 func maskAPIToken(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -135,9 +161,29 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var next store.SystemSettings
-	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &next, false, "无效的配置 JSON") {
+	var payload struct {
+		store.SystemSettings
+		ClipboardClearSec *int `json:"clipboard_clear_sec"`
+	}
+	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &payload, false, "无效的配置 JSON") {
 		return
+	}
+	next := payload.SystemSettings
+	if payload.ClipboardClearSec != nil {
+		next.ClipboardClearSec = *payload.ClipboardClearSec
+	} else {
+		// 局部更新未携带该字段时保留原值，显式传 0（关闭自动清空）仍会生效
+		next.ClipboardClearSec = oldCfg.ClipboardClearSec
+	}
+	if next.ClipboardClearSec < 0 {
+		next.ClipboardClearSec = 0
+	} else if next.ClipboardClearSec > 600 {
+		next.ClipboardClearSec = 600
+	}
+	if next.AccountGroups == nil {
+		next.AccountGroups = oldCfg.AccountGroups
+	} else {
+		next.AccountGroups = normalizeAccountGroupsMap(next.AccountGroups)
 	}
 	next.AccessPIN = strings.TrimSpace(next.AccessPIN)
 	next.BarkURL = strings.TrimSpace(next.BarkURL)

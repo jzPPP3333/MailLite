@@ -112,6 +112,7 @@ func Start(opts Options) (*Engine, error) {
 
 	hub := notify.NewHub()
 	mgr := mail.NewManager(st, hub, cfg.AttachmentsDir())
+	mgr.SetStrictReadonly(cfg.StrictReadonly)
 
 	notifyCb := opts.OnDesktopNotify
 	if notifyCb == nil && opts.HostBridge != nil {

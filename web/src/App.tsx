@@ -30,8 +30,6 @@ import {
 } from './api/client';
 import { Sidebar } from './components/Sidebar';
 import { MessageList } from './components/MessageList';
-import { ClassicActionCenterPane } from './components/actions/ClassicActionCenterPane';
-import { ActionSnoozePopover } from './components/actions/ActionSnoozePopover';
 import {
   MessageDetail,
   type MailTranslationPatch,
@@ -49,15 +47,56 @@ import {
   pruneClassicThreadCacheExcept,
   removeClassicThreadCacheMessage,
 } from './components/ClassicContactThreadView';
-import { AccountModal, type AccountModalTab } from './components/AccountModal';
-import { CommandPalette } from './components/CommandPalette';
+import type { AccountModalTab } from './components/AccountModal';
 import { PaneResizeHandle } from './components/PaneResizeHandle';
-import { SettingsModal } from './components/SettingsModal';
-import { ShareLinksModal } from './components/ShareLinksModal';
-import { ShortcutsModal } from './components/ShortcutsModal';
-import { UpdateModal } from './components/UpdateModal';
+import { OTPWaitingRadarBar } from './components/OTPWaitingRadarBar';
 import { WallpaperStage } from './components/WallpaperStage';
+import {
+  OTP_DIAGNOSE_EVENT,
+  notifyOTPRadarIncomingMessage,
+  primeOTPRadarMessageBaseline,
+} from './utils/otpRadarBus';
 import { IS_LITE_EDITION } from './edition';
+import { parseAccountConnectionError } from './utils/accountError';
+
+const LazyAccountModal = React.lazy(() =>
+  import('./components/AccountModal').then((m) => ({ default: m.AccountModal }))
+);
+const LazyCommandPalette = React.lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const LazySettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const LazyShareLinksModal = React.lazy(() =>
+  import('./components/ShareLinksModal').then((m) => ({ default: m.ShareLinksModal }))
+);
+const LazyShortcutsModal = React.lazy(() =>
+  import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
+const LazyOTPDiagnoseModal = React.lazy(() =>
+  import('./components/OTPDiagnoseModal').then((m) => ({ default: m.OTPDiagnoseModal }))
+);
+const LazyUpdateModal = React.lazy(() =>
+  import('./components/UpdateModal').then((m) => ({ default: m.UpdateModal }))
+);
+const LazyTelegramFolderModal = React.lazy(() =>
+  import('./tg/TelegramFolderModal').then((m) => ({ default: m.TelegramFolderModal }))
+);
+const LazyClassicActionCenterPane = !IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('./components/actions/ClassicActionCenterPane').then((m) => ({
+        default: m.ClassicActionCenterPane,
+      }))
+    )
+  : null;
+const LazyActionSnoozePopover = !IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('./components/actions/ActionSnoozePopover').then((m) => ({
+        default: m.ActionSnoozePopover,
+      }))
+    )
+  : null;
 import { AnimatedFloatingPresence, useRetainedValue } from './hooks/useAnimeMotion';
 import {
   clearWarmWorkbenchCache,
@@ -148,7 +187,6 @@ import {
   type ClassicThreadStyle,
 } from './utils/classicContactView';
 import { computeConversationKey } from './tg/tgUtils';
-import { TelegramFolderModal } from './tg/TelegramFolderModal';
 
 const LazyTelegramComposeModal = !IS_LITE_EDITION
   ? React.lazy(() =>
@@ -219,6 +257,8 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [accounts, setAccounts] = useState<Account[]>(
     () => initialWarmOverview?.accounts ?? []
   );
+  const [accountGroups, setAccountGroups] = useState<Record<string, string>>({});
+  const [oauthBannerDismissed, setOauthBannerDismissed] = useState(false);
   const [presets, setPresets] = useState<ProviderPreset[]>(
     () => initialWarmPresets ?? []
   );
@@ -281,6 +321,14 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const [messages, setMessages] = useState<MessageSummary[]>(
     () => initialWarmMessages?.items ?? []
   );
+
+  useEffect(() => {
+    let maxId = 0;
+    for (const item of messages) {
+      if (typeof item.id === 'number' && item.id > maxId) maxId = item.id;
+    }
+    if (maxId > 0) primeOTPRadarMessageBaseline(maxId);
+  }, [messages]);
   const [totalMessages, setTotalMessages] = useState(
     () => initialWarmMessages?.total ?? 0
   );
@@ -313,6 +361,22 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [detail, setDetail] = useState<MessageDetailType | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [diagnoseMessageId, setDiagnoseMessageId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const onDiagnoseEvent = (ev: Event) => {
+      const mid = Number(
+        (ev as CustomEvent<{ messageId?: number }>).detail?.messageId || 0
+      );
+      if (mid > 0) setDiagnoseMessageId(mid);
+    };
+    window.addEventListener(OTP_DIAGNOSE_EVENT, onDiagnoseEvent as EventListener);
+    return () =>
+      window.removeEventListener(
+        OTP_DIAGNOSE_EVENT,
+        onDiagnoseEvent as EventListener
+      );
+  }, []);
   const [detailViewMode, setDetailViewMode] = useState<ClassicDetailViewMode>(
     () => readClassicDetailViewMode()
   );
@@ -761,6 +825,20 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     });
   }, [getLiveDesktopSidebarCollapsed]);
 
+  const loadAccountGroups = useCallback(async () => {
+    try {
+      const res = await api.getSettings();
+      setAccountGroups(res.settings?.account_groups || {});
+      window.dispatchEvent(new Event('mh:account-groups-changed'));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAccountGroups();
+  }, [loadAccountGroups]);
+
   const overviewReqSeqRef = useRef(0);
   const loadOverview = useCallback(async (overrideAccountId?: number) => {
     const targetAccountId =
@@ -1075,7 +1153,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const loadMessages = useCallback(
     async (resetOffset = true, currentLen = 0, silent = false) => {
-      if (isActionCenterFilter(selectedFilter)) {
+      if (!IS_LITE_EDITION && isActionCenterFilter(selectedFilter)) {
         // 行动中心（待办/日程/会议）接管中栏时不请求邮件列表
         listReqSeqRef.current += 1;
         loadingMoreRef.current = false;
@@ -1387,6 +1465,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     void loadOverview(filterRef.current.selectedAccountId);
   }, [loadOverview]);
   useEffect(() => {
+    if (IS_LITE_EDITION) return;
     return subscribeActionsChanged(() => {
       setActionRefreshTick((t) => t + 1);
       void loadOverview(filterRef.current.selectedAccountId);
@@ -1495,6 +1574,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       }
     },
     onNewMessage: (incoming) => {
+      notifyOTPRadarIncomingMessage(incoming);
       const cur = filterRef.current;
       const excludedFromUnified =
         incoming.exclude_from_unified === true ||
@@ -1856,7 +1936,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       snoozedUntil?: number,
       note?: string
     ) => {
-      if (!messageId || messageId <= 0) return;
+      if (IS_LITE_EDITION || !messageId || messageId <= 0) return;
       setSnoozeModal({ messageId, subject, snoozedUntil, note });
     },
     []
@@ -1864,7 +1944,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const handleClearSnoozeMessage = useCallback(
     async (messageId: number, summary?: Pick<MessageSummary, 'snoozed_until' | 'snooze_note'>) => {
-      if (!messageId || messageId <= 0) return;
+      if (IS_LITE_EDITION || !messageId || messageId <= 0) return;
       try {
         await api.clearMessageSnooze(messageId);
         setActionRefreshTick((t) => t + 1);
@@ -1892,7 +1972,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const handleConvertMessageToTask = useCallback(
     async (summary: Pick<MessageSummary, 'id' | 'subject'>) => {
-      if (!summary || !summary.id) return;
+      if (IS_LITE_EDITION || !summary || !summary.id) return;
       try {
         await api.createTask({
           message_id: summary.id,
@@ -1914,7 +1994,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
 
   const handleAddMessageToCalendar = useCallback(
     async (summary: Pick<MessageSummary, 'id' | 'subject'>) => {
-      if (!summary || !summary.id) return;
+      if (IS_LITE_EDITION || !summary || !summary.id) return;
       const slot = computeDefaultCalendarSlot(Date.now());
       try {
         await api.createCalendarEvent({
@@ -2295,6 +2375,31 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     },
     [loadOverview, prefetchMessageDetail]
   );
+
+  const handleLocateRadarMessage = useCallback(
+    async (msgId: number) => {
+      const existing = messagesRef.current.find((m) => m.id === msgId);
+      if (existing) {
+        void handleSelectMessage(existing);
+        return;
+      }
+      try {
+        const full = await api.getMessage(msgId, false);
+        void handleSelectMessage(full);
+      } catch {
+        // 原信可能已不存在或无权访问，静默忽略
+      }
+    },
+    [handleSelectMessage]
+  );
+
+  const handleFilterBySubaddress = useCallback((address: string) => {
+    const next = address.trim();
+    if (!next) return;
+    setListViewMode('messages');
+    setSearchInput(next);
+    setMobileReading(false);
+  }, []);
 
   const handleToggleStarInList = useCallback(
     async (msg: MessageSummary | MessageDetailType) => {
@@ -3920,23 +4025,22 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             return;
           }
 
-          if (lowKey === 'h' && currentSummary) {
-            ev.preventDefault();
-            openSnoozeForMessage(
-              currentSummary.id,
-              currentSummary.subject,
-              (currentSummary as MessageSummary).snoozed_until,
-              (currentSummary as MessageSummary).snooze_note
-            );
-            return;
-          }
-          if (lowKey === 't' && currentSummary) {
-            ev.preventDefault();
-            void handleConvertMessageToTask(currentSummary);
-            return;
-          }
-
           if (!IS_LITE_EDITION) {
+            if (lowKey === 'h' && currentSummary) {
+              ev.preventDefault();
+              openSnoozeForMessage(
+                currentSummary.id,
+                currentSummary.subject,
+                (currentSummary as MessageSummary).snoozed_until,
+                (currentSummary as MessageSummary).snooze_note
+              );
+              return;
+            }
+            if (lowKey === 't' && currentSummary) {
+              ev.preventDefault();
+              void handleConvertMessageToTask(currentSummary);
+              return;
+            }
             if (lowKey === 'c') {
               ev.preventDefault();
               handleOpenNewCompose();
@@ -4482,6 +4586,17 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
     setEditingAccount(acc);
     setAccountModalOpen(true);
   }, []);
+  const oauthReauthAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (acc) =>
+          acc.status === 'error' &&
+          Boolean(
+            parseAccountConnectionError(acc.last_error).oauthReauthNeeded
+          )
+      ),
+    [accounts]
+  );
   const handleEditAccountModal = useCallback((acc: Account) => {
     setEditingAccount(acc);
     setAccountModalOpen(true);
@@ -4543,14 +4658,42 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
       }`}
     >
       <WallpaperStage target="classic" resolvedTheme={resolvedTheme} />
+      <OTPWaitingRadarBar onLocateMessage={handleLocateRadarMessage} />
       {/* 仅在顶部 10px 外沿缝隙提供原生拖窗热区，避免根容器挂载 desktop-drag-region 导致子面板与所有弹窗继承拖拽属性 */}
       <div
         aria-hidden="true"
         className="hidden md:block absolute inset-x-0 top-0 h-2.5 z-1 desktop-drag-region"
       />
+      {oauthReauthAccounts.length > 0 && !oauthBannerDismissed && (
+        <div className="absolute left-1/2 top-3 -translate-x-1/2 z-40 pointer-events-auto desktop-no-drag flex items-center gap-2 max-w-[92vw] px-3 py-1.5 rounded-full bg-amber-50 dark:bg-amber-950/85 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-100 text-[11.5px] shadow-sm">
+          <span className="truncate">
+            {tr(
+              `检测到 ${oauthReauthAccounts.length} 个邮箱 OAuth2 授权已失效（如 ${oauthReauthAccounts[0].email}）`,
+              `${oauthReauthAccounts.length} mailbox OAuth2 authorization(s) expired (e.g. ${oauthReauthAccounts[0].email})`
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => handleEditAccountModal(oauthReauthAccounts[0])}
+            className="shrink-0 px-2 py-0.5 rounded-full bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold cursor-pointer"
+          >
+            {tr('立即重授权', 'Re-authorize')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOauthBannerDismissed(true)}
+            title={tr('关闭提示', 'Dismiss')}
+            aria-label={tr('关闭提示', 'Dismiss')}
+            className="shrink-0 p-0.5 rounded-full hover:bg-amber-500/15 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <Sidebar
         counts={sidebarCounts}
         accounts={accounts}
+        accountGroups={accountGroups}
         selectedFilter={selectedFilter}
         selectedAccountId={selectedAccountId}
         layoutStyle={classicLayoutStyle}
@@ -4608,7 +4751,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         onEditFolder={handleEditFolder}
         onReorderFolders={handleReorderFolders}
         onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
-        onClickFeedback={handleSidebarFeedbackClick}
+        onClickFeedback={!IS_LITE_EDITION ? handleSidebarFeedbackClick : undefined}
         onOpenAddAccount={handleOpenSidebarAddAccount}
         onEditAccount={handleEditSidebarAccount}
         onOpenShareLinks={handleOpenSidebarShareLinks}
@@ -4626,18 +4769,20 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           mobileReading ? 'hidden md:flex' : 'flex'
         } w-full md:w-auto h-full shrink-0 relative`}
       >
-        {isActionCenterFilter(selectedFilter) ? (
-          <ClassicActionCenterPane
-            filter={selectedFilter as 'tasks' | 'calendar' | 'meetings'}
-            accountId={selectedAccountId}
-            layoutStyle={classicLayoutStyle}
-            listWidth={listWidth}
-            refreshTick={actionRefreshTick}
-            onOpenMessageById={(id) => void focusMessageById(id)}
-            onChanged={handleActionDataChanged}
-            onOpenMobileMenu={handleOpenMobileMenu}
-            onOpenPalette={handleOpenPalette}
-          />
+        {!IS_LITE_EDITION && LazyClassicActionCenterPane && isActionCenterFilter(selectedFilter) ? (
+          <Suspense fallback={null}>
+            <LazyClassicActionCenterPane
+              filter={selectedFilter as 'tasks' | 'calendar' | 'meetings'}
+              accountId={selectedAccountId}
+              layoutStyle={classicLayoutStyle}
+              listWidth={listWidth}
+              refreshTick={actionRefreshTick}
+              onOpenMessageById={(id) => void focusMessageById(id)}
+              onChanged={handleActionDataChanged}
+              onOpenMobileMenu={handleOpenMobileMenu}
+              onOpenPalette={handleOpenPalette}
+            />
+          </Suspense>
         ) : (
         <MessageList
           messages={messages}
@@ -4671,7 +4816,7 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onOpenMobileMenu={handleOpenMobileMenu}
           onOpenPalette={handleOpenPalette}
           onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
-          onClickFeedback={handleSidebarFeedbackClick}
+          onClickFeedback={!IS_LITE_EDITION ? handleSidebarFeedbackClick : undefined}
           onOpenFeedbackCompose={
             !IS_LITE_EDITION ? handleOpenFeedbackCompose : undefined
           }
@@ -4690,12 +4835,26 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
           onReplyMessage={!IS_LITE_EDITION ? handleListReply : undefined}
           onReplyAllMessage={!IS_LITE_EDITION ? handleListReplyAll : undefined}
           onForwardMessage={!IS_LITE_EDITION ? handleListForward : undefined}
-          onSnoozeMessage={(m) =>
-            openSnoozeForMessage(m.id, m.subject, m.snoozed_until, m.snooze_note)
+          onSnoozeMessage={
+            !IS_LITE_EDITION
+              ? (m) =>
+                  openSnoozeForMessage(
+                    m.id,
+                    m.subject,
+                    m.snoozed_until,
+                    m.snooze_note
+                  )
+              : undefined
           }
-          onConvertToTask={(m) => void handleConvertMessageToTask(m)}
-          onAddToCalendar={(m) => void handleAddMessageToCalendar(m)}
-          onClearSnooze={(m) => void handleClearSnoozeMessage(m.id, m)}
+          onConvertToTask={
+            !IS_LITE_EDITION ? (m) => void handleConvertMessageToTask(m) : undefined
+          }
+          onAddToCalendar={
+            !IS_LITE_EDITION ? (m) => void handleAddMessageToCalendar(m) : undefined
+          }
+          onClearSnooze={
+            !IS_LITE_EDITION ? (m) => void handleClearSnoozeMessage(m.id, m) : undefined
+          }
           onComposeToContact={!IS_LITE_EDITION ? handleComposeToContact : undefined}
           onMarkAllRead={handleMarkAllRead}
           markingAllRead={markingAllRead}
@@ -4842,25 +5001,41 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             onForward={!IS_LITE_EDITION ? handleDetailForward : undefined}
             onViewContactMessages={handleViewContactMessages}
             onUnblockSender={handleUnblockSender}
-            onOpenSnooze={(id) => {
-              const d = detail && detail.id === id ? detail : null;
-              openSnoozeForMessage(
-                id,
-                d?.subject,
-                (d as MessageSummary | null)?.snoozed_until,
-                (d as MessageSummary | null)?.snooze_note
-              );
-            }}
-            onClearSnooze={(id) => handleClearSnoozeMessage(id)}
-            onConvertToTask={(id) => {
-              const target = detail && detail.id === id ? detail : messages.find((m) => m.id === id);
-              if (target) void handleConvertMessageToTask(target);
-            }}
-            onAddToCalendar={(id) => {
-              const target = detail && detail.id === id ? detail : messages.find((m) => m.id === id);
-              if (target) void handleAddMessageToCalendar(target);
-            }}
+            onOpenSnooze={
+              !IS_LITE_EDITION
+                ? (id) => {
+                    const d = detail && detail.id === id ? detail : null;
+                    openSnoozeForMessage(
+                      id,
+                      d?.subject,
+                      (d as MessageSummary | null)?.snoozed_until,
+                      (d as MessageSummary | null)?.snooze_note
+                    );
+                  }
+                : undefined
+            }
+            onClearSnooze={
+              !IS_LITE_EDITION ? (id) => handleClearSnoozeMessage(id) : undefined
+            }
+            onConvertToTask={
+              !IS_LITE_EDITION
+                ? (id) => {
+                    const target = detail && detail.id === id ? detail : messages.find((m) => m.id === id);
+                    if (target) void handleConvertMessageToTask(target);
+                  }
+                : undefined
+            }
+            onAddToCalendar={
+              !IS_LITE_EDITION
+                ? (id) => {
+                    const target = detail && detail.id === id ? detail : messages.find((m) => m.id === id);
+                    if (target) void handleAddMessageToCalendar(target);
+                  }
+                : undefined
+            }
             actionRefreshTick={actionRefreshTick}
+            onDiagnoseOTP={setDiagnoseMessageId}
+            onFilterByAddress={handleFilterBySubaddress}
           />
         )}
       </div>
@@ -4958,69 +5133,73 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
         </AnimatedFloatingPresence>
       </div>
 
-      {/* ⌘K / Ctrl+K 聚光灯全局搜索与快捷指令面板 */}
-      <CommandPalette
-        open={paletteOpen}
-        counts={counts}
-        accounts={accounts}
-        recentMessages={messages}
-        selectedFilter={selectedFilter}
-        selectedAccountId={selectedAccountId}
-        sidebarCollapsed={sidebarCollapsed}
-        resolvedTheme={resolvedTheme}
-        onClose={() => setPaletteOpen(false)}
-        onSelectMessage={handleSelectMessage}
-        onSelectFilter={handleSelectFilter}
-        onSyncAll={handleSyncAll}
-        onMarkAllRead={handleMarkAllRead}
-        onToggleSidebar={() =>
-          toggleDesktopSidebar(!getLiveDesktopSidebarCollapsed())
-        }
-        onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
-        onClickFeedback={handleSidebarFeedbackClick}
-        onOpenAddAccount={() => {
-          setEditingAccount(null);
-          setAccountModalTab('single');
-          setAccountModalOpen(true);
-        }}
-        onOpenBackupAccount={() => {
-          setEditingAccount(null);
-          setAccountModalTab('backup');
-          setAccountModalOpen(true);
-        }}
-        onOpenShareLinks={() =>
-          handleOpenShareLinks(
-            selectedAccountId > 0
-              ? accounts.find((acc) => acc.id === selectedAccountId) || null
-              : null
-          )
-        }
-        onEditAccount={(acc) => {
-          setEditingAccount(acc);
-          setAccountModalOpen(true);
-        }}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenUpdates={() => setUpdateModalOpen(true)}
-        onToggleTheme={toggleQuickTheme}
-        onSwitchTelegram={onNavigateTelegram}
-        currentSearch={searchInput}
-        savedSearches={savedSearches}
-        onApplySavedSearch={handleSelectSavedSearch}
-        onApplySearchQuery={(q) => {
-          handleCommitSearch(q);
-          window.dispatchEvent(new CustomEvent('maillite:focus-search', { detail: { focus: false } }));
-        }}
-        onSaveCurrentSearch={handleSaveCurrentSearch}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-      />
+      {/* ⌘K / Ctrl+K 聚光灯全局搜索与快捷指令面板及其他重型弹窗（按需懒加载） */}
+      <Suspense fallback={null}>
+        {paletteOpen && (
+          <LazyCommandPalette
+            open={paletteOpen}
+            counts={counts}
+            accounts={accounts}
+            recentMessages={messages}
+            selectedFilter={selectedFilter}
+            selectedAccountId={selectedAccountId}
+            sidebarCollapsed={sidebarCollapsed}
+            resolvedTheme={resolvedTheme}
+            onClose={() => setPaletteOpen(false)}
+            onSelectMessage={handleSelectMessage}
+            onSelectFilter={handleSelectFilter}
+            onSyncAll={handleSyncAll}
+            onMarkAllRead={handleMarkAllRead}
+            onToggleSidebar={() =>
+              toggleDesktopSidebar(!getLiveDesktopSidebarCollapsed())
+            }
+            onOpenCompose={!IS_LITE_EDITION ? handleOpenNewCompose : undefined}
+            onClickFeedback={!IS_LITE_EDITION ? handleSidebarFeedbackClick : undefined}
+            onOpenAddAccount={() => {
+              setEditingAccount(null);
+              setAccountModalTab('single');
+              setAccountModalOpen(true);
+            }}
+            onOpenBackupAccount={() => {
+              setEditingAccount(null);
+              setAccountModalTab('backup');
+              setAccountModalOpen(true);
+            }}
+            onOpenShareLinks={() =>
+              handleOpenShareLinks(
+                selectedAccountId > 0
+                  ? accounts.find((acc) => acc.id === selectedAccountId) || null
+                  : null
+              )
+            }
+            onEditAccount={(acc) => {
+              setEditingAccount(acc);
+              setAccountModalOpen(true);
+            }}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenUpdates={() => setUpdateModalOpen(true)}
+            onToggleTheme={toggleQuickTheme}
+            onSwitchTelegram={onNavigateTelegram}
+            currentSearch={searchInput}
+            savedSearches={savedSearches}
+            onApplySavedSearch={handleSelectSavedSearch}
+            onApplySearchQuery={(q) => {
+              handleCommitSearch(q);
+              window.dispatchEvent(new CustomEvent('maillite:focus-search', { detail: { focus: false } }));
+            }}
+            onSaveCurrentSearch={handleSaveCurrentSearch}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
+        )}
 
-      <ShortcutsModal
-        open={shortcutsOpen}
-        onClose={() => setShortcutsOpen(false)}
-      />
+        {shortcutsOpen && (
+          <LazyShortcutsModal
+            open={shortcutsOpen}
+            onClose={() => setShortcutsOpen(false)}
+          />
+        )}
 
-      {!IS_LITE_EDITION && LazyTelegramComposeModal && composeChunkMounted && (
-        <Suspense fallback={null}>
+        {!IS_LITE_EDITION && LazyTelegramComposeModal && composeChunkMounted && (
           <LazyTelegramComposeModal
             open={composeConfig.open}
             accounts={accounts}
@@ -5045,107 +5224,132 @@ export const App: React.FC<AppProps> = ({ onNavigateTelegram }) => {
             onSent={handleComposeSent}
             onQueued={handleOutboxQueued}
           />
-        </Suspense>
-      )}
+        )}
 
-      <ShareLinksModal
-        open={shareLinksOpen}
-        accounts={accounts}
-        initialAccountId={shareLinksAccountId}
-        onClose={() => setShareLinksOpen(false)}
-      />
+        {shareLinksOpen && (
+          <LazyShareLinksModal
+            open={shareLinksOpen}
+            accounts={accounts}
+            initialAccountId={shareLinksAccountId}
+            onClose={() => setShareLinksOpen(false)}
+          />
+        )}
 
-      <AccountModal
-        open={accountModalOpen}
-        editingAccount={liveEditingAccount}
-        initialTab={accountModalTab}
-        accounts={accounts}
-        onSelectAccount={setEditingAccount}
-        onSyncAccount={handleSyncSingleAccount}
-        presets={presets}
-        onClose={() => setAccountModalOpen(false)}
-        onSaved={() => {
-          loadOverview();
-          loadMessages(true, 0);
-        }}
-      />
+        {accountModalOpen && (
+          <LazyAccountModal
+            open={accountModalOpen}
+            editingAccount={liveEditingAccount}
+            initialTab={accountModalTab}
+            accounts={accounts}
+            onSelectAccount={setEditingAccount}
+            onSyncAccount={handleSyncSingleAccount}
+            presets={presets}
+            onClose={() => setAccountModalOpen(false)}
+            onSaved={() => {
+              loadOverview();
+              loadMessages(true, 0);
+              void loadAccountGroups();
+            }}
+          />
+        )}
 
-      <SettingsModal
-        open={settingsOpen}
-        viewContext="classic"
-        accounts={accounts}
-        onAccountsChanged={() => {
-          loadOverview();
-          loadMessages(true, 0);
-        }}
-        onClose={() => setSettingsOpen(false)}
-      />
+        {settingsOpen && (
+          <LazySettingsModal
+            open={settingsOpen}
+            viewContext="classic"
+            accounts={accounts}
+            onSwitchView={(target) => {
+              if (target === 'tg') onNavigateTelegram?.();
+            }}
+            onAccountsChanged={() => {
+              loadOverview();
+              loadMessages(true, 0);
+              void loadAccountGroups();
+            }}
+            onClose={() => {
+              setSettingsOpen(false);
+              void loadAccountGroups();
+            }}
+          />
+        )}
 
-      <TelegramFolderModal
-        open={folderModalOpen}
-        editingFolder={editingFolder}
-        allFolders={customFolders}
-        initialSenderKey={initialFolderSenderKey}
-        accounts={accounts}
-        knownSenders={allKnownSenders}
-        onClose={() => {
-          setFolderModalOpen(false);
-          setEditingFolder(null);
-          setInitialFolderSenderKey('');
-        }}
-        onSave={handleSaveFolder}
-        onReorderFolders={handleReorderFolders}
-        onDelete={handleDeleteFolder}
-      />
+        {folderModalOpen && (
+          <LazyTelegramFolderModal
+            open={folderModalOpen}
+            editingFolder={editingFolder}
+            allFolders={customFolders}
+            initialSenderKey={initialFolderSenderKey}
+            accounts={accounts}
+            knownSenders={allKnownSenders}
+            onClose={() => {
+              setFolderModalOpen(false);
+              setEditingFolder(null);
+              setInitialFolderSenderKey('');
+            }}
+            onSave={handleSaveFolder}
+            onReorderFolders={handleReorderFolders}
+            onDelete={handleDeleteFolder}
+          />
+        )}
 
-      <UpdateModal
-        open={updateModalOpen}
-        onClose={() => setUpdateModalOpen(false)}
-      />
+        {diagnoseMessageId !== null && (
+          <LazyOTPDiagnoseModal
+            messageId={diagnoseMessageId}
+            onClose={() => setDiagnoseMessageId(null)}
+          />
+        )}
 
-      {snoozeModal && (
-        <ActionSnoozePopover
-          open={Boolean(snoozeModal)}
-          messageId={snoozeModal.messageId}
-          messageSubject={snoozeModal.subject}
-          currentSnoozedUntil={snoozeModal.snoozedUntil}
-          currentSnoozeNote={snoozeModal.note}
-          onClose={() => setSnoozeModal(null)}
-          onDone={(res) => {
-            const target = snoozeModal;
-            setSnoozeModal(null);
-            setActionRefreshTick((t) => t + 1);
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === target.messageId
-                  ? {
-                      ...m,
+        {updateModalOpen && (
+          <LazyUpdateModal
+            open={updateModalOpen}
+            onClose={() => setUpdateModalOpen(false)}
+          />
+        )}
+
+        {!IS_LITE_EDITION && LazyActionSnoozePopover && snoozeModal && (
+          <LazyActionSnoozePopover
+            open={Boolean(snoozeModal)}
+            messageId={snoozeModal.messageId}
+            messageSubject={snoozeModal.subject}
+            currentSnoozedUntil={snoozeModal.snoozedUntil}
+            currentSnoozeNote={snoozeModal.note}
+            onClose={() => setSnoozeModal(null)}
+            onDone={(res) => {
+              const target = snoozeModal;
+              setSnoozeModal(null);
+              setActionRefreshTick((t) => t + 1);
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === target.messageId
+                    ? {
+                        ...m,
+                        snoozed_until: res.snoozedUntil,
+                        snooze_note: res.cleared ? '' : res.note,
+                      }
+                    : m
+                )
+              );
+              setDetail((prev) =>
+                prev && prev.id === target.messageId
+                  ? ({
+                      ...prev,
                       snoozed_until: res.snoozedUntil,
                       snooze_note: res.cleared ? '' : res.note,
-                    }
-                  : m
-              )
-            );
-            setDetail((prev) =>
-              prev && prev.id === target.messageId
-                ? ({
-                    ...prev,
-                    snoozed_until: res.snoozedUntil,
-                    snooze_note: res.cleared ? '' : res.note,
-                  } as MessageDetailType)
-                : prev
-            );
-            void loadMessagesRef.current(true, 0, true).catch(() => null);
-            void loadOverview(filterRef.current.selectedAccountId);
-            showSentToast(
-              res.cleared
-                ? tr('已恢复收件', 'Returned to inbox')
-                : tr('已稍后处理', 'Snoozed')
-            );
-          }}
-          onError={(msg) => showSentToast(msg)}
-        />
-      )}
+                    } as MessageDetailType)
+                  : prev
+              );
+              void loadMessagesRef.current(true, 0, true).catch(() => null);
+              void loadOverview(filterRef.current.selectedAccountId);
+              showSentToast(
+                res.cleared
+                  ? tr('已恢复收件', 'Returned to inbox')
+                  : tr('已稍后处理', 'Snoozed')
+              );
+            }}
+            onError={(msg) => showSentToast(msg)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

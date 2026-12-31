@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MailLite OnlyIn · 悬浮接码助手</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f5f5f7;
+        --card: #ffffff;
+        --fg: #1d1d1f;
+        --muted: #6e6e73;
+        --border: rgba(0, 0, 0, 0.1);
+        --accent: #059669;
+        --accent-soft: rgba(5, 150, 105, 0.12);
+        --danger: #dc2626;
+        --amber: #b45309;
+        --amber-soft: rgba(245, 158, 11, 0.16);
+        --input: #f6f6f8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #161618;
+          --card: #1f1f22;
+          --fg: #f5f5f7;
+          --muted: #a1a1a6;
+          --border: rgba(255, 255, 255, 0.12);
+          --accent: #34d399;
+          --accent-soft: rgba(52, 211, 153, 0.16);
+          --danger: #f87171;
+          --amber: #fbbf24;
+          --amber-soft: rgba(251, 191, 36, 0.16);
+          --input: #2a2a2e;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 320px;
+        background: var(--bg);
+        color: var(--fg);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        font-size: 12px;
+      }
+      .wrap {
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .logo {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: var(--accent);
+        color: #fff;
+        font-weight: 800;
+        font-size: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex: none;
+      }
+      .title {
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.2;
+      }
+      .subtitle {
+        font-size: 10px;
+        color: var(--muted);
+        margin-top: 1px;
+      }
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 8px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        max-width: 150px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex: none;
+      }
+      .status-pill.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .status-pill.off {
+        background: rgba(142, 142, 147, 0.16);
+        color: var(--muted);
+      }
+      .status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: currentColor;
+        flex: none;
+      }
+      .scope {
+        margin-top: -4px;
+        padding: 6px 9px;
+        border-radius: 9px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 10.5px;
+        line-height: 1.4;
+        word-break: break-all;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .label {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+      .input {
+        width: 100%;
+        padding: 7px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--input);
+        color: var(--fg);
+        font-size: 11.5px;
+        outline: none;
+      }
+      .input:focus {
+        border-color: var(--accent);
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11px;
+      }
+      .hint {
+        font-size: 10px;
+        color: var(--muted);
+        line-height: 1.45;
+      }
+      .btn {
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: var(--input);
+        color: var(--fg);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .btn:hover {
+        border-color: var(--accent);
+      }
+      .btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .btn.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      .btn.small {
+        width: auto;
+        padding: 4px 10px;
+        font-size: 11px;
+      }
+      .msg {
+        font-size: 10.5px;
+        line-height: 1.45;
+        word-break: break-all;
+        min-height: 0;
+      }
+      .msg.ok {
+        color: var(--accent);
+      }
+      .msg.err {
+        color: var(--danger);
+      }
+      .msg.warn {
+        color: var(--amber);
+      }
+      details.manual summary {
+        font-size: 10.5px;
+        color: var(--muted);
+        cursor: pointer;
+        user-select: none;
+      }
+      .manual-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        margin-top: 6px;
+      }
+      .switch-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        cursor: pointer;
+      }
+      .switch-row strong {
+        display: block;
+        font-size: 11.5px;
+        font-weight: 600;
+      }
+      .switch-row small {
+        display: block;
+        font-size: 10px;
+        color: var(--muted);
+        line-height: 1.4;
+        margin-top: 1px;
+      }
+      .switch-row input[type='checkbox'] {
+        width: 32px;
+        height: 18px;
+        flex: none;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+      .preview {
+        border-radius: 9px;
+        background: var(--input);
+        border: 1px solid var(--border);
+        padding: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .preview-code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 20px;
+        font-weight: 800;
+        letter-spacing: 0.12em;
+        word-break: break-all;
+        user-select: text;
+      }
+      .preview-meta {
+        font-size: 10px;
+        color: var(--muted);
+        line-height: 1.4;
+        word-break: break-all;
+      }
+      .preview-actions {
+        display: flex;
+        justify-content: flex-end;
+      }
+      .footer {
+        font-size: 9.5px;
+        color: var(--muted);
+        text-align: center;
+        line-height: 1.4;
+        padding: 0 2px 2px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="header">
+        <div class="brand">
+          <div class="logo">M</div>
+          <div>
+            <div class="title">MailLite OnlyIn</div>
+            <div class="subtitle">悬浮接码助手 · 零正文子 Bot</div>
+          </div>
+        </div>
+        <div id="statusPill" class="status-pill off">
+          <span class="status-dot"></span>
+          <span id="statusText">未配对</span>
+        </div>
+      </header>
+
+      <div id="scopeRow" class="scope" hidden>
+        <span id="scopeLabel"></span>
+      </div>
+
+      <section class="card">
+        <label class="label" for="pairingInput">一键配对串</label>
+        <input
+          id="pairingInput"
+          class="input mono"
+          type="text"
+          placeholder="mlbot://127.0.0.1:18888#mhb_..."
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div class="hint">
+          从 MailLite Web 端 /tg 子 Bot 绿色令牌区点击「复制扩展配对串」，粘贴到此处即可一键绑定（仅允许本机回环地址）。
+        </div>
+        <details id="manualBox" class="manual">
+          <summary>或手动填写本机地址与 mhb_* 令牌</summary>
+          <div class="manual-grid">
+            <label class="label" for="baseUrlInput">本机地址</label>
+            <input
+              id="baseUrlInput"
+              class="input mono"
+              type="text"
+              placeholder="http://127.0.0.1:18888"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <label class="label" for="tokenInput">子 Bot 令牌</label>
+            <input
+              id="tokenInput"
+              class="input mono"
+              type="password"
+              placeholder="mhb_..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+        </details>
+        <button id="pairBtn" class="btn primary" type="button">配对并测试连通</button>
+        <div id="pairMsg" class="msg"></div>
+      </section>
+
+      <section class="card">
+        <label class="switch-row" for="inlineBadgeToggle">
+          <span>
+            <strong>邮箱框内嵌快捷选号图标</strong>
+            <small>聚焦邮箱输入框时显示 20px 选号入口（默认开）</small>
+          </span>
+          <input id="inlineBadgeToggle" type="checkbox" checked />
+        </label>
+        <label class="switch-row" for="autoFillToggle">
+          <span>
+            <strong>捕获验证码后自动回填</strong>
+            <small>仅当当前页已有可见验证码输入框时自动填入（默认关，安全优先）</small>
+          </span>
+          <input id="autoFillToggle" type="checkbox" />
+        </label>
+      </section>
+
+      <section class="card">
+        <button id="latestBtn" class="btn" type="button">立即获取最新一条鲜码</button>
+        <div id="latestMsg" class="msg"></div>
+        <div id="latestPreview" class="preview" hidden>
+          <div id="latestCode" class="preview-code"></div>
+          <div id="latestMeta" class="preview-meta"></div>
+          <div class="preview-actions">
+            <button id="copyLatestBtn" class="btn small" type="button">一键复制</button>
+          </div>
+        </div>
+      </section>
+
+      <footer class="footer">仅直连本机回环 MailLite OnlyIn 零正文子 Bot · 令牌只保存在本地扩展存储</footer>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

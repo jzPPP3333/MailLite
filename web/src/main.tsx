@@ -1,4 +1,5 @@
 import React, {
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,14 +9,19 @@ import React, {
 import { flushSync } from 'react-dom';
 import ReactDOM from 'react-dom/client';
 import { waapi, type WAAPIAnimation } from 'animejs';
-import { App } from './App';
 import { BootSplashStage } from './components/BootSplashStage';
 import { PrivacyModePill } from './components/PrivacyModePill';
 import { IS_LITE_EDITION } from './edition';
 import { useGlobalPrivacyMaskShortcut } from './hooks/usePrivacyMask';
 import { getCurrentLocale, I18nProvider, useI18n } from './i18n';
 import { initPlatformBridge, onHostNavigate, syncRouteRootClasses } from './platform/bridge';
-import { TelegramApp } from './tg/TelegramApp';
+
+const loadClassicApp = () =>
+  import('./App').then((m) => ({ default: m.App }));
+const loadTelegramApp = () =>
+  import('./tg/TelegramApp').then((m) => ({ default: m.TelegramApp }));
+const LazyApp = React.lazy(loadClassicApp);
+const LazyTelegramApp = React.lazy(loadTelegramApp);
 import {
   buildWorkbenchFallbackPlan,
   buildWorkbenchIrisPlan,
@@ -251,108 +257,116 @@ const RootRouter: React.FC = () => {
       if (prevIsTG === nextIsTG) return;
       isTGRef.current = nextIsTG;
 
-      if (!canRunRichMotion() || document.visibilityState === 'hidden') {
+      const commitSwitch = () => {
+        if (isTGRef.current !== nextIsTG) return;
+
+        if (!canRunRichMotion() || document.visibilityState === 'hidden') {
+          lastOriginRef.current = null;
+          setIsTG(nextIsTG);
+          return;
+        }
+
+        const preferIris = options?.preferIris ?? true;
+        const now = performance.now();
+        const recentOrigin =
+          preferIris &&
+          lastOriginRef.current &&
+          now - lastOriginRef.current.ts <= 650
+            ? lastOriginRef.current
+            : null;
         lastOriginRef.current = null;
-        setIsTG(nextIsTG);
-        return;
-      }
 
-      const preferIris = options?.preferIris ?? true;
-      const now = performance.now();
-      const recentOrigin =
-        preferIris &&
-        lastOriginRef.current &&
-        now - lastOriginRef.current.ts <= 650
-          ? lastOriginRef.current
-          : null;
-      lastOriginRef.current = null;
+        const docWithVT = document as Document & {
+          startViewTransition?: (cb: () => void) => ViewTransitionLike;
+        };
 
-      const docWithVT = document as Document & {
-        startViewTransition?: (cb: () => void) => ViewTransitionLike;
-      };
+        if (typeof docWithVT.startViewTransition === 'function') {
+          const supportsClipCircle =
+            typeof CSS !== 'undefined' &&
+            typeof CSS.supports === 'function' &&
+            CSS.supports('clip-path', 'circle(50% at 50% 50%)');
+          const useIrisReveal = Boolean(recentOrigin && supportsClipCircle);
+          const direction = resolveWorkbenchDirection(nextIsTG);
+          const mySeq = ++vtSeqRef.current;
+          const myAnims: Animation[] = [];
+          // 启动新一轮 ViewTransition 前立即撤销上一轮挂在 documentElement 上的 fill:forwards 伪元素动画，
+          // 防止上一轮 to-classic 的 ::view-transition-old(root) circle(0px) 残留导致下一轮底层旧视图首帧被裁空
+          cancelActiveVTAnimations();
 
-      if (typeof docWithVT.startViewTransition === 'function') {
-        const supportsClipCircle =
-          typeof CSS !== 'undefined' &&
-          typeof CSS.supports === 'function' &&
-          CSS.supports('clip-path', 'circle(50% at 50% 50%)');
-        const useIrisReveal = Boolean(recentOrigin && supportsClipCircle);
-        const direction = resolveWorkbenchDirection(nextIsTG);
-        const mySeq = ++vtSeqRef.current;
-        const myAnims: Animation[] = [];
-        // 启动新一轮 ViewTransition 前立即撤销上一轮挂在 documentElement 上的 fill:forwards 伪元素动画，
-        // 防止上一轮 to-classic 的 ::view-transition-old(root) circle(0px) 残留导致下一轮底层旧视图首帧被裁空
-        cancelActiveVTAnimations();
-
-        try {
-          document.documentElement.setAttribute(
-            'data-mh-workbench-vt',
-            useIrisReveal ? 'iris' : 'fade'
-          );
-          document.documentElement.setAttribute('data-mh-workbench-dir', direction);
-          const vt = docWithVT.startViewTransition(() => {
-            try {
-              flushSync(() => {
+          try {
+            document.documentElement.setAttribute(
+              'data-mh-workbench-vt',
+              useIrisReveal ? 'iris' : 'fade'
+            );
+            document.documentElement.setAttribute('data-mh-workbench-dir', direction);
+            const vt = docWithVT.startViewTransition(() => {
+              try {
+                flushSync(() => {
+                  setIsTG(nextIsTG);
+                });
+              } catch {
                 setIsTG(nextIsTG);
-              });
-            } catch {
-              setIsTG(nextIsTG);
-            }
-          });
-
-          if (useIrisReveal && recentOrigin && vt.ready) {
-            const plan = buildWorkbenchIrisPlan({
-              nextIsTG,
-              originX: recentOrigin.x,
-              originY: recentOrigin.y,
-              viewportWidth: window.innerWidth || 1440,
-              viewportHeight: window.innerHeight || 900,
+              }
             });
-            const readyPromise = vt.ready;
+
+            if (useIrisReveal && recentOrigin && vt.ready) {
+              const plan = buildWorkbenchIrisPlan({
+                nextIsTG,
+                originX: recentOrigin.x,
+                originY: recentOrigin.y,
+                viewportWidth: window.innerWidth || 1440,
+                viewportHeight: window.innerHeight || 900,
+              });
+              const readyPromise = vt.ready;
+              void (async () => {
+                try {
+                  await readyPromise;
+                  if (mySeq !== vtSeqRef.current) return;
+                  for (const layer of plan.layers) {
+                    const anim = document.documentElement.animate(layer.keyframes, {
+                      duration: layer.durationMs,
+                      delay: layer.delayMs ?? 0,
+                      easing: layer.easing,
+                      fill: 'forwards',
+                      pseudoElement: layer.pseudoElement,
+                    });
+                    myAnims.push(anim);
+                    vtAnimsRef.current.push(anim);
+                  }
+                } catch {
+                  // 旧过渡在就绪前被新切换中断时安全忽略
+                }
+              })();
+            }
+
             void (async () => {
               try {
-                await readyPromise;
-                if (mySeq !== vtSeqRef.current) return;
-                for (const layer of plan.layers) {
-                  const anim = document.documentElement.animate(layer.keyframes, {
-                    duration: layer.durationMs,
-                    delay: layer.delayMs ?? 0,
-                    easing: layer.easing,
-                    fill: 'forwards',
-                    pseudoElement: layer.pseudoElement,
-                  });
-                  myAnims.push(anim);
-                  vtAnimsRef.current.push(anim);
-                }
+                await vt.finished;
               } catch {
-                // 旧过渡在就绪前被新切换中断时安全忽略
+                // 快速连点跳过旧 ViewTransition 时会产生预期内的 AbortError，静默吸收避免未捕获拒绝报错
+              } finally {
+                cancelActiveVTAnimations(myAnims);
+                if (mySeq === vtSeqRef.current) {
+                  scheduleWorkbenchVtAttrCleanup(mySeq);
+                }
               }
             })();
-          }
-
-          void (async () => {
-            try {
-              await vt.finished;
-            } catch {
-              // 快速连点跳过旧 ViewTransition 时会产生预期内的 AbortError，静默吸收避免未捕获拒绝报错
-            } finally {
-              cancelActiveVTAnimations(myAnims);
-              if (mySeq === vtSeqRef.current) {
-                scheduleWorkbenchVtAttrCleanup(mySeq);
-              }
+            return;
+          } catch {
+            cancelActiveVTAnimations(myAnims);
+            if (mySeq === vtSeqRef.current) {
+              scheduleWorkbenchVtAttrCleanup(mySeq);
             }
-          })();
-          return;
-        } catch {
-          cancelActiveVTAnimations(myAnims);
-          if (mySeq === vtSeqRef.current) {
-            scheduleWorkbenchVtAttrCleanup(mySeq);
           }
         }
-      }
 
-      setIsTG(nextIsTG);
-      setFallbackSwitchSeq((s) => s + 1);
+        setIsTG(nextIsTG);
+        setFallbackSwitchSeq((s) => s + 1);
+      };
+
+      // 先预加载目标视图懒加载分片，再提交切换与 ViewTransition，保证零白屏闪烁
+      const preload = nextIsTG ? loadTelegramApp() : loadClassicApp();
+      void preload.then(commitSwitch, commitSwitch);
     },
     [cancelActiveVTAnimations, scheduleWorkbenchVtAttrCleanup]
   );
@@ -556,14 +570,16 @@ const RootRouter: React.FC = () => {
         data-mh-workbench-active={isTG ? 'tg' : 'classic'}
         className="relative z-20 h-dvh w-screen"
       >
-        {isTG ? (
-          <TelegramApp key="wb-tg" onNavigateClassic={() => navigateTo('/')} />
-        ) : (
-          <App
-            key="wb-classic"
-            onNavigateTelegram={(query?: string) => navigateTo('/tg', query || '')}
-          />
-        )}
+        <Suspense fallback={null}>
+          {isTG ? (
+            <LazyTelegramApp key="wb-tg" onNavigateClassic={() => navigateTo('/')} />
+          ) : (
+            <LazyApp
+              key="wb-classic"
+              onNavigateTelegram={(query?: string) => navigateTo('/tg', query || '')}
+            />
+          )}
+        </Suspense>
       </div>
 
       <PrivacyModePill />

@@ -55,7 +55,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	case "unread":
 		where = append(where, "m.is_read = 0")
 	case "otp":
-		where = append(where, "m.otp_code != ''")
+		where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
 	case "otp_all":
 		where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
 	case "otp_fresh":
@@ -737,9 +737,9 @@ func (s *Store) MarkOTPRead(accountID int64) ([]MessageFlagTarget, error) {
 	var rows *sql.Rows
 	var err error
 	if accountID > 0 {
-		rows, err = s.readDB.Query(`SELECT id FROM messages WHERE account_id = ? AND is_deleted = 0 AND is_read = 0 AND otp_code != ''`, accountID)
+		rows, err = s.readDB.Query(`SELECT id FROM messages WHERE account_id = ? AND is_deleted = 0 AND is_read = 0 AND (otp_code != '' OR verify_url != '')`, accountID)
 	} else {
-		rows, err = s.readDB.Query(`SELECT m.id FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.is_deleted = 0 AND m.is_read = 0 AND m.otp_code != '' AND a.exclude_from_unified = 0`)
+		rows, err = s.readDB.Query(`SELECT m.id FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.is_deleted = 0 AND m.is_read = 0 AND (m.otp_code != '' OR m.verify_url != '') AND a.exclude_from_unified = 0`)
 	}
 	if err != nil {
 		return nil, err
@@ -781,11 +781,14 @@ func (s *Store) QueryAutomationMessagesAfter(toEmail, senderKw string, since tim
 		where = append(where, "m.id > ?")
 		args = append(args, afterID)
 	}
+	exactTo := ""
 	if to := strings.ToLower(strings.TrimSpace(toEmail)); to != "" {
 		if at := strings.IndexByte(to, '@'); at > 0 && at < len(to)-1 && !strings.ContainsAny(to, " %*,;<>") {
-			// 完整邮箱地址按独立收件项边界精确匹配（INSTR 无通配符歧义，杜绝 1@d.com 误命中 21@d.com 串码）
-			where = append(where, "(LOWER(a.email) = ? OR INSTR(',' || REPLACE(REPLACE(REPLACE(REPLACE(LOWER(m.to_address), '<', ','), '>', ','), ';', ','), ' ', '') || ',', ',' || ? || ',') > 0)")
-			args = append(args, to, to)
+			// 完整邮箱地址：SQL 层先用宽松子串粗筛候选（避免 1sub@x 挤掉 sub@x），Go 层再按独立收件项边界精确匹配；
+			// 粗筛命中不等于精确命中，必须按游标分批向后扫描直至凑齐 limit 或扫完，不能用固定上限截断导致真目标被假阳性饿死。
+			exactTo = to
+			where = append(where, "(LOWER(a.email) = ? OR LOWER(m.to_address) LIKE ?)")
+			args = append(args, to, "%"+to+"%")
 		} else {
 			like := "%" + to + "%"
 			where = append(where, "(LOWER(a.email) LIKE ? OR LOWER(m.to_address) LIKE ?)")
@@ -808,29 +811,109 @@ func (s *Store) QueryAutomationMessagesAfter(toEmail, senderKw string, since tim
 		where = append(where, "m.is_read = 0")
 	}
 
-	args = append(args, limit)
-	sqlStr := fmt.Sprintf(`
-		SELECT %s
-		FROM messages m
-		JOIN accounts a ON a.id = m.account_id
-		WHERE %s
-		ORDER BY m.received_at DESC, m.id DESC
-		LIMIT ?
-	`, messageSummaryColumns("m", "a"), strings.Join(where, " AND "))
-
-	rows, err := s.readDB.Query(sqlStr, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make([]MessageSummary, 0)
-	for rows.Next() {
-		item, err := scanMessageSummary(rows)
+	if exactTo == "" {
+		queryArgs := append(append([]any(nil), args...), limit)
+		sqlStr := fmt.Sprintf(`
+			SELECT %s
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s
+			ORDER BY m.received_at DESC, m.id DESC
+			LIMIT ?
+		`, messageSummaryColumns("m", "a"), strings.Join(where, " AND "))
+		rows, err := s.readDB.Query(sqlStr, queryArgs...)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, item)
+		defer rows.Close()
+		out := make([]MessageSummary, 0, limit)
+		for rows.Next() {
+			item, err := scanMessageSummary(rows)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, item)
+		}
+		return out, rows.Err()
 	}
-	return out, rows.Err()
+
+	const (
+		automationExactBatchSize = 200
+		automationExactScanCap   = 5000
+	)
+	out := make([]MessageSummary, 0, limit)
+	scanned := 0
+	var cursorTime time.Time
+	var cursorID int64
+	hasCursor := false
+	for len(out) < limit && scanned < automationExactScanCap {
+		batchWhere := append([]string(nil), where...)
+		batchArgs := append([]any(nil), args...)
+		if hasCursor {
+			batchWhere = append(batchWhere, "(m.received_at < ? OR (m.received_at = ? AND m.id < ?))")
+			batchArgs = append(batchArgs, cursorTime.UTC(), cursorTime.UTC(), cursorID)
+		}
+		batchSize := automationExactBatchSize
+		if remain := automationExactScanCap - scanned; batchSize > remain {
+			batchSize = remain
+		}
+		batchArgs = append(batchArgs, batchSize)
+		sqlStr := fmt.Sprintf(`
+			SELECT %s
+			FROM messages m
+			JOIN accounts a ON a.id = m.account_id
+			WHERE %s
+			ORDER BY m.received_at DESC, m.id DESC
+			LIMIT ?
+		`, messageSummaryColumns("m", "a"), strings.Join(batchWhere, " AND "))
+		rows, err := s.readDB.Query(sqlStr, batchArgs...)
+		if err != nil {
+			return nil, err
+		}
+		inBatch := 0
+		for rows.Next() {
+			item, err := scanMessageSummary(rows)
+			if err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			inBatch++
+			scanned++
+			cursorTime = item.ReceivedAt
+			cursorID = item.ID
+			hasCursor = true
+			if !automationMessageMatchesExactRecipient(item, exactTo) {
+				if scanned >= automationExactScanCap {
+					break
+				}
+				continue
+			}
+			out = append(out, item)
+			if len(out) >= limit || scanned >= automationExactScanCap {
+				break
+			}
+		}
+		rowsErr := rows.Err()
+		_ = rows.Close()
+		if rowsErr != nil {
+			return nil, rowsErr
+		}
+		if inBatch < batchSize || len(out) >= limit || scanned >= automationExactScanCap {
+			break
+		}
+	}
+	return out, nil
+}
+
+// automationMessageMatchesExactRecipient 校验候选邮件是否真正投递给完整邮箱地址（账号地址或独立收件项精确相等）
+func automationMessageMatchesExactRecipient(item MessageSummary, exactTo string) bool {
+	if strings.EqualFold(strings.TrimSpace(item.AccountEmail), exactTo) {
+		return true
+	}
+	for _, rec := range parseHeaderRecipientEmails(item.ToAddress) {
+		if strings.EqualFold(rec, exactTo) {
+			return true
+		}
+	}
+	return false
 }

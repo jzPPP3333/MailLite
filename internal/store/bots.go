@@ -594,11 +594,20 @@ func matchMessageRecipientForBot(allowedTargets, toHeader, accountEmail, queryTo
 	}
 
 	// 若邮件所属底层邮箱账号自身不在子 Bot 白名单内（如主人的独立私人邮箱）：
-	// 当 To 包含 >= 2 个不同地址且并非全部地址均命中白名单时（例如并列发往 owner@private.example, anything@shop.example），必须拒绝放行；
-	// 正常外部单一目标 Catch-All 转发（To 仅含单一 reg01@shop.example 转发投递进 master@gmail.example）len(candidates) == 1，保持 100% 正常放行。
-	if strings.TrimSpace(accountEmail) != "" && !IsEmailAllowedByTargets(allowedTargets, accountEmail) {
-		if len(candidates) >= 2 {
-			for _, c := range candidates {
+	// 当 To 包含 >= 2 个外部并列收件人（排除终跳汇聚主号自身）且并非全部外部地址均命中白名单时，必须拒绝放行；
+	// 正常外部单一目标 Catch-All 转发（To 仅含单一 reg01@shop.example 转发投递进 master@gmail.example，即使主汇聚号不在白名单内），
+	// externalCands 长度仅为 1，保持 100% 正常放行。
+	acctNorm := normalizeRecipientQueryFilter(accountEmail)
+	if acctNorm != "" && !IsEmailAllowedByTargets(allowedTargets, acctNorm) {
+		// 仅当主汇聚号作为 To 末尾的终跳收件人出现时才将其从并列收件人中剥离，
+		// 防止 "owner@private.example, anything@shop.example" 这类账号自身排在首位的跨账号连坐绕过。
+		terminalMaster := len(candidates) > 1 && normalizeRecipientQueryFilter(candidates[len(candidates)-1]) == acctNorm
+		externalCands := candidates
+		if terminalMaster {
+			externalCands = candidates[:len(candidates)-1]
+		}
+		if len(externalCands) >= 2 {
+			for _, c := range externalCands {
 				if !IsEmailAllowedByTargets(allowedTargets, c) {
 					return "", false
 				}

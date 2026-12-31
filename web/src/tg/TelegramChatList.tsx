@@ -421,20 +421,23 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
     }
   });
 
-  const actionTotalCount =
-    (actionBotCounts?.tasks_open ?? 0) +
-    Math.max(
-      actionBotCounts?.upcoming_events ?? 0,
-      actionBotCounts?.upcoming_meetings ?? 0
-    ) +
-    (actionBotCounts?.snoozed ?? 0);
-  const showActionQuickBot = shouldShowActionBotInPinnedStrip({
-    viewingArchived,
-    activeFolderId,
-    folder,
-    actionTotalCount,
-    accountsCount: accounts.length,
-  });
+  const actionTotalCount = IS_LITE_EDITION
+    ? 0
+    : (actionBotCounts?.tasks_open ?? 0) +
+      Math.max(
+        actionBotCounts?.upcoming_events ?? 0,
+        actionBotCounts?.upcoming_meetings ?? 0
+      ) +
+      (actionBotCounts?.snoozed ?? 0);
+  const showActionQuickBot =
+    !IS_LITE_EDITION &&
+    shouldShowActionBotInPinnedStrip({
+      viewingArchived,
+      activeFolderId,
+      folder,
+      actionTotalCount,
+      accountsCount: accounts.length,
+    });
   const collapsedSceneKey = Object.keys(collapsedScenes)
     .filter((k) => collapsedScenes[k])
     .sort()
@@ -1126,6 +1129,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
   };
 
   const showFeedbackBot =
+    !IS_LITE_EDITION &&
     accounts.length > 0 &&
     !shouldHideFeedbackBotForOfficialSelf(accounts, accountScopeId);
   const feedbackSenderThread = useMemo(
@@ -1259,19 +1263,25 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
 
   const actionBotPlacement = useMemo(
     () =>
-      resolveActionBotListPlacement({
-        viewMode,
-        viewingArchived,
-        activeFolderId,
-        folder,
-        groupSortMode,
-        searchQuery,
-        manualStripShowingActionBot,
-        desktopCollapsed,
-        accountsCount: accounts.length,
-        actionBotPinned,
-        actionTotalCount,
-      }),
+      IS_LITE_EDITION
+        ? {
+            showInPinnedDock: false,
+            showInMainList: false,
+            insertBeforeIndex: -1,
+          }
+        : resolveActionBotListPlacement({
+            viewMode,
+            viewingArchived,
+            activeFolderId,
+            folder,
+            groupSortMode,
+            searchQuery,
+            manualStripShowingActionBot,
+            desktopCollapsed,
+            accountsCount: accounts.length,
+            actionBotPinned,
+            actionTotalCount,
+          }),
     [
       viewMode,
       viewingArchived,
@@ -3495,7 +3505,7 @@ export const TelegramChatList: React.FC<TelegramChatListProps> = ({
         />
       )}
 
-      {actionCtxMenu && onToggleActionBotPinned && (
+      {!IS_LITE_EDITION && actionCtxMenu && onToggleActionBotPinned && (
         <TelegramActionBotContextMenu
           ctxMenu={actionCtxMenu}
           isPinned={actionBotPinned}

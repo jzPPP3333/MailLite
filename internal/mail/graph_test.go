@@ -625,6 +625,7 @@ func TestGraphFolderMailboxMapping(t *testing.T) {
 
 func TestGraphFetchAttachmentOnDemandAndQueueFlagUpdate(t *testing.T) {
 	st, mgr, _ := setupMailOAuthTestEnv(t)
+	mgr.SetStrictReadonly(false)
 	acc := newGraphTestAccount(t, st)
 
 	payloadBytes := bytes.Repeat([]byte("G1234567"), 64*1024) // 512 KiB

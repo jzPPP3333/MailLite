@@ -1456,7 +1456,7 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 		case "spam":
 			where = append(where, sqlSpamCondition("m"))
 		case "otp":
-			where = append(where, "m.otp_code != ''")
+			where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
 		case "starred":
 			where = append(where, "m.is_starred = 1")
 		case "unread":
@@ -1469,7 +1469,7 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 		case "sent":
 			where = append(where, "m.direction = 'outbound'")
 		case "otp":
-			where = append(where, "m.otp_code != ''")
+			where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
 		case "starred":
 			where = append(where, "m.is_starred = 1")
 		case "unread":
@@ -1482,7 +1482,7 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 		case "spam":
 			where = append(where, sqlSpamCondition("m"))
 		case "otp":
-			where = append(where, "m.otp_code != ''")
+			where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
 		case "starred":
 			where = append(where, "m.is_starred = 1")
 		case "unread":
@@ -2301,7 +2301,7 @@ func buildOverviewCountsByAccountSQL(accountID int64) (string, []any) {
 		SELECT
 			COALESCE(SUM(CASE WHEN %[1]s THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN (m.otp_code != '' OR m.verify_url != '') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN m.is_starred = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN m.direction = 'outbound' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN %[2]s THEN 1 ELSE 0 END), 0),

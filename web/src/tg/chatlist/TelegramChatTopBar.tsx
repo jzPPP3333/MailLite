@@ -9,17 +9,20 @@ import React, {
 } from 'react';
 import {
   AlertCircle, Archive, ArrowLeft, ArrowUpDown, Check, CheckCheck, CheckSquare, Clock,
-  Columns3, EyeOff, Folder, FolderPlus, Inbox, KeyRound, Keyboard, Layers, LayoutGrid,
+  Columns3, Copy, EyeOff, Folder, FolderPlus, Inbox, KeyRound, Keyboard, Layers, LayoutGrid,
   Link2, ListChecks, Mail, Moon, PanelLeft, PanelLeftOpen, Plus, Radio, RefreshCw, Search,
   Settings, SlidersHorizontal, Sparkles, SquarePen, Star, Sun, Trash2, X,
 } from 'lucide-react';
 import {
+  api,
   copyText,
   type Account, type ArchivedSummary, type OTPBotSummary,
   type OverviewCounts, type TGCategoryCounts, type TGCustomFolder,
   type TGListGroupSortMode,
 } from '../../api/client';
 import { getProviderDotColor } from '../../components/ProviderBadge';
+import { MailAliasPopover } from '../../components/OTPWaitingRadarBar';
+import { startOTPRadar } from '../../utils/otpRadarBus';
 import { UpdateModal } from '../../components/UpdateModal';
 import { IS_LITE_EDITION } from '../../edition';
 import { usePrivacyMask } from '../../hooks/usePrivacyMask';
@@ -83,6 +86,7 @@ interface TelegramChatTopBarProps {
   archived: ArchivedSummary;
   accountScopeId: number;
   accounts: Account[];
+  accountGroups?: Record<string, string>;
   counts: OverviewCounts;
   triageBadgeCount: number;
   searchQuery: string;
@@ -139,7 +143,7 @@ interface TelegramChatTopBarProps {
 export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo((props) => {
   const {
     viewMode, categoryCounts, folder, customFolders, activeFolderId,
-    groupSortMode, viewingArchived, archived, accountScopeId, accounts, counts,
+    groupSortMode, viewingArchived, archived, accountScopeId, accounts, accountGroups, counts,
     triageBadgeCount, searchQuery, searchError = null, searchTotal = 0, searchLoading = false, searchInputRef, syncingAll, sseConnected,
     themeMode, resolvedTheme, canShowPinnedStrip = false, pinnedStripCollapsed = true,
     pinnedStripToggleTitle, otpBot, pinnedPreviewDots, desktopCollapsed = false,
@@ -166,17 +170,74 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   const [mailboxQuery, setMailboxQuery] = useState('');
   const normalizedMailboxQuery = mailboxQuery.trim().toLowerCase();
   const showMailboxFilter = accounts.length >= 8;
-  const filteredMailboxAccounts = normalizedMailboxQuery
-    ? accounts.filter((acc) => {
-        const haystack = [acc.email, acc.display_name, acc.group_name, acc.provider];
-        return haystack.some((field) =>
-          (field || '').toLowerCase().includes(normalizedMailboxQuery)
-        );
-      })
-    : accounts;
   useEffect(() => {
     if (!mailboxMenuOpen) setMailboxQuery('');
   }, [mailboxMenuOpen]);
+  const [localAccountGroups, setLocalAccountGroups] = useState<Record<string, string>>({});
+  const [selectedMailboxGroup, setSelectedMailboxGroup] = useState<string>('all');
+
+  useEffect(() => {
+    if (accountGroups) return;
+    let cancelled = false;
+    const loadGroups = () => {
+      api
+        .getSettings()
+        .then((res) => {
+          if (!cancelled) setLocalAccountGroups(res.settings.account_groups || {});
+        })
+        .catch(() => {});
+    };
+    loadGroups();
+    const onChanged = () => loadGroups();
+    window.addEventListener('mh:account-groups-changed', onChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('mh:account-groups-changed', onChanged);
+    };
+  }, [accountGroups]);
+
+  const effectiveAccountGroups = accountGroups ?? localAccountGroups;
+  const mailboxGroupNames = React.useMemo(() => {
+    const seen: string[] = [];
+    for (const acc of accounts) {
+      const g = (effectiveAccountGroups[String(acc.id)] || '').trim();
+      if (g && !seen.includes(g)) seen.push(g);
+    }
+    return seen;
+  }, [accounts, effectiveAccountGroups]);
+  const hasUngroupedMailboxes = React.useMemo(
+    () => accounts.some((acc) => !(effectiveAccountGroups[String(acc.id)] || '').trim()),
+    [accounts, effectiveAccountGroups]
+  );
+  const hasAnyMailboxGroup = mailboxGroupNames.length > 0;
+  const mailboxGroupKeys = React.useMemo(() => {
+    const keys = ['all', ...mailboxGroupNames];
+    if (hasUngroupedMailboxes) keys.push('__ungrouped__');
+    return keys;
+  }, [mailboxGroupNames, hasUngroupedMailboxes]);
+  // 分组被清空/重命名后旧选择回退到“全部”，避免邮箱切换条空白且没有激活芯片
+  const effectiveMailboxGroup = mailboxGroupKeys.includes(selectedMailboxGroup)
+    ? selectedMailboxGroup
+    : 'all';
+  const filteredMailboxAccounts = React.useMemo(() => {
+    let list = accounts;
+    if (hasAnyMailboxGroup && effectiveMailboxGroup !== 'all') {
+      if (effectiveMailboxGroup === '__ungrouped__') {
+        list = list.filter((acc) => !(effectiveAccountGroups[String(acc.id)] || '').trim());
+      } else {
+        list = list.filter(
+          (acc) => (effectiveAccountGroups[String(acc.id)] || '').trim() === effectiveMailboxGroup
+        );
+      }
+    }
+    if (!normalizedMailboxQuery) return list;
+    return list.filter((acc) => {
+      const haystack = [acc.email, acc.display_name, acc.group_name, acc.provider];
+      return haystack.some((field) =>
+        (field || '').toLowerCase().includes(normalizedMailboxQuery)
+      );
+    });
+  }, [accounts, effectiveAccountGroups, hasAnyMailboxGroup, effectiveMailboxGroup, normalizedMailboxQuery]);
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [tgLocalSearch, setTgLocalSearch] = useState(searchQuery);
@@ -244,6 +305,55 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   const [otpNowMs, setOtpNowMs] = useState<number>(() => Date.now());
   const prevOtpMsgIdRef = useRef<number>(otpBot?.last_message_id || 0);
   const otpCopyDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copiedMailboxId, setCopiedMailboxId] = useState<number | null>(null);
+  const copiedMailboxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [aliasPopover, setAliasPopover] = useState<{
+    account: Account;
+    rect: DOMRect;
+  } | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copiedMailboxTimerRef.current) {
+        clearTimeout(copiedMailboxTimerRef.current);
+      }
+    },
+    []
+  );
+
+  const handleCopyMailboxAndRadar = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      e.stopPropagation();
+      e.preventDefault();
+      void copyText(acc.email);
+      startOTPRadar({
+        accountId: acc.id,
+        targetAddress: acc.email,
+        accountEmail: acc.email,
+      });
+      setCopiedMailboxId(acc.id);
+      if (copiedMailboxTimerRef.current) {
+        clearTimeout(copiedMailboxTimerRef.current);
+      }
+      copiedMailboxTimerRef.current = setTimeout(() => {
+        setCopiedMailboxId((prev) => (prev === acc.id ? null : prev));
+        copiedMailboxTimerRef.current = null;
+      }, 1600);
+    },
+    []
+  );
+
+  const handleToggleAliasPopover = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      setAliasPopover((prev) =>
+        prev?.account.id === acc.id ? null : { account: acc, rect }
+      );
+    },
+    []
+  );
 
   const persistDismissedOtpId = useCallback((id: number) => {
     setDismissedOtpId(id);
@@ -1882,6 +1992,37 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                     </button>
                   </div>
 
+                  {hasAnyMailboxGroup && (
+                    <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
+                      {[
+                        { key: 'all', label: tr('全部', 'All') },
+                        ...mailboxGroupNames.map((g) => ({ key: g, label: g })),
+                        ...(hasUngroupedMailboxes
+                          ? [{ key: '__ungrouped__', label: tr('未分组', 'Ungrouped') }]
+                          : []),
+                      ].map((chip) => {
+                        const active = effectiveMailboxGroup === chip.key;
+                        return (
+                          <button
+                            key={chip.key}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedMailboxGroup(chip.key);
+                            }}
+                            className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-tg-accent text-white border-tg-accent'
+                                : 'bg-black/[0.04] dark:bg-white/[0.07] text-[#6e6e73] dark:text-tg-muted border-black/[0.06] dark:border-white/[0.08]'
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <div
                     ref={mailboxTrack.trackRef}
                     onMouseLeave={mailboxTrack.handleTrackMouseLeave}
@@ -2064,6 +2205,42 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                                 {acc.unread_count > 99 ? '99+' : acc.unread_count}
                               </button>
                             )}
+                            <button
+                              type="button"
+                              data-alias-popover-anchor={acc.id}
+                              onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
+                              title={tr(
+                                '一键复制邮箱地址并开启接码待命',
+                                'Copy email & watch for OTP'
+                              )}
+                              aria-label={tr(
+                                '一键复制邮箱并开启接码待命',
+                                'Copy email & watch for OTP'
+                              )}
+                              className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                            >
+                              {copiedMailboxId === acc.id ? (
+                                <Check className="w-3 h-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              data-alias-popover-anchor={acc.id}
+                              onClick={(e) => handleToggleAliasPopover(e, acc)}
+                              title={tr(
+                                '生成子地址并开启接码待命',
+                                'Generate sub-address & watch for OTP'
+                              )}
+                              aria-label={tr(
+                                '生成子地址并开启接码待命',
+                                'Generate sub-address & watch for OTP'
+                              )}
+                              className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
                             {onEditAccount && !isErr && (
                               <button
                                 type="button"
@@ -2248,6 +2425,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                   </button>
                 )}
 
+                {!IS_LITE_EDITION && (
                 <a
                   href="/"
                   data-tg-classic-entry="1"
@@ -2273,6 +2451,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                 >
                   <Columns3 className="w-[13px] h-[13px] shrink-0 stroke-[1.85] transition-transform duration-150 group-hover/classic:scale-[1.06]" />
                 </a>
+                )}
 
                 {hasPinnedIsland && (
               <button
@@ -2392,6 +2571,18 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
       )}
         </div>
       </div>
+
+      {aliasPopover && (
+        <MailAliasPopover
+          account={aliasPopover.account}
+          anchorRect={aliasPopover.rect}
+          onClose={() => setAliasPopover(null)}
+          onStarted={() => {
+            setAliasPopover(null);
+            setMailboxMenuOpen(false);
+          }}
+        />
+      )}
 
       {!onOpenUpdates && (
         <UpdateModal open={updateModalOpen} onClose={() => setUpdateModalOpen(false)} />

@@ -178,6 +178,35 @@ func TestExtractTTLJapaneseAndChineseTimestampNoFalsePositive(t *testing.T) {
 	}
 }
 
+func TestExtractTTLMultilingual(t *testing.T) {
+	cases := []struct {
+		name    string
+		text    string
+		wantTTL int
+	}{
+		{name: "Korean 10분 이내", text: "요청하신 인증번호: 482910 입니다. 10분 이내에 입력해 주세요.", wantTTL: 600},
+		{name: "Korean 유효시간 5분", text: "인증번호 482910 유효시간 5분", wantTTL: 300},
+		{name: "Korean 5분 동안 유효", text: "인증번호 482910은 5분 동안 유효합니다.", wantTTL: 300},
+		{name: "French valable 15 minutes", text: "Votre code est 482910. Valable 15 minutes.", wantTTL: 900},
+		{name: "French expire dans 10 minutes", text: "Le code 482910 expire dans 10 minutes.", wantTTL: 600},
+		{name: "French valable 1 heure", text: "Code 482910 valable 1 heure.", wantTTL: 3600},
+		{name: "German gültig für 10 Minuten", text: "Ihr Code 482910 ist gültig für 10 Minuten.", wantTTL: 600},
+		{name: "German läuft in 15 Minuten ab", text: "Der Code 482910 läuft in 15 Minuten ab.", wantTTL: 900},
+		{name: "German gültig für 2 Stunden", text: "Code 482910 gültig für 2 Stunden.", wantTTL: 7200},
+		{name: "Spanish válido por 10 minutos", text: "Su código 482910 es válido por 10 minutos.", wantTTL: 600},
+		{name: "Spanish expira en 15 minutos", text: "El código 482910 expira en 15 minutos.", wantTTL: 900},
+		{name: "Spanish válido por 120 segundos", text: "Código 482910 válido por 120 segundos.", wantTTL: 120},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExtractTTLSeconds("Verification code", tc.text, "")
+			if got != tc.wantTTL {
+				t.Fatalf("ExtractTTLSeconds(%q) = %d, want %d", tc.text, got, tc.wantTTL)
+			}
+		})
+	}
+}
+
 func TestInferPlatformAndDomainUTF8Safe(t *testing.T) {
 	cases := []struct {
 		from     string

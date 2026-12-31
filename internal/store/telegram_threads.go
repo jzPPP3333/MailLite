@@ -536,8 +536,8 @@ func (s *Store) scanSenderThreads(
 				%s AS sender_key,
 				COUNT(*) AS total_count,
 				COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
-				COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
-				COALESCE(SUM(CASE WHEN m.otp_code != '' AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_count,
+				COALESCE(SUM(CASE WHEN (m.otp_code != '' OR m.verify_url != '') THEN 1 ELSE 0 END), 0) AS otp_count,
+				COALESCE(SUM(CASE WHEN (m.otp_code != '' OR m.verify_url != '') AND m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_otp_count,
 				COALESCE(SUM(CASE WHEN m.verify_url != '' THEN 1 ELSE 0 END), 0) AS verify_count,
 				COALESCE(SUM(CASE WHEN m.direction = 'outbound' THEN 1 ELSE 0 END), 0) AS outbound_count,
 				COALESCE(SUM(CASE WHEN m.is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
@@ -936,7 +936,7 @@ func (s *Store) GetTGTriagePlan(accountID int64) (TGTriagePlan, error) {
 		SELECT m.id, m.received_at
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
-		WHERE m.is_deleted = 0 AND m.is_read = 0 AND m.otp_code != ''
+		WHERE m.is_deleted = 0 AND m.is_read = 0 AND (m.otp_code != '' OR m.verify_url != '')
 	`
 	var args []any
 	if accountID > 0 {
@@ -1036,7 +1036,7 @@ func (s *Store) ListChannelThreads(filter, search string) ([]ChannelThread, erro
 				m.account_id,
 				COUNT(*) AS total_count,
 				COALESCE(SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
-				COALESCE(SUM(CASE WHEN m.otp_code != '' THEN 1 ELSE 0 END), 0) AS otp_count,
+				COALESCE(SUM(CASE WHEN (m.otp_code != '' OR m.verify_url != '') THEN 1 ELSE 0 END), 0) AS otp_count,
 				COALESCE(SUM(CASE WHEN m.is_starred = 1 THEN 1 ELSE 0 END), 0) AS starred_count,
 				MAX(printf('%%s|%%020d', COALESCE(m.received_at, ''), m.id)) AS latest_key
 			FROM messages m

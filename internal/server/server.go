@@ -390,17 +390,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 
-		// 沙箱 iframe（opaque origin 无 Cookie）内的短期 HMAC 签名图片代理由 handleProxyImage 独立验签与校验过期
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/messages/") && strings.HasSuffix(r.URL.Path, "/proxy-image") {
-			q := r.URL.Query()
-			if q.Get("u") != "" && q.Get("exp") != "" && q.Get("sig") != "" {
-				s.mux.ServeHTTP(w, r)
+		// 外部自动化接码只读接口与零正文子 Bot 隔离舱接口先过统一网络守卫，再走独立请求头令牌校验
+		if isTokenAPIPath(r.URL.Path) {
+			if !s.allowTokenAPIRequest(w, r) {
 				return
 			}
-		}
-
-		// 外部自动化接码只读接口与零正文子 Bot 隔离舱接口走独立的 Bearer / Query Token 校验
-		if strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/api/bot/v1/") {
 			s.mux.ServeHTTP(w, r)
 			return
 		}
@@ -517,6 +511,40 @@ func (s *Server) hasValidAuthCookie(r *http.Request, cfg store.SystemSettings) b
 	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(expected)) == 1
 }
 
+func isTokenAPIPath(path string) bool {
+	return strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, "/api/bot/v1/")
+}
+
+// allowTokenAPIRequest 对 /api/v1/* 与 /api/bot/v1/* 执行唯一网络授权边界：
+// 仅允许直连回环（合法 Host）或 AllowLAN=true 的非回环直连；反代转发头与 Tailscale 对端一律 403。
+func (s *Server) allowTokenAPIRequest(w http.ResponseWriter, r *http.Request) bool {
+	if hasProxyForwardHeaders(r) || isTailscalePeer(r) {
+		writeError(w, http.StatusForbidden, "令牌 API 仅允许直连访问，禁止经由反向代理或 Tailscale 网关")
+		return false
+	}
+	if isLoopbackRequest(r) {
+		if !isAllowedLoopbackHost(r.Host) {
+			writeError(w, http.StatusForbidden, "非法 Host 请求头，拒绝访问令牌 API")
+			return false
+		}
+		return true
+	}
+	if s.store == nil {
+		writeError(w, http.StatusForbidden, "当前网络不允许访问令牌 API")
+		return false
+	}
+	cfg, err := s.store.GetSettings()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "读取安全配置失败，拒绝访问")
+		return false
+	}
+	if !cfg.AllowLAN {
+		writeError(w, http.StatusForbidden, "当前网络不允许访问令牌 API，请先在管理端开启允许局域网访问")
+		return false
+	}
+	return true
+}
+
 var cloudflareEdgeNets = mustParseCIDRs([]string{
 	// Cloudflare IPv4 边缘网段 (https://www.cloudflare.com/ips-v4)
 	"173.245.48.0/20",
@@ -542,6 +570,11 @@ var cloudflareEdgeNets = mustParseCIDRs([]string{
 	"2405:8100::/32",
 	"2a06:98c0::/29",
 	"2c0f:f248::/32",
+})
+
+var tailscaleIPv6Nets = mustParseCIDRs([]string{
+	// Tailscale 默认 IPv6 ULA 前缀
+	"fd7a:115c:a1e0::/48",
 })
 
 func mustParseCIDRs(cidrs []string) []*net.IPNet {
@@ -693,7 +726,15 @@ func isTailscaleIP(ip net.IP) bool {
 	}
 	ip4 := ip.To4()
 	// Tailscale WireGuard CGNAT 专用内网段 100.64.0.0/10
-	return ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+	if ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+		return true
+	}
+	for _, network := range tailscaleIPv6Nets {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func isTailscalePeer(r *http.Request) bool {
@@ -1112,6 +1153,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/system/version", s.handleSystemVersion)
 	s.mux.HandleFunc("GET /api/system/diagnostics/log", s.handleSystemDiagnosticsLog)
 	s.mux.HandleFunc("POST /api/system/power-mode", s.handleSetPowerMode)
+	s.mux.HandleFunc("GET /api/system/sync-stats", s.handleSystemSyncStats)
 	s.mux.HandleFunc("GET /api/system/update/config", s.handleGetUpdateConfig)
 	s.mux.HandleFunc("PUT /api/system/update/config", s.handleSaveUpdateConfig)
 	s.mux.HandleFunc("POST /api/system/update/check", s.handleCheckUpdate)
@@ -1125,6 +1167,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/accounts/batch", s.handleBatchImportAccounts)
 	s.mux.HandleFunc("GET /api/accounts/backup/guard", s.handleBackupGuard)
 	s.mux.HandleFunc("POST /api/accounts/backup/export", s.handleExportAccountsBackup)
+	s.mux.HandleFunc("POST /api/accounts/backup/export-plaintext", s.handleExportAccountsPlaintext)
 	s.mux.HandleFunc("POST /api/accounts/backup/import", s.handleImportAccountsBackup)
 	s.mux.HandleFunc("POST /api/accounts/test", s.handleTestAccount)
 	s.mux.HandleFunc("POST /api/accounts/batch-test", s.handleBatchTestAccounts)
@@ -1137,6 +1180,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/accounts/{id}/identities/{identId}", s.handleUpdateAccountIdentity)
 	s.mux.HandleFunc("DELETE /api/accounts/{id}/identities/{identId}", s.handleDeleteAccountIdentity)
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync", s.handleSyncAccount)
+	s.mux.HandleFunc("POST /api/accounts/{id}/otp-burst", s.handleAccountOTPBurst)
 	s.mux.HandleFunc("POST /api/accounts/{id}/sync-full", s.handleFullSyncAccount)
 	s.mux.HandleFunc("POST /api/accounts/sync-all", s.handleSyncAll)
 	s.mux.HandleFunc("POST /api/oauth/outlook/start", s.handleStartOutlookOAuth)
@@ -1155,6 +1199,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/messages/unsubscribe-batch", s.handleUnsubscribeBatch)
 	s.mux.HandleFunc("POST /api/messages/{id}/unsubscribe", s.handleUnsubscribeMessage)
 	s.mux.HandleFunc("GET /api/messages/{id}", s.handleGetMessage)
+	s.mux.HandleFunc("GET /api/messages/{id}/otp-diagnose", s.handleDiagnoseMessageOTP)
 	s.mux.HandleFunc("GET /api/messages/{id}/html", s.handleGetMessageHTML)
 	s.mux.HandleFunc("GET /api/messages/{id}/raw", s.handleExportMessageEML)
 	s.mux.HandleFunc("POST /api/messages/batch-eml", s.handleBatchExportMessagesEML)

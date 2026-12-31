@@ -26,6 +26,7 @@ import {
   Clock,
   ListTodo,
   CalendarPlus,
+  Filter,
 } from 'lucide-react';
 import {
   api,
@@ -62,9 +63,11 @@ import {
 } from '../utils/mailActionLink';
 import { isOfficialFeedbackEmail } from '../utils/officialFeedback';
 import {
+  extractDistinctRecipientTarget,
   extractEmailAddresses,
   resolveMailRouteDisplay,
 } from '../utils/mailRouteDisplay';
+import { computeOTPFreshness } from '../utils/aliasGenerator';
 import {
   detectMailTargetLang,
   isStaleSameLangTranslation,
@@ -136,6 +139,8 @@ interface MessageDetailProps {
   contactMessageCount?: number;
   /** 列表已有邮件、空态仅为自动选中前的瞬时占位时，跳过空态重动画初始化 */
   moodMotionDeferred?: boolean;
+  onDiagnoseOTP?: (msgId: number) => void;
+  onFilterByAddress?: (address: string) => void;
 }
 
 export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
@@ -167,6 +172,8 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   onChangeDetailViewMode,
   contactMessageCount,
   moodMotionDeferred = false,
+  onDiagnoseOTP,
+  onFilterByAddress,
 }) => {
   const { isEn, tr } = useI18n();
   const hostApp = useIsHostApp();
@@ -183,6 +190,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const viewMode: 'html' | 'text' = bodyMode === 'plain' ? 'text' : 'html';
   const [copiedOTP, setCopiedOTP] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
+  const [copiedSubaddress, setCopiedSubaddress] = useState(false);
   const [forceLightMail, setForceLightMail] = useState(false);
   const [trackedResolvedTheme, setTrackedResolvedTheme] =
     useState<ResolvedTheme>(resolvedTheme);
@@ -296,6 +304,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
       setTransRev(0);
       setCopiedOTP(false);
       setCopiedVerify(false);
+      setCopiedSubaddress(false);
       setMoreMenuOpen(false);
       setPreviewTarget(null);
     }
@@ -445,15 +454,39 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
 
   if (!activeMail) {
     return (
-      <main className={`${islandShellCls} flex flex-col items-center text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
+      <main className={`${islandShellCls} flex flex-col items-center ${IS_LITE_EDITION ? 'justify-center' : ''} text-slate-400 dark:text-tg-faint select-none h-full px-6 text-center relative`}>
         <div className="hidden md:block absolute inset-x-0 top-0 h-14 z-20 desktop-drag-region" />
-        <EmptyStageMood
-          variant="classic"
-          unreadCount={unreadCount}
-          accountCount={accountCount}
-          onOpenPalette={onOpenPalette}
-          motionDeferred={moodMotionDeferred}
-        />
+        {IS_LITE_EDITION ? (
+          <div className="relative z-10 flex flex-col items-center gap-2 max-w-xs">
+            <div className="w-11 h-11 rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] flex items-center justify-center text-slate-400 dark:text-tg-muted">
+              <MailOpen className="w-5 h-5" />
+            </div>
+            <p className="text-sm font-medium text-slate-600 dark:text-tg-text">
+              {accountCount === 0
+                ? tr('尚未添加邮箱', 'No mailboxes yet')
+                : (unreadCount ?? 0) > 0
+                ? tr(`还有 ${unreadCount ?? 0} 封未读邮件`, `${unreadCount ?? 0} unread emails`)
+                : tr('选择一封邮件查看详情', 'Select an email to read')}
+            </p>
+            {onOpenPalette && (
+              <button
+                type="button"
+                onClick={onOpenPalette}
+                className="mt-1 px-2.5 py-1 rounded-lg bg-black/[0.045] hover:bg-black/[0.08] dark:bg-white/[0.06] dark:hover:bg-white/[0.11] text-[11px] font-medium text-slate-500 dark:text-tg-muted transition-colors cursor-pointer"
+              >
+                {tr('按 ⌘K 搜索或切换视图', 'Press ⌘K to search or switch view')}
+              </button>
+            )}
+          </div>
+        ) : (
+          <EmptyStageMood
+            variant="classic"
+            unreadCount={unreadCount}
+            accountCount={accountCount}
+            onOpenPalette={onOpenPalette}
+            motionDeferred={moodMotionDeferred}
+          />
+        )}
       </main>
     );
   }
@@ -462,9 +495,28 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
     ? detail.attachments.filter((a) => !a.is_inline)
     : [];
   const effectiveMailDark = resolvedTheme === 'dark' && !forceLightMail;
+  const effectiveRemoteImageMode = IS_LITE_EDITION ? 'strict' : remoteImageMode;
+  const effectiveAllowRemoteImages = !IS_LITE_EDITION && allowRemoteImages;
   const showReplyAllItem = Boolean(
     !IS_LITE_EDITION && detail && canMessageReplyAll(detail, { accounts })
   );
+  const distinctSubaddress = extractDistinctRecipientTarget(
+    activeMail.account_email,
+    activeMail.to_address
+  );
+  const otpFreshness = activeMail.otp_code
+    ? computeOTPFreshness(activeMail.received_at, activeMail.otp_ttl_sec)
+    : null;
+  const handleCopySubaddress = async (
+    e: React.MouseEvent<HTMLButtonElement>
+  ) => {
+    e.stopPropagation();
+    if (!distinctSubaddress) return;
+    triggerMicroFeedback(e.currentTarget, 'check');
+    await copyText(distinctSubaddress);
+    setCopiedSubaddress(true);
+    window.setTimeout(() => setCopiedSubaddress(false), 1800);
+  };
 
   const handleCopyCode = async (e: React.MouseEvent<HTMLElement>) => {
     if (!activeMail.otp_code) return;
@@ -547,13 +599,13 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
           translatedMode: showTranslated ? transMode : 'off',
           transRev,
           dark: effectiveMailDark,
-          allowRemoteImages,
+          allowRemoteImages: effectiveAllowRemoteImages,
           hostApp,
         });
-        if (remoteImageMode === 'strict') return base;
+        if (effectiveRemoteImageMode === 'strict') return base;
         // remote_img 支持 strict/smart/always/proxy；独立代理邮箱通过 proxy 走同源后端代拉取
         const sep = base.includes('?') ? '&' : '?';
-        return `${base}${sep}remote_img=${remoteImageMode}`;
+        return `${base}${sep}remote_img=${effectiveRemoteImageMode}`;
       })()
     : '';
 
@@ -866,7 +918,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 )}
 
                 {/* 行动快捷：稍后处理 (H) / 转为待办 (T) / 加入日程 */}
-                {detail && (onOpenSnooze || onConvertToTask || onAddToCalendar) && (
+                {!IS_LITE_EDITION && detail && (onOpenSnooze || onConvertToTask || onAddToCalendar) && (
                   <>
                     <div className="space-y-0.5">
                       {onOpenSnooze && (
@@ -926,7 +978,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 )}
 
                 {/* RFC 8058 一键退订：仅可信 DKIM pass 才可点击，非 pass 明确提示且不给绕过 */}
-                {detail && oneClickUnsubscribeEndpoint && (
+                {!IS_LITE_EDITION && detail && oneClickUnsubscribeEndpoint && (
                   <div className="space-y-1">
                     <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
                     {detail.dkim_status === 'pass' ? (
@@ -1098,93 +1150,97 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   )}
                 </div>
 
-                {/* 隐私图片开关与全局默认策略 */}
-                <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
-                <div className="space-y-1">
-                  {isCustomProxyAccount ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRemoteImageMode((m) => (m === 'proxy' ? 'strict' : 'proxy'))
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        {remoteImageMode === 'proxy' ? (
-                          <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
-                        ) : (
-                          <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
-                        )}
-                        <span>
-                          {remoteImageMode === 'proxy'
-                            ? tr('重新屏蔽外链图片', 'Block external images again')
-                            : tr('经账号代理加载图片', 'Load images via account proxy')}
-                        </span>
-                      </span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRemoteImageMode((m) => (m === 'strict' ? 'always' : 'strict'))
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        {allowRemoteImages ? (
-                          <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
-                        ) : (
-                          <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
-                        )}
-                        <span>
-                          {allowRemoteImages
-                            ? tr('屏蔽本封外链图片', 'Block images in this mail')
-                            : tr('显示本封外链图片', 'Show images in this mail')}
-                        </span>
-                      </span>
-                    </button>
-                  )}
-                  <div className="px-1.5 pt-1 space-y-1">
-                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-tg-subtle px-1">
-                      {tr('默认外链图片策略', 'Default image policy')}
+                {/* 隐私图片开关与全局默认策略（OnlyIn 极简版强制零外图，隐藏开关） */}
+                {!IS_LITE_EDITION && (
+                  <>
+                    <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                    <div className="space-y-1">
+                      {isCustomProxyAccount ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRemoteImageMode((m) => (m === 'proxy' ? 'strict' : 'proxy'))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            {remoteImageMode === 'proxy' ? (
+                              <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                            ) : (
+                              <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                            )}
+                            <span>
+                              {remoteImageMode === 'proxy'
+                                ? tr('重新屏蔽外链图片', 'Block external images again')
+                                : tr('经账号代理加载图片', 'Load images via account proxy')}
+                            </span>
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRemoteImageMode((m) => (m === 'strict' ? 'always' : 'strict'))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            {allowRemoteImages ? (
+                              <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                            ) : (
+                              <ImageIcon className="w-3.5 h-3.5 text-tg-accent dark:text-tg-accent-soft" />
+                            )}
+                            <span>
+                              {allowRemoteImages
+                                ? tr('屏蔽本封外链图片', 'Block images in this mail')
+                                : tr('显示本封外链图片', 'Show images in this mail')}
+                            </span>
+                          </span>
+                        </button>
+                      )}
+                      <div className="px-1.5 pt-1 space-y-1">
+                        <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 dark:text-tg-subtle px-1">
+                          {tr('默认外链图片策略', 'Default image policy')}
+                        </div>
+                        <div
+                          role="group"
+                          aria-label={tr('默认外链图片策略', 'Default image policy')}
+                          className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/[0.08]"
+                        >
+                          {(
+                            [
+                              ['strict', tr('严格全拦', 'Strict')],
+                              ['smart', tr('智能拦追踪', 'Smart')],
+                              ['always', tr('始终显示', 'Always')],
+                            ] as Array<[RemoteImagePolicy, string]>
+                          ).map(([policyKey, label]) => {
+                            const active = remoteImagePolicy === policyKey;
+                            return (
+                              <button
+                                key={policyKey}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => {
+                                  setRemoteImagePolicy(policyKey);
+                                  if (!isCustomProxyAccount) {
+                                    setRemoteImageMode(policyKey);
+                                  }
+                                }}
+                                className={`py-1 px-1 rounded-lg text-[10.5px] font-medium transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
+                                    : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
-                    <div
-                      role="group"
-                      aria-label={tr('默认外链图片策略', 'Default image policy')}
-                      className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-white/[0.08]"
-                    >
-                      {(
-                        [
-                          ['strict', tr('严格全拦', 'Strict')],
-                          ['smart', tr('智能拦追踪', 'Smart')],
-                          ['always', tr('始终显示', 'Always')],
-                        ] as Array<[RemoteImagePolicy, string]>
-                      ).map(([policyKey, label]) => {
-                        const active = remoteImagePolicy === policyKey;
-                        return (
-                          <button
-                            key={policyKey}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() => {
-                              setRemoteImagePolicy(policyKey);
-                              if (!isCustomProxyAccount) {
-                                setRemoteImageMode(policyKey);
-                              }
-                            }}
-                            className={`py-1 px-1 rounded-lg text-[10.5px] font-medium transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-white dark:bg-tg-elevated-alt text-slate-900 dark:text-white shadow-2xs'
-                                : 'text-slate-500 dark:text-tg-muted hover:text-slate-900 dark:hover:text-white'
-                            }`}
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
+                  </>
+                )}
 
                 {/* 附件图片高度快捷调节（小 / 中 / 大，双向同步系统设置滑块） */}
                 <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
@@ -1280,6 +1336,28 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                   </>
                 )}
 
+                {/* 诊断提码规则 */}
+                {onDiagnoseOTP && (
+                  <>
+                    <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        onDiagnoseOTP(activeMail.id);
+                      }}
+                      title={tr(
+                        '查看本封邮件的提码规则诊断详情',
+                        'Inspect OTP extraction diagnosis for this message'
+                      )}
+                      className="w-full px-2.5 py-1.5 rounded-xl hover:bg-black/[0.06] dark:hover:bg-white/[0.09] flex items-center gap-2 font-medium text-slate-700 dark:text-tg-text transition-colors cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>{tr('诊断提码规则', 'Diagnose OTP extraction')}</span>
+                    </button>
+                  </>
+                )}
+
                 {/* 底部通用基本功：导出 .eml 原信 */}
                 <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
                 <a
@@ -1313,8 +1391,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
             : isOutboundDetail
             ? activeMail.to_address
             : activeMail.from_name;
-        const hasRemoteImagesForHint =
-          Boolean(detail?.has_remote_images) || mediaStats.externalTotal > 0;
+        const hasRemoteImagesForHint = IS_LITE_EDITION
+          ? Boolean(detail?.has_remote_images)
+          : Boolean(detail?.has_remote_images) || mediaStats.externalTotal > 0;
         const showRemoteImgHint = Boolean(
           detail && viewMode === 'html' && hasRemoteImagesForHint
         );
@@ -1497,6 +1576,42 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                         )}
                       </span>
                     )}
+                    {distinctSubaddress && !isOutboundDetail && (
+                      <span className="inline-flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          data-privacy="identity"
+                          onClick={handleCopySubaddress}
+                          title={tr(
+                            `点击复制子地址 ${distinctSubaddress}`,
+                            `Click to copy sub-address ${distinctSubaddress}`
+                          )}
+                          className="inline-flex items-center gap-1 max-w-[240px] px-1.5 py-0.5 rounded-[5px] bg-emerald-500/10 hover:bg-emerald-500/18 border border-emerald-500/20 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer"
+                        >
+                          <span className="opacity-70">→</span>
+                          <span className="truncate">{distinctSubaddress}</span>
+                          {copiedSubaddress ? (
+                            <Check className="w-2.5 h-2.5 shrink-0" />
+                          ) : (
+                            <Copy className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                          )}
+                        </button>
+                        {onFilterByAddress && (
+                          <button
+                            type="button"
+                            onClick={() => onFilterByAddress(distinctSubaddress)}
+                            title={tr(
+                              '筛选该子地址的邮件',
+                              'Filter emails to this sub-address'
+                            )}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[10.5px] text-slate-500 dark:text-tg-muted transition-colors cursor-pointer"
+                          >
+                            <Filter className="w-2.5 h-2.5" />
+                            <span>{tr('筛选', 'Filter')}</span>
+                          </button>
+                        )}
+                      </span>
+                    )}
                     {routeDisplay.detail.outboundViaAccountNote && (
                       <span
                         data-privacy="identity"
@@ -1595,13 +1710,35 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     </span>
                     <span
                       data-privacy="otp"
-                      className="font-mono text-[15px] tracking-[0.08em] font-bold"
+                      className={`font-mono text-[15px] tracking-[0.08em] font-bold ${
+                        otpFreshness?.fresh === false
+                          ? 'text-slate-400 dark:text-slate-500'
+                          : ''
+                      }`}
                     >
                       {formatOtpDisplayCode(activeMail.otp_code)}
                     </span>
+                    {otpFreshness?.fresh ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                        <span>{isEn ? otpFreshness.labelEn : otpFreshness.labelZh}</span>
+                      </span>
+                    ) : otpFreshness ? (
+                      <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                        {isEn ? otpFreshness.labelEn : otpFreshness.labelZh}
+                      </span>
+                    ) : null}
                     <button
                       type="button"
                       onClick={handleCopyCode}
+                      title={
+                        otpFreshness?.fresh
+                          ? tr('复制验证码', 'Copy code')
+                          : tr(
+                              '该验证码可能已过期 · 点击仍可复制',
+                              'This code may have expired · Click to copy anyway'
+                            )
+                      }
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white hover:bg-[#FCFBF9] dark:bg-[#312F29] dark:hover:bg-[#3A3730] border border-black/[0.09] dark:border-white/[0.12] shadow-[0_1px_1.5px_rgba(24,24,27,0.05)] text-[#272623] dark:text-[#F2F1ED] text-[11px] font-medium transition-colors cursor-pointer"
                     >
                       {copiedOTP ? (
@@ -1659,7 +1796,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 {showRemoteImgHint && (
                   <div className="ml-auto inline-flex items-center gap-1.5 text-[11.3px] text-slate-500 dark:text-tg-muted">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    {isCustomProxyAccount ? (
+                    {IS_LITE_EDITION ? (
+                      <span>{tr('已阻断远程图片', 'Remote images blocked')}</span>
+                    ) : isCustomProxyAccount ? (
                       remoteImageMode === 'proxy' ? (
                         <>
                           <span>
@@ -1772,14 +1911,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
       })()}
 
       {/* 正文顶部行动状态横幅：稍后处理 / 关联待办 / 关联日程与会议 */}
-      <MessageActionBanner
-        messageId={activeMail?.id ?? null}
-        snoozedUntil={(activeMail as MessageSummary | null)?.snoozed_until}
-        snoozeNote={(activeMail as MessageSummary | null)?.snooze_note}
-        refreshTick={actionRefreshTick}
-        onOpenSnooze={onOpenSnooze}
-        onClearSnooze={onClearSnooze}
-      />
+      {!IS_LITE_EDITION && (
+        <MessageActionBanner
+          messageId={activeMail?.id ?? null}
+          snoozedUntil={(activeMail as MessageSummary | null)?.snoozed_until}
+          snoozeNote={(activeMail as MessageSummary | null)?.snooze_note}
+          refreshTick={actionRefreshTick}
+          onOpenSnooze={onOpenSnooze}
+          onClearSnooze={onClearSnooze}
+        />
+      )}
 
       {/* 悬浮精装信纸 / 经典三岛正文区 */}
       <div
@@ -1822,7 +1963,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 <MailSandboxFrame
                   frameKey={`${detail.id}-${showTranslated ? transMode : 'orig'}-${transRev}-${
                     effectiveMailDark ? 'dark' : 'light'
-                  }-${remoteImageMode}-${hostApp ? 'host1' : 'host0'}`}
+                  }-${effectiveRemoteImageMode}-${hostApp ? 'host1' : 'host0'}`}
                   contentIdentity={String(detail.id)}
                   title={`message-${detail.id}`}
                   src={iframeSrc}
@@ -1859,9 +2000,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                       variant="rich"
                       attachments={detail.attachments}
                       resolvedTheme="light"
-                      allowRemoteImages={allowRemoteImages}
-                      remoteImageMode={remoteImageMode}
-                      onRemoteMediaStats={handleRemoteMediaStats}
+                      allowRemoteImages={effectiveAllowRemoteImages}
+                      remoteImageMode={effectiveRemoteImageMode}
+                      onRemoteMediaStats={IS_LITE_EDITION ? undefined : handleRemoteMediaStats}
                       collapsible={false}
                     />
                   </div>
@@ -1872,9 +2013,9 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     variant="rich"
                     attachments={detail.attachments}
                     resolvedTheme={resolvedTheme}
-                    allowRemoteImages={allowRemoteImages}
-                    remoteImageMode={remoteImageMode}
-                    onRemoteMediaStats={handleRemoteMediaStats}
+                    allowRemoteImages={effectiveAllowRemoteImages}
+                    remoteImageMode={effectiveRemoteImageMode}
+                    onRemoteMediaStats={IS_LITE_EDITION ? undefined : handleRemoteMediaStats}
                     collapsible={false}
                   />
                 )

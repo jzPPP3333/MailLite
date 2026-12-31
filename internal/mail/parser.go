@@ -271,18 +271,7 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header, extraRec
 			out.FromAddress = rawFrom
 		}
 	}
-	if toList, err := hdr.AddressList("To"); err == nil && len(toList) > 0 {
-		addrs := make([]string, 0, len(toList))
-		for _, addr := range toList {
-			if addr.Address != "" {
-				addrs = append(addrs, strings.TrimSpace(addr.Address))
-			}
-		}
-		out.ToAddress = strings.Join(addrs, ", ")
-	}
-	if out.ToAddress == "" {
-		out.ToAddress = extractFallbackRecipient(hdr)
-	}
+	out.ToAddress = resolveRecipientHeaderAddresses(hdr, extraRecipientHints...)
 	out.CcAddress = extractUniqueHeaderEmails(hdr, "Cc")
 	out.ReplyTo = extractUniqueHeaderEmails(hdr, "Reply-To")
 	out.InReplyTo = NormalizeMessageIDHeader(hdr.Values("In-Reply-To")...)
@@ -304,6 +293,133 @@ func populateMessageHeaderFields(out *ParsedMessage, hdr gomail.Header, extraRec
 }
 
 const maxReferencesTokens = 25
+
+var reReceivedForRecipient = regexp.MustCompile(`(?i)\bfor\s+<?\s*([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\s*>?`)
+
+// extractHeaderEmails 提取指定头（支持多同名头）中的全部有效邮箱，优先标准地址列表解析，失败时回退解码正则提取
+func extractHeaderEmails(hdr gomail.Header, key string) []string {
+	vals := hdr.Values(key)
+	if len(vals) == 0 {
+		return nil
+	}
+	var addrs []string
+	for _, v := range vals {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		parsed := false
+		if list, err := gomail.ParseAddressList(v); err == nil {
+			for _, addr := range list {
+				if a := strings.TrimSpace(addr.Address); a != "" {
+					addrs = append(addrs, a)
+					parsed = true
+				}
+			}
+		}
+		if !parsed {
+			decoded := decodeFallbackHeader(v)
+			for _, m := range reFallbackHeaderEmail.FindAllString(decoded, -1) {
+				if a := strings.TrimSpace(m); a != "" {
+					addrs = append(addrs, a)
+				}
+			}
+		}
+	}
+	return addrs
+}
+
+// isMailingListHeader 判断邮件是否带邮件列表特征头，列表广播的 Received "for <list@...>" 不代表邮箱账号的真实子地址
+func isMailingListHeader(hdr gomail.Header) bool {
+	if strings.TrimSpace(hdr.Get("List-Id")) != "" ||
+		strings.TrimSpace(hdr.Get("List-Unsubscribe")) != "" ||
+		strings.TrimSpace(hdr.Get("X-Mailing-List")) != "" {
+		return true
+	}
+	prec := strings.ToLower(strings.TrimSpace(hdr.Get("Precedence")))
+	return prec == "bulk" || prec == "list" || prec == "junk"
+}
+
+func extractReceivedForRecipients(hdr gomail.Header) []string {
+	if isMailingListHeader(hdr) {
+		return nil
+	}
+	vals := hdr.Values("Received")
+	if len(vals) == 0 {
+		return nil
+	}
+	var addrs []string
+	for _, v := range vals {
+		for _, m := range reReceivedForRecipient.FindAllStringSubmatch(v, -1) {
+			if len(m) > 1 {
+				if a := strings.TrimSpace(m[1]); a != "" {
+					addrs = append(addrs, a)
+				}
+			}
+		}
+	}
+	return addrs
+}
+
+func extractRecipientAccountHint(hints []string) string {
+	for _, h := range hints {
+		if m := reFallbackHeaderEmail.FindString(h); m != "" {
+			return strings.ToLower(strings.TrimSpace(m))
+		}
+	}
+	return ""
+}
+
+// joinRecipientAddrsAfterTerminalStrip 合并标准 To 与信封投递地址：当存在非终跳主号的有效地址时剥离信封头中等于主号的项，
+// 保留标准 To 显式声明的主号以及整封信仅含主号时的唯一收件地址。
+func joinRecipientAddrsAfterTerminalStrip(primaryAddrs, envelopeAddrs []string, accountHint string) string {
+	hasOther := false
+	if accountHint != "" {
+		for _, a := range primaryAddrs {
+			if strings.ToLower(strings.TrimSpace(a)) != accountHint {
+				hasOther = true
+				break
+			}
+		}
+		if !hasOther {
+			for _, a := range envelopeAddrs {
+				if strings.ToLower(strings.TrimSpace(a)) != accountHint {
+					hasOther = true
+					break
+				}
+			}
+		}
+	} else {
+		hasOther = len(primaryAddrs) > 0 || len(envelopeAddrs) > 0
+	}
+
+	merged := make([]string, 0, len(primaryAddrs)+len(envelopeAddrs))
+	merged = append(merged, primaryAddrs...)
+	for _, a := range envelopeAddrs {
+		if hasOther && accountHint != "" && strings.ToLower(strings.TrimSpace(a)) == accountHint {
+			continue
+		}
+		merged = append(merged, a)
+	}
+	return strings.Join(dedupeEmailsPreserveCase(merged), ", ")
+}
+
+func resolveRecipientHeaderAddresses(hdr gomail.Header, extraRecipientHints ...string) string {
+	primaryAddrs := extractHeaderEmails(hdr, "To")
+	envelopeAddrs := make([]string, 0, 8)
+	for _, key := range []string{"X-Original-To", "Envelope-To", "X-Forwarded-To", "Delivered-To"} {
+		envelopeAddrs = append(envelopeAddrs, extractHeaderEmails(hdr, key)...)
+	}
+	envelopeAddrs = append(envelopeAddrs, extractReceivedForRecipients(hdr)...)
+
+	accountHint := extractRecipientAccountHint(extraRecipientHints)
+	if accountHint == "" {
+		// 未显式提供底层账号时，将终跳 Delivered-To 视为主号，保持 Catch-All 场景下只保留子别名的历史语义
+		if delivered := extractHeaderEmails(hdr, "Delivered-To"); len(delivered) > 0 {
+			accountHint = strings.ToLower(strings.TrimSpace(delivered[0]))
+		}
+	}
+	return joinRecipientAddrsAfterTerminalStrip(primaryAddrs, envelopeAddrs, accountHint)
+}
 
 func dedupeEmailsPreserveCase(matches []string) []string {
 	if len(matches) == 0 {
@@ -1912,6 +2028,8 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte, extraRecipie
 		}
 		unfolded = append(unfolded, line)
 	}
+	var primaryAddrs, envelopeAddrs, deliveredAddrs, receivedAddrs []string
+	listMessage := false
 	for _, line := range unfolded {
 		colon := strings.IndexByte(line, ':')
 		if colon <= 0 {
@@ -1938,21 +2056,47 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte, extraRecipie
 			if rawTo == "" {
 				rawTo = v
 			}
-		case "delivered-to":
-			if rawDeliveredTo == "" {
-				rawDeliveredTo = v
+			dec := decodeFallbackHeader(v)
+			primaryAddrs = append(primaryAddrs, reFallbackHeaderEmail.FindAllString(dec, -1)...)
+		case "x-original-to", "envelope-to", "x-forwarded-to", "delivered-to":
+			switch k {
+			case "delivered-to":
+				if rawDeliveredTo == "" {
+					rawDeliveredTo = v
+				}
+			case "envelope-to":
+				if rawEnvelopeTo == "" {
+					rawEnvelopeTo = v
+				}
+			case "x-forwarded-to":
+				if rawXForwardedTo == "" {
+					rawXForwardedTo = v
+				}
+			case "x-original-to":
+				if rawXOriginalTo == "" {
+					rawXOriginalTo = v
+				}
 			}
-		case "envelope-to":
-			if rawEnvelopeTo == "" {
-				rawEnvelopeTo = v
+			dec := decodeFallbackHeader(v)
+			matches := reFallbackHeaderEmail.FindAllString(dec, -1)
+			envelopeAddrs = append(envelopeAddrs, matches...)
+			if k == "delivered-to" {
+				deliveredAddrs = append(deliveredAddrs, matches...)
 			}
-		case "x-forwarded-to":
-			if rawXForwardedTo == "" {
-				rawXForwardedTo = v
+		case "list-id", "x-mailing-list":
+			listMessage = true
+		case "precedence":
+			prec := strings.ToLower(strings.TrimSpace(v))
+			if prec == "bulk" || prec == "list" || prec == "junk" {
+				listMessage = true
 			}
-		case "x-original-to":
-			if rawXOriginalTo == "" {
-				rawXOriginalTo = v
+		case "received":
+			for _, m := range reReceivedForRecipient.FindAllStringSubmatch(v, -1) {
+				if len(m) > 1 {
+					if a := strings.TrimSpace(m[1]); a != "" {
+						receivedAddrs = append(receivedAddrs, a)
+					}
+				}
 			}
 		case "cc":
 			if out.CcAddress == "" {
@@ -1995,6 +2139,7 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte, extraRecipie
 				}
 			}
 		case "list-unsubscribe":
+			listMessage = true
 			if out.ListUnsubscribe == "" {
 				out.ListUnsubscribe = v
 			}
@@ -2010,10 +2155,16 @@ func populateLooseHeaderLines(out *ParsedMessage, rawHeader []byte, extraRecipie
 	if out.DeliveredTo == "" {
 		out.DeliveredTo = extractTrustedDeliveredToFromRawValues(extraRecipientHints, rawDeliveredTo, rawEnvelopeTo, rawXForwardedTo, rawXOriginalTo)
 	}
-	if out.ToAddress == "" && rawTo != "" {
-		dec := decodeFallbackHeader(rawTo)
-		if matches := dedupeEmailsPreserveCase(reFallbackHeaderEmail.FindAllString(dec, -1)); len(matches) > 0 {
-			out.ToAddress = strings.Join(matches, ", ")
+	if !listMessage {
+		envelopeAddrs = append(envelopeAddrs, receivedAddrs...)
+	}
+	if len(primaryAddrs) > 0 || len(envelopeAddrs) > 0 {
+		accountHint := extractRecipientAccountHint(extraRecipientHints)
+		if accountHint == "" && len(deliveredAddrs) > 0 {
+			accountHint = strings.ToLower(strings.TrimSpace(deliveredAddrs[0]))
+		}
+		if merged := joinRecipientAddrsAfterTerminalStrip(primaryAddrs, envelopeAddrs, accountHint); merged != "" {
+			out.ToAddress = merged
 		}
 	}
 	if out.ToAddress == "" {
