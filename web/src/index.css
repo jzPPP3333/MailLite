@@ -2137,6 +2137,18 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   overflow: hidden;
 }
 
+/* 展开态专属纵向块级提示/分组标题：桌面端收起为窄轨时同步收起垂直高度，消除透明占位空缺 */
+.tg-list-full-row-wrap {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.tg-list-full-row-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .tg-row-rail-badge,
 .tg-row-rail-pin {
   opacity: 0;
@@ -2335,6 +2347,14 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
     pointer-events: none;
   }
 
+  .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"]) .tg-list-full-row-wrap {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+
   .tg-left-pane-shell[data-collapsed="1"]:not([data-morph-scrub="1"])
     .tg-pane-list-track {
     transform: translate3d(
@@ -2448,7 +2468,8 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   .tg-left-pane-shell[data-motion-ready="1"] .tg-subbar-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid,
-  .tg-left-pane-shell[data-motion-ready="1"] .tg-otp-list-row-wrap {
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-otp-list-row-wrap,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-row-wrap {
     transition:
       grid-template-rows 0.28s cubic-bezier(0.32, 0.72, 0, 1),
       opacity 0.2s ease;
@@ -2561,6 +2582,7 @@ html[data-mh-pane-resizing="1"] .tg-inspector-floating-drawer {
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-pane-list-track,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-row-detail-col,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-list-full-only,
+  .tg-left-pane-shell[data-morph-scrub="1"] .tg-list-full-row-wrap,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-row-rail-badge,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-row-rail-pin,
   .tg-left-pane-shell[data-morph-scrub="1"] .tg-chat-row[data-tg-selected="1"],
@@ -3879,6 +3901,8 @@ html[data-mh-pane-resizing="1"] .classic-nav-sticky-surface {
   .tg-left-pane-shell[data-motion-ready="1"] .tg-subbar-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-otp-collapse-grid,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-rail-bottom-dock-grid,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-otp-list-row-wrap,
+  .tg-left-pane-shell[data-motion-ready="1"] .tg-list-full-row-wrap,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-pane-list-track,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-fold-chevron-wrap,
   .tg-left-pane-shell[data-motion-ready="1"] .tg-pinned-tray-card,
