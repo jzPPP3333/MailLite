@@ -202,8 +202,11 @@ jobs:
       - name: Attach OnlyIn Desktop Packages to GitHub Release (latest=false)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           SEMVER="${RELEASE_TAG#onlyin-}"
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             if ! gh release create "$RELEASE_TAG" \
@@ -214,11 +217,19 @@ jobs:
               gh release view "$RELEASE_TAG" >/dev/null 2>&1
             fi
           fi
-          gh release upload "$RELEASE_TAG" \
-            desktop-artifacts/*.dmg \
-            desktop-artifacts/*.exe \
-            desktop-artifacts/*.zip \
-            desktop-artifacts/*.deb \
-            desktop-artifacts/*.tar.gz \
-            desktop-artifacts/SHA256SUMS-desktop.txt \
-            --clobber
+          FILES=(
+            desktop-artifacts/*.dmg
+            desktop-artifacts/*.exe
+            desktop-artifacts/*.zip
+            desktop-artifacts/*.deb
+            desktop-artifacts/*.tar.gz
+            desktop-artifacts/SHA256SUMS-desktop.txt
+          )
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber; then
+              exit 0
+            fi
+            echo "gh release upload failed (attempt ${attempt}/3), retrying..." >&2
+            sleep $((attempt * 3))
+          done
+          exit 1
