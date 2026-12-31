@@ -1,4 +1,4 @@
-.PHONY: all web web-lite build build-full build-lite build-both reload reload-app preview preview-stop seed-demo ui-perf-gate release release-onlyin release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run
+.PHONY: all web web-lite build build-full build-lite build-both reload reload-app preview preview-stop seed-demo ui-perf-gate release release-onlyin release-lite release-full release-all test test-lite run run-lite sync-lite bump version-check doc-check changelog-draft release-notes-preview sync-formula status release-preview wt-sync cockpit cockpit-tern feedback-intake feedback-intake-watch feedback-intake-install feedback-intake-imap cockpit-sidecar cockpit-pip cockpit-stop desktop-icons desktop-test desktop-build desktop-build-full desktop-build-lite desktop-build-both desktop-dmg desktop-dmg-both desktop-run extension-build extension-test extension-package
 
 BINARY      := bin/mailbox-hub
 BINARY_LITE := bin/mailbox-hub-lite
@@ -345,3 +345,18 @@ desktop-dmg-both:
 
 desktop-run: desktop-build-full
 	open desktop/dist/MailLite.app
+
+# ---------- 浏览器悬浮接码扩展（Chrome / Edge MV3，复用 web/node_modules 中 esbuild） ----------
+extension-build:
+	cd extension && npm run build
+
+extension-test:
+	cd extension && npm test && npm run typecheck
+
+extension-package: extension-build
+	@mkdir -p dist
+	@ext_ver="$$(node -p "require('./extension/manifest.json').version")"; \
+	out="$$(pwd)/dist/maillite-onlyin-extension-v$${ext_ver}.zip"; \
+	rm -f "$${out}"; \
+	(cd extension/dist && zip -qr "$${out}" .); \
+	echo "==> [OK] 已打包浏览器扩展: $${out}"

@@ -156,6 +156,7 @@ make desktop-dmg                                      # macOS .app 与 .dmg
 | 获取方式 | 命令或安装包 |
 | --- | --- |
 | **桌面端** | 前往 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) 选取 `onlyin-v*` 标签下的 `MailLite-OnlyIn-*` 安装包（勿点 `Latest`，`Latest` 为完整版） |
+| **浏览器扩展（Chrome / Edge）** | 从 `onlyin-v*` Release 下载 `maillite-onlyin-extension-*.zip` 解压，在 `chrome://extensions` 开启开发者模式后「加载已解压的扩展程序」，或运行 `make extension-build` 本地构建（详见 [extension/README.md](extension/README.md)） |
 | **一键安装（macOS / Linux）** | `curl -fsSL https://raw.githubusercontent.com/jzPPP3333/MailLite/main/install-onlyin.sh \| sh` |
 | **Homebrew** | `brew tap jzPPP3333/maillite https://github.com/jzPPP3333/MailLite && brew install maillite-onlyin` |
 | **Docker / GHCR** | `ghcr.io/jzppp3333/maillite:onlyin`（多架构，同步镜像至 `ghcr.io/jzppp3333/maillite-onlyin:latest`） |

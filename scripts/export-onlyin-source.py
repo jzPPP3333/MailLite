@@ -35,6 +35,7 @@ EXCLUDED_PREFIXES = (
     "bin/",
     "dist/",
     "desktop/dist/",
+    "extension/dist/",
     "internal/server/dist/",
     "internal/server/dist_lite/",
     "web/node_modules/",

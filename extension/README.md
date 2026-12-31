@@ -6,11 +6,20 @@
 
 ## 中文安装步骤
 
+### 方式一：直接下载 Release 预构建包（推荐，无需 Node.js）
+
+1. 前往 [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) 找到最新 `onlyin-v*` 标签，下载附件 **`maillite-onlyin-extension-v*.zip`** 并解压到本地目录。
+2. 打开浏览器（Chrome / Edge / Brave / Arc）访问 `chrome://extensions`（Edge 为 `edge://extensions`），开启右上角「开发者模式」。
+3. 点击「加载已解压的扩展程序」，选择刚才解压出来的目录（根目录直接包含 `manifest.json`）。
+
+### 方式二：从源码本地构建
+
 1. **构建扩展**（复用 `web/node_modules` 里的 esbuild，无需额外安装依赖）：
 
    ```bash
    make extension-build
    # 或：cd extension && npm run build
+   # 如需打包分发 zip：make extension-package
    ```
 
 2. **运行单元测试**（可选）：
@@ -24,12 +33,14 @@
    - 开启右上角「开发者模式」
    - 点击「加载已解压的扩展程序」，选择本仓库的 **`extension/dist`** 目录
 
-4. **一键绑定子 Bot**：
+### 首次配对与使用
+
+1. **一键绑定子 Bot**：
    - 打开本机 MailLite OnlyIn Web 端（例如 `http://127.0.0.1:18888/tg`），进入「Agent 子 Bot」面板
    - 新建或轮换任意子 Bot，在绿色一次性明文令牌提示框中点击 **「复制扩展配对串」**
    - 点击浏览器工具栏的扩展图标，把 `mlbot://127.0.0.1:18888#mhb_...` 粘贴到「一键配对串」输入框，点击 **「配对并测试连通」**
 
-5. 在任意网站的登录/注册页聚焦邮箱输入框，点击右侧 `✉` 小图标选择别名；选中后右上角会自动出现接码待命胶囊（默认等待 90 秒）。快捷键 `Alt+Shift+M` 可唤出/隐藏迷你快捷面板。
+2. 在任意网站的登录/注册页聚焦邮箱输入框，点击右侧 `✉` 小图标选择别名；选中后右上角会自动出现接码待命胶囊（默认等待 90 秒）。快捷键 `Alt+Shift+M` 可唤出/隐藏迷你快捷面板。
 
 ### v0.2.0 新增能力
 
@@ -39,11 +50,20 @@
 
 ## English Installation
 
+### Option 1: Download Prebuilt Release ZIP (Recommended, No Node.js Needed)
+
+1. Download **`maillite-onlyin-extension-v*.zip`** from the latest `onlyin-v*` release on [GitHub Releases](https://github.com/jzPPP3333/MailLite/releases) and unzip it locally.
+2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
+3. Click **Load unpacked** and select the extracted folder (containing `manifest.json`).
+
+### Option 2: Build Locally from Source
+
 1. **Build the extension** (reuses esbuild from `web/node_modules`):
 
    ```bash
    make extension-build
    # or: cd extension && npm run build
+   # package distributable zip: make extension-package
    ```
 
 2. **Run unit tests** (optional):
@@ -56,12 +76,14 @@
    - Open `chrome://extensions` and enable **Developer mode**
    - Click **Load unpacked** and select the **`extension/dist`** directory
 
-4. **Pair in one click**:
+### Pairing & Usage
+
+1. **Pair in one click**:
    - Open the local MailLite OnlyIn Web UI (`http://127.0.0.1:18888/tg` when running locally)
    - Create or rotate a sub-bot and click **复制扩展配对串** / **Copy Extension Pair** in the green one-time token box
    - Open the extension popup, paste `mlbot://127.0.0.1:18888#mhb_...` into the pairing field, then click **配对并测试连通** / **Pair & Test**
 
-5. Focus any email input on a website and click the inline `✉` badge to pick a site alias; the floating radar pill starts a 90-second wait automatically. Press `Alt+Shift+M` (or use the right-click menu) to toggle the mini quick panel.
+2. Focus any email input on a website and click the inline `✉` badge to pick a site alias; the floating radar pill starts a 90-second wait automatically. Press `Alt+Shift+M` (or use the right-click menu) to toggle the mini quick panel.
 
 ### v0.2.0 Highlights
 

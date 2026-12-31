@@ -12,6 +12,7 @@ desktop/*.syso
 web/node_modules/
 web/dist/
 web/*.tsbuildinfo
+extension/dist/
 
 # 嵌入目录仅保留占位符以支持裸 git clone 后直接 go test
 internal/server/dist/*
