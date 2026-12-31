@@ -22,7 +22,7 @@
 <p>
   <a href="#功能">功能</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#纯收件版-maillite-onlyin">纯收件版 OnlyIn</a> ·
+  <a href="#纯收件版maillite-onlyin">纯收件版 OnlyIn</a> ·
   <a href="#接码-api">接码 API</a> ·
   <a href="#参考">参考</a> ·
   <a href="CHANGELOG.md">更新日志</a>
@@ -47,7 +47,7 @@
 
 MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务端编译为单个纯 Go 可执行文件（内嵌预压缩 React 前端与 SQLite FTS5 索引，无需额外运行时依赖），支持 `IMAP`、`Microsoft Graph` 增量同步与 `Cloudflare Email Routing` 实时入站，另提供 Wails v3 三端桌面客户端与 Docker 镜像，所有凭据与邮件均加密保存在本地。
 
-本仓库同时维护只收不发的 **`MailLite OnlyIn`** 纯收件轨道（标签 `onlyin-v*`，详见 [纯收件版说明](#纯收件版-maillite-onlyin) 与 [EDITIONS.md](EDITIONS.md)）。两条轨道**分开发版、版本号独立递增**：完整版使用 `v*` 标签并固定为 GitHub `Latest`，纯收件版在编译期剔除发信、在线翻译与外部推送，仅保留 GitHub 官方源验签自动更新。
+本仓库同时维护只收不发的 **`MailLite OnlyIn`** 纯收件轨道（标签 `onlyin-v*`，详见 [纯收件版说明](#纯收件版maillite-onlyin) 与 [EDITIONS.md](EDITIONS.md)）。两条轨道**分开发版、版本号独立递增**：完整版使用 `v*` 标签并固定为 GitHub `Latest`，纯收件版在编译期剔除发信、在线翻译与外部推送，仅保留 GitHub 官方源验签自动更新。
 
 ---
 
@@ -63,7 +63,7 @@ MailLite 是运行在本地的多邮箱管理与验证码聚合工具。服务�
 
 ## 快速开始
 
-> 以下安装方式均对应**完整版（`v*` 标签 / GitHub `Latest`）**。纯收件版与完整版分开发版、版本号互不绑定，下载纯收件版请看下方 [纯收件版（MailLite OnlyIn）](#纯收件版-maillite-onlyin)，勿直接点 `Latest`。
+> 以下安装方式均对应**完整版（`v*` 标签 / GitHub `Latest`）**。纯收件版与完整版分开发版、版本号互不绑定，下载纯收件版请看下方 [纯收件版（MailLite OnlyIn）](#纯收件版maillite-onlyin)，勿直接点 `Latest`。
 
 ### 桌面端
 
