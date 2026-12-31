@@ -145,11 +145,11 @@ make desktop-dmg                                      # macOS .app & .dmg
 
 ## Read-Only Track (MailLite OnlyIn)
 
-The standalone `maillite-onlyin` repository has been merged back into this repository under `onlyin-v*` tags (`--latest=false`). Full (`v*`) and OnlyIn (`onlyin-v*`) **release independently with separate version numbers**, sharing core `IMAP IDLE`, SQLite indexing, and UI updates while keeping separate release cadences.
+The standalone `maillite-onlyin` repository is now unified here under `onlyin-v*` tags (`--latest=false`, live with [`onlyin-v1.3.20`](https://github.com/jzPPP3333/MailLite/releases/tag/onlyin-v1.3.20)). Full (`v*`) and OnlyIn (`onlyin-v*`) **release independently with separate version numbers**; existing `v1.3.19` users can upgrade straight into this track via in-app self-update.
 
-> **Migration notice**: Until the first unified `onlyin-v*` release (`onlyin-v1.3.20`) is published here, `install-onlyin.sh`, Homebrew `maillite-onlyin`, and the `:onlyin` Docker tag are not yet live. In the meantime, download `v1.3.19` from the legacy [jzPPP3333/maillite-onlyin](https://github.com/jzPPP3333/maillite-onlyin/releases/latest) repository or build locally via `make build-lite`; once `onlyin-v1.3.20` is out, existing `v1.3.19` users can upgrade directly via in-app self-update.
-
-- **Compile-Time Stripping**: Built with `-tags lite` and `VITE_EDITION=lite` to exclude SMTP/Graph sending, outbox queues, online translation, external push, and TOTP, retaining only official-GitHub SHA-256 self-update (off by default, no third-party mirrors).
+- **Compile-Time Stripping**: Built with `-tags lite` and `VITE_EDITION=lite` to strip SMTP sending, outbox queues, translation, external push, image proxy, and TOTP, keeping only official-GitHub SHA-256 self-update (off by default).
+- **Strict Read-Only & Zero Tracking**: Defaults to strict read-only sync (zero remote flag/delete writeback), loopback-only `127.0.0.1` binding, and unconditional remote image blocking; see [docs/onlyin-readonly-v2-contract.md](docs/onlyin-readonly-v2-contract.md).
+- **OTP UX v2 & Browser Extension**: Adds waiting-for-OTP radar bar, freshness countdown, OTP diagnostics, alias generator, account groups, desktop tray OTP with auto-clear clipboard, and a loopback Chrome MV3 extension ([extension/](extension/)).
 - **Automated Zero-Outbound Audit**: CI runs `strings` checks on every `maillite-onlyin-*` binary and attaches `maillite-onlyin-*-source.tar.gz` with all `!lite` Go files removed for direct offline auditing.
 - **Comparison & Track Changelog**: See [EDITIONS.md](EDITIONS.md) for the feature matrix and layer boundaries, and [CHANGELOG.onlyin.md](CHANGELOG.onlyin.md) for OnlyIn release notes.
 
