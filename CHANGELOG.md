@@ -18,6 +18,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **内置 LINUX DO（`@linux.do`）邮箱预设**：新增 `@linux.do` 域名自动识别、`mail.linux.do`（IMAP 993 / SMTP 465）默认配置及认证令牌快捷入口。
 - **应用内更新实时进度与取消下载**：升级弹窗改为单层聚焦视图，实时展示下载进度、速率、预计剩余时间与阶段状态，并支持随时中止下载。
 - **TeleMail 行动助手置顶与经典三栏精修**：行动助手 Bot 支持置顶/取消置顶并融入顶部置顶胶囊栏；经典三栏优化账号栏标识、范围筛选与状态圆点显示。
+- **经典三栏联系人行内手风琴邮件子目录**：在经典三栏中栏的联系人视图中，支持在联系人行内单活展开往来邮件子列表，直接点选单封邮件、右键操作、分页加载更多，并随搜索与账号切换自动刷新。
 
 #### 问题修复
 - **修复搜索正则与交互边界问题**：限制复杂正则回溯风险，统一 ASCII 大小写匹配，修复 TeleMail 搜索缓存回填、快捷键 Enter/Esc、链接内高亮与隐私遮罩边界问题。
@@ -34,6 +35,7 @@ MailLite 各版本的主要变更记录（简体中文 / English）。
 - **Built-In LINUX DO (`@linux.do`) Preset**: Added automatic `@linux.do` provider detection with `mail.linux.do` (IMAP 993 / SMTP 465) defaults and direct auth-token links.
 - **Real-Time Update Progress & Download Cancellation**: Reworked the update modal into a single-layer focused view streaming live download progress, speed, ETA, and phase status with real download cancellation.
 - **Action Bot Pinning & Classic Sidebar Refinement**: Added pin/unpin controls and pinned-strip integration for the `/tg` Action Assistant bot, and refined classic sidebar account badges, scope filters, and status dots.
+- **Inline Accordion Mail Sublist in Classic Contacts**: Expand a contact's messages inline in the classic middle pane (auto-collapsing the previous one) to open individual emails, use context menus, load more pages, and sync with filters.
 
 #### Fixed
 - **Search Regex Guard & Interaction Edge Cases**: Guarded against RE2 regex expansion issues, aligned ASCII case folding, and fixed `/tg` search cache hydration, Enter/Esc handling, in-link highlighting, and privacy masking.
