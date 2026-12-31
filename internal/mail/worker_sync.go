@@ -129,9 +129,11 @@ func (w *AccountWorker) syncIncremental(
 		}
 		return fmt.Errorf("检索增量新邮件 UID 失败: %w", err)
 	}
-	if err := w.reconcileRemoteFlags(ctx, client, rawConn, acc.ID); err != nil {
-		// Flag 对账是增量同步的轻量补充，单次对账失败不应丢失新邮件同步机会。
-		log.Printf("[worker:%d] 远端 Flag 对账失败: %v", w.accountID, err)
+	if w.strictReadonlyEnabled() {
+		if err := w.reconcileRemoteFlags(ctx, client, rawConn, acc.ID); err != nil {
+			// Flag 对账是严格只读模式增量同步的轻量补充，单次对账失败不应丢失新邮件同步机会。
+			log.Printf("[worker:%d] 远端 Flag 对账失败: %v", w.accountID, err)
+		}
 	}
 
 	if len(newUIDs) == 0 {

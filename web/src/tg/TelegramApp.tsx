@@ -17,7 +17,6 @@ import {
   type TGListGroupSortMode, type TGPrefAction, type TGSceneKey,
 } from '../api/client';
 import { PaneResizeHandle } from '../components/PaneResizeHandle';
-import { OTPWaitingRadarBar } from '../components/OTPWaitingRadarBar';
 import { WallpaperStage } from '../components/WallpaperStage';
 import {
   OTP_DIAGNOSE_EVENT,
@@ -26,6 +25,14 @@ import {
 } from '../utils/otpRadarBus';
 import { parseAccountConnectionError } from '../utils/accountError';
 import { IS_LITE_EDITION } from '../edition';
+
+const LazyOTPWaitingRadarBar = IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('../components/OTPWaitingRadarBar').then((m) => ({
+        default: m.OTPWaitingRadarBar,
+      }))
+    )
+  : null;
 
 const LazyAccountModal = React.lazy(() =>
   import('../components/AccountModal').then((m) => ({ default: m.AccountModal }))
@@ -39,9 +46,13 @@ const ShareLinksModal = React.lazy(() =>
 const ShortcutsModal = React.lazy(() =>
   import('../components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
 );
-const LazyOTPDiagnoseModal = React.lazy(() =>
-  import('../components/OTPDiagnoseModal').then((m) => ({ default: m.OTPDiagnoseModal }))
-);
+const LazyOTPDiagnoseModal = IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('../components/OTPDiagnoseModal').then((m) => ({
+        default: m.OTPDiagnoseModal,
+      }))
+    )
+  : null;
 const LazyUpdateModal = React.lazy(() =>
   import('../components/UpdateModal').then((m) => ({ default: m.UpdateModal }))
 );
@@ -483,6 +494,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [messagesDesc, setMessagesDesc] = useState<ChatBubbleMessage[]>([]);
 
   useEffect(() => {
+    if (!IS_LITE_EDITION) return;
     let maxId = 0;
     for (const item of messagesDesc) {
       if (typeof item.id === 'number' && item.id > maxId) maxId = item.id;
@@ -492,6 +504,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   const [diagnoseMessageId, setDiagnoseMessageId] = useState<number | null>(null);
 
   useEffect(() => {
+    if (!IS_LITE_EDITION) return;
     const onDiagnoseEvent = (ev: Event) => {
       const mid = Number(
         (ev as CustomEvent<{ messageId?: number }>).detail?.messageId || 0
@@ -885,11 +898,13 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
   );
 
   const loadAccountGroups = useCallback(async () => {
+    if (!IS_LITE_EDITION) return;
     // TelegramChatTopBar 自行拉取分组并监听该事件刷新，这里只需广播变更通知
     window.dispatchEvent(new Event('mh:account-groups-changed'));
   }, []);
 
   useEffect(() => {
+    if (!IS_LITE_EDITION) return;
     void loadAccountGroups();
   }, [loadAccountGroups]);
 
@@ -2498,7 +2513,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
       }
     },
     onNewMessage: (incoming) => {
-      notifyOTPRadarIncomingMessage(incoming);
+      if (IS_LITE_EDITION) notifyOTPRadarIncomingMessage(incoming);
       const cur = runtimeRef.current;
       const excludedFromUnified =
         incoming.exclude_from_unified === true ||
@@ -3745,17 +3760,14 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
     ]
   );
 
-  const oauthReauthAccounts = useMemo(
-    () =>
-      accounts.filter(
-        (acc) =>
-          acc.status === 'error' &&
-          Boolean(
-            parseAccountConnectionError(acc.last_error).oauthReauthNeeded
-          )
-      ),
-    [accounts]
-  );
+  const oauthReauthAccounts = useMemo(() => {
+    if (!IS_LITE_EDITION) return [];
+    return accounts.filter(
+      (acc) =>
+        acc.status === 'error' &&
+        Boolean(parseAccountConnectionError(acc.last_error).oauthReauthNeeded)
+    );
+  }, [accounts]);
 
   const handleOpenPalette = useCallback(() => setPaletteOpen(true), []);
   const handleTogglePinnedStrip = useStableCallback(() => {
@@ -3803,7 +3815,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
         aria-hidden="true"
         className="hidden md:block absolute inset-x-0 top-0 h-3 z-1 desktop-drag-region"
       />
-      {oauthReauthAccounts.length > 0 && !oauthBannerDismissed && (
+      {IS_LITE_EDITION && oauthReauthAccounts.length > 0 && !oauthBannerDismissed && (
         <div className="absolute left-1/2 top-3.5 -translate-x-1/2 z-40 pointer-events-auto desktop-no-drag flex items-center gap-2 max-w-[92vw] px-3 py-1.5 rounded-full bg-amber-50 dark:bg-amber-950/85 border border-amber-300 dark:border-amber-700/70 text-amber-900 dark:text-amber-100 text-[11.5px] shadow-sm">
           <span className="truncate">
             {tr(
@@ -3933,12 +3945,16 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
           aria-hidden="true"
           className="hidden md:block absolute inset-x-0 top-0 h-3 -z-10 desktop-drag-region"
         />
-        <OTPWaitingRadarBar
-          onLocateMessage={(mid) => {
-            if (!IS_LITE_EDITION) setActionBotOpen(false);
-            void focusMessageById(mid);
-          }}
-        />
+        {IS_LITE_EDITION && LazyOTPWaitingRadarBar && (
+          <Suspense fallback={null}>
+            <LazyOTPWaitingRadarBar
+              onLocateMessage={(mid) => {
+                if (!IS_LITE_EDITION) setActionBotOpen(false);
+                void focusMessageById(mid);
+              }}
+            />
+          </Suspense>
+        )}
         {!IS_LITE_EDITION && actionBotOpen && LazyTelegramActionBotView ? (
           <Suspense fallback={null}>
             <LazyTelegramActionBotView
@@ -4264,7 +4280,7 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
               loadOverview();
               loadThreads(true);
               if (activeChat) loadChatMessages(activeChat, true, 0);
-              void loadAccountGroups();
+              if (IS_LITE_EDITION) void loadAccountGroups();
             }}
           />
         )}
@@ -4274,23 +4290,27 @@ export const TelegramApp: React.FC<{ onNavigateClassic: () => void }> = ({ onNav
             open={settingsOpen}
             viewContext="tg"
             accounts={accounts}
-            onSwitchView={(target) => {
-              if (target === 'classic') onNavigateClassic();
-            }}
+            onSwitchView={
+              IS_LITE_EDITION
+                ? (target) => {
+                    if (target === 'classic') onNavigateClassic();
+                  }
+                : undefined
+            }
             onAccountsChanged={() => {
               loadOverview();
               loadThreads(true);
               if (activeChat) loadChatMessages(activeChat, true, 0);
-              void loadAccountGroups();
+              if (IS_LITE_EDITION) void loadAccountGroups();
             }}
             onClose={() => {
               setSettingsOpen(false);
-              void loadAccountGroups();
+              if (IS_LITE_EDITION) void loadAccountGroups();
             }}
           />
         )}
 
-        {diagnoseMessageId !== null && (
+        {IS_LITE_EDITION && LazyOTPDiagnoseModal && diagnoseMessageId !== null && (
           <LazyOTPDiagnoseModal
             messageId={diagnoseMessageId}
             onClose={() => setDiagnoseMessageId(null)}

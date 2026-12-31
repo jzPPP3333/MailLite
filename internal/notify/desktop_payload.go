@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 )
@@ -76,8 +77,8 @@ func BuildDesktopNotifyPayloads(msgs []store.MessageSummary, sound bool, autoCop
 			}
 		}
 		verifyURL := latestOTPVerify
-		if latestOTP == "" {
-			// 整批无短码时，保留最新一条纯确认链接（Magic Link）邮件的链接与发件人元数据
+		if config.IsLite && latestOTP == "" {
+			// OnlyIn 轨道：整批无短码时，保留最新一条纯确认链接（Magic Link）邮件的链接与发件人元数据
 			for i := len(msgs) - 1; i >= 0; i-- {
 				if msgs[i].OTPCode == "" && strings.TrimSpace(msgs[i].VerifyURL) != "" {
 					latestMsg = msgs[i]
@@ -131,7 +132,7 @@ func BuildDesktopNotifyPayloads(msgs []store.MessageSummary, sound bool, autoCop
 		title := sender
 		if m.OTPCode != "" {
 			title = fmt.Sprintf("验证码 %s · %s", m.OTPCode, sender)
-		} else if m.VerifyURL != "" {
+		} else if config.IsLite && m.VerifyURL != "" {
 			title = fmt.Sprintf("确认链接 · %s", sender)
 		}
 		subtitle := fmt.Sprintf("收件号: %s", m.AccountEmail)

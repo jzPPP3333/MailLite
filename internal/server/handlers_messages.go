@@ -21,7 +21,6 @@ import (
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/mail"
-	"mailbox-hub/internal/otp"
 	"mailbox-hub/internal/store"
 	"mailbox-hub/internal/translate"
 )
@@ -89,38 +88,6 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
-}
-
-// handleDiagnoseMessageOTP 对指定原始邮件实时重跑 OTP 分层诊断，返回命中梯队、验证码与排除词（仅本机或已鉴权管理会话可读）
-func (s *Server) handleDiagnoseMessageOTP(w http.ResponseWriter, r *http.Request) {
-	if !s.isAdminAuthorizedRequest(r) {
-		writeError(w, http.StatusForbidden, "需要本机或口令鉴权后才能诊断邮件验证码")
-		return
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "无效的邮件 ID")
-		return
-	}
-	detail, err := s.store.GetMessage(id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	start := time.Now()
-	diag := otp.Diagnose(detail.Subject, detail.TextBody, detail.HTMLBody, detail.FromAddress, detail.AccountEmail, detail.ToAddress)
-	elapsedUs := time.Since(start).Microseconds()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                true,
-		"message_id":        detail.ID,
-		"account_email":     detail.AccountEmail,
-		"to_address":        detail.ToAddress,
-		"from_address":      detail.FromAddress,
-		"stored_otp_code":   detail.OTPCode,
-		"stored_verify_url": detail.VerifyURL,
-		"elapsed_us":        elapsedUs,
-		"diagnosis":         diag,
-	})
 }
 
 func (s *Server) handleGetMessageHTML(w http.ResponseWriter, r *http.Request) {

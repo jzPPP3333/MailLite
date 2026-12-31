@@ -646,11 +646,11 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
   const isCopiedOTP = copiedId === msg.id;
   const isCopiedVerify = copiedId === `verify:${msg.id}`;
   const isCopiedSubaddress = copiedId === `subaddr:${msg.id}`;
-  const distinctSubaddress = extractDistinctRecipientTarget(
-    msg.account_email,
-    msg.to_address
-  );
+  const distinctSubaddress = IS_LITE_EDITION
+    ? extractDistinctRecipientTarget(msg.account_email, msg.to_address)
+    : '';
   const triggerDiagnoseOTP = () => {
+    if (!IS_LITE_EDITION) return;
     if (onDiagnoseOTPRef.current) {
       onDiagnoseOTPRef.current(msg.id);
     } else {
@@ -692,7 +692,7 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
         </div>
       )}
 
-      {distinctSubaddress && !isOutbound && (
+      {IS_LITE_EDITION && distinctSubaddress && !isOutbound && (
         <div className={`${isCard ? 'mt-2' : 'mb-1'} flex items-center`}>
           <button
             type="button"
@@ -864,18 +864,20 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
                   : tr(`复制验证码 ${msg.otp_code}`, `Copy OTP ${msg.otp_code}`)}
               </span>
             </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                triggerDiagnoseOTP();
-              }}
-              title={tr('诊断提码规则', 'Diagnose OTP extraction')}
-              className="shrink-0 px-2.5 py-1.5 text-[10.5px] font-medium flex items-center gap-1 border-l border-emerald-200/80 dark:border-emerald-800/60 text-emerald-700/85 hover:bg-emerald-500/15 dark:text-emerald-300/90 transition-colors cursor-pointer"
-            >
-              <KeyRound className="w-3 h-3" />
-              <span>{tr('提码诊断', 'Diagnose')}</span>
-            </button>
+            {IS_LITE_EDITION && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  triggerDiagnoseOTP();
+                }}
+                title={tr('诊断提码规则', 'Diagnose OTP extraction')}
+                className="shrink-0 px-2.5 py-1.5 text-[10.5px] font-medium flex items-center gap-1 border-l border-emerald-200/80 dark:border-emerald-800/60 text-emerald-700/85 hover:bg-emerald-500/15 dark:text-emerald-300/90 transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3 h-3" />
+                <span>{tr('提码诊断', 'Diagnose')}</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -912,7 +914,7 @@ const TelegramMessageBodyInner: React.FC<TelegramMessageBodyProps> = ({
               <span>{isCopiedVerify ? tr('已复制', 'Copied') : tr('复制链接', 'Copy Link')}</span>
             </button>
           </div>
-          {!msg.otp_code && (
+          {IS_LITE_EDITION && !msg.otp_code && (
             <div className="mt-1 flex justify-end">
               <button
                 type="button"

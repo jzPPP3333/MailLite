@@ -454,102 +454,123 @@ func (c *DesktopController) buildTrayMenu(state *trayRuntimeState, tray *applica
 		c.ensureMainWindow("")
 	})
 
-	// 托盘独门高频项：30 分钟内的最新验证码或纯确认链接直接显示在托盘首屏，一键隐匿复制或打开
 	c.mu.RLock()
 	otp := c.latestOTP
-	recentOTPs := append([]latestOTPCache(nil), c.recentOTPs...)
+	var recentOTPs []latestOTPCache
+	if config.IsLite {
+		recentOTPs = append([]latestOTPCache(nil), c.recentOTPs...)
+	}
 	mode := c.activeMode
 	port := c.activePort
 	c.mu.RUnlock()
-	if isFresh30m(otp.ReceivedAt) {
-		age := relativeTrayAge(otp.ReceivedAt, now, lang)
-		if strings.TrimSpace(otp.Code) != "" {
-			codeCopy := strings.TrimSpace(otp.Code)
-			var parts []string
-			if age != "" {
-				parts = append(parts, age)
-			}
-			if senderTag := strings.TrimSpace(otp.Sender); senderTag != "" {
-				parts = append(parts, senderTag)
-			}
-			suffix := ""
-			if len(parts) > 0 {
-				suffix = " · " + strings.Join(parts, " · ")
-			}
-			menu.Add(tr(
-				fmt.Sprintf("复制最新验证码：%s%s", codeCopy, suffix),
-				fmt.Sprintf("Copy Latest OTP: %s%s", codeCopy, suffix),
-			)).OnClick(func(_ *application.Context) {
-				_ = c.CopyConcealedOTP(codeCopy)
-			})
-		} else if strings.TrimSpace(otp.VerifyURL) != "" {
-			verifyURL := strings.TrimSpace(otp.VerifyURL)
-			sender := strings.TrimSpace(otp.Sender)
-			if sender == "" {
-				sender = tr("新邮件", "Mail")
-			}
-			menu.Add(tr(
-				fmt.Sprintf("打开最新确认链接 · %s", sender),
-				fmt.Sprintf("Open Latest Confirmation Link · %s", sender),
-			)).OnClick(func(_ *application.Context) {
-				_ = c.OpenVerifyURL(verifyURL)
-			})
-		}
-	}
 
-	menu.AddCheckbox(tr("暂停自动拷码与弹窗（30 分钟）", "Pause Auto-Copy & Alerts (30m)"), c.IsAutoCopyDNDActive()).OnClick(func(_ *application.Context) {
-		if c.IsAutoCopyDNDActive() {
-			c.SetAutoCopyDND(0)
-		} else {
-			c.SetAutoCopyDND(30 * time.Minute)
-		}
-	})
-
-	freshRecent := make([]latestOTPCache, 0, 5)
-	for _, item := range recentOTPs {
-		if !isFresh30m(item.ReceivedAt) {
-			continue
-		}
-		if strings.TrimSpace(item.Code) == "" && strings.TrimSpace(item.VerifyURL) == "" {
-			continue
-		}
-		freshRecent = append(freshRecent, item)
-		if len(freshRecent) >= 5 {
-			break
-		}
-	}
-	if len(freshRecent) > 0 {
-		sub := menu.AddSubmenu(tr("最近验证码与确认链接", "Recent OTPs & Confirmation Links"))
-		for _, entry := range freshRecent {
-			item := entry
-			age := relativeTrayAge(item.ReceivedAt, now, lang)
-			tagParts := make([]string, 0, 2)
-			if age != "" {
-				tagParts = append(tagParts, age)
-			}
-			if sender := strings.TrimSpace(item.Sender); sender != "" {
-				tagParts = append(tagParts, sender)
-			}
-			tag := ""
-			if len(tagParts) > 0 {
-				tag = " · " + strings.Join(tagParts, " · ")
-			}
-			if code := strings.TrimSpace(item.Code); code != "" {
-				sub.Add(tr(
-					fmt.Sprintf("复制验证码：%s%s", code, tag),
-					fmt.Sprintf("Copy OTP: %s%s", code, tag),
+	if config.IsLite {
+		// OnlyIn 专属托盘工作台：30 分钟内的最新验证码或纯确认链接直接显示在托盘首屏，
+		// 配 30 分钟免打扰勾选框与最近 5 条验证码/确认链接子菜单，点击均走隐匿剪贴板或安全协议打开。
+		if isFresh30m(otp.ReceivedAt) {
+			age := relativeTrayAge(otp.ReceivedAt, now, lang)
+			if strings.TrimSpace(otp.Code) != "" {
+				codeCopy := strings.TrimSpace(otp.Code)
+				var parts []string
+				if age != "" {
+					parts = append(parts, age)
+				}
+				if senderTag := strings.TrimSpace(otp.Sender); senderTag != "" {
+					parts = append(parts, senderTag)
+				}
+				suffix := ""
+				if len(parts) > 0 {
+					suffix = " · " + strings.Join(parts, " · ")
+				}
+				menu.Add(tr(
+					fmt.Sprintf("复制最新验证码：%s%s", codeCopy, suffix),
+					fmt.Sprintf("Copy Latest OTP: %s%s", codeCopy, suffix),
 				)).OnClick(func(_ *application.Context) {
-					_ = c.CopyConcealedOTP(code)
+					_ = c.CopyConcealedOTP(codeCopy)
 				})
+			} else if strings.TrimSpace(otp.VerifyURL) != "" {
+				verifyURL := strings.TrimSpace(otp.VerifyURL)
+				sender := strings.TrimSpace(otp.Sender)
+				if sender == "" {
+					sender = tr("新邮件", "Mail")
+				}
+				menu.Add(tr(
+					fmt.Sprintf("打开最新确认链接 · %s", sender),
+					fmt.Sprintf("Open Latest Confirmation Link · %s", sender),
+				)).OnClick(func(_ *application.Context) {
+					_ = c.OpenVerifyURL(verifyURL)
+				})
+			}
+		}
+
+		menu.AddCheckbox(tr("暂停自动拷码与弹窗（30 分钟）", "Pause Auto-Copy & Alerts (30m)"), c.IsAutoCopyDNDActive()).OnClick(func(_ *application.Context) {
+			if c.IsAutoCopyDNDActive() {
+				c.SetAutoCopyDND(0)
 			} else {
-				link := strings.TrimSpace(item.VerifyURL)
-				sub.Add(tr(
-					fmt.Sprintf("打开确认链接%s", tag),
-					fmt.Sprintf("Open Confirmation Link%s", tag),
-				)).OnClick(func(_ *application.Context) {
-					_ = c.OpenVerifyURL(link)
-				})
+				c.SetAutoCopyDND(30 * time.Minute)
 			}
+		})
+
+		freshRecent := make([]latestOTPCache, 0, 5)
+		for _, item := range recentOTPs {
+			if !isFresh30m(item.ReceivedAt) {
+				continue
+			}
+			if strings.TrimSpace(item.Code) == "" && strings.TrimSpace(item.VerifyURL) == "" {
+				continue
+			}
+			freshRecent = append(freshRecent, item)
+			if len(freshRecent) >= 5 {
+				break
+			}
+		}
+		if len(freshRecent) > 0 {
+			sub := menu.AddSubmenu(tr("最近验证码与确认链接", "Recent OTPs & Confirmation Links"))
+			for _, entry := range freshRecent {
+				item := entry
+				age := relativeTrayAge(item.ReceivedAt, now, lang)
+				tagParts := make([]string, 0, 2)
+				if age != "" {
+					tagParts = append(tagParts, age)
+				}
+				if sender := strings.TrimSpace(item.Sender); sender != "" {
+					tagParts = append(tagParts, sender)
+				}
+				tag := ""
+				if len(tagParts) > 0 {
+					tag = " · " + strings.Join(tagParts, " · ")
+				}
+				if code := strings.TrimSpace(item.Code); code != "" {
+					sub.Add(tr(
+						fmt.Sprintf("复制验证码：%s%s", code, tag),
+						fmt.Sprintf("Copy OTP: %s%s", code, tag),
+					)).OnClick(func(_ *application.Context) {
+						_ = c.CopyConcealedOTP(code)
+					})
+				} else {
+					link := strings.TrimSpace(item.VerifyURL)
+					sub.Add(tr(
+						fmt.Sprintf("打开确认链接%s", tag),
+						fmt.Sprintf("Open Confirmation Link%s", tag),
+					)).OnClick(func(_ *application.Context) {
+						_ = c.OpenVerifyURL(link)
+					})
+				}
+			}
+		}
+	} else {
+		// Full 版简洁单条最新验证码展示（不含纯确认链接、30 分钟免打扰或最近 5 条子菜单）
+		if codeCopy := strings.TrimSpace(otp.Code); codeCopy != "" && isFresh30m(otp.ReceivedAt) {
+			senderTag := strings.TrimSpace(otp.Sender)
+			if senderTag != "" {
+				senderTag = " · " + senderTag
+			}
+			menu.Add(tr(
+				fmt.Sprintf("复制最新验证码：%s%s", codeCopy, senderTag),
+				fmt.Sprintf("Copy Latest OTP: %s%s", codeCopy, senderTag),
+			)).OnClick(func(_ *application.Context) {
+				_ = c.CopyText(codeCopy)
+			})
 		}
 	}
 

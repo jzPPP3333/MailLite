@@ -15,7 +15,6 @@ import (
 
 	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
-	"mailbox-hub/internal/mail"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/store"
 )
@@ -541,58 +540,5 @@ func TestBotLongPollNotThrottled(t *testing.T) {
 	}
 	if env.srv.LockedAuthIPCount() != 0 {
 		t.Fatalf("valid long poll after slot release must not lock auth, locked=%d", env.srv.LockedAuthIPCount())
-	}
-}
-
-func TestSyncStatsEndpointLoopbackOnly(t *testing.T) {
-	env := newTokenAPITestEnv(t, false, true)
-	manager := mail.NewManager(env.st, env.hub, env.srv.cfg.AttachmentsDir())
-	defer manager.Stop()
-	env.srv.manager = manager
-
-	if err := env.st.SaveSettings(store.SystemSettings{AllowLAN: true, AccessPIN: ""}); err != nil {
-		t.Fatal(err)
-	}
-
-	loopbackReq := newTokenAPIRequest(http.MethodGet, "/api/system/sync-stats", tokenAPITestLoopbackAddr, tokenAPITestHost)
-	loopbackRec := performServerRequest(env.srv, loopbackReq)
-	if loopbackRec.Code != http.StatusOK {
-		t.Fatalf("loopback GET /api/system/sync-stats expected 200, got %d (%s)", loopbackRec.Code, loopbackRec.Body.String())
-	}
-	var statsPayload struct {
-		OK       bool             `json:"ok"`
-		Accounts []map[string]any `json:"accounts"`
-	}
-	if err := json.Unmarshal(loopbackRec.Body.Bytes(), &statsPayload); err != nil {
-		t.Fatal(err)
-	}
-	if !statsPayload.OK || statsPayload.Accounts == nil {
-		t.Fatalf("unexpected sync stats payload: %s", loopbackRec.Body.String())
-	}
-
-	invalidHostReq := newTokenAPIRequest(http.MethodGet, "/api/system/sync-stats", tokenAPITestLoopbackAddr, "evil.example:18892")
-	invalidHostRec := performServerRequest(env.srv, invalidHostReq)
-	if invalidHostRec.Code != http.StatusForbidden {
-		t.Fatalf("loopback invalid Host on sync stats expected 403, got %d (%s)", invalidHostRec.Code, invalidHostRec.Body.String())
-	}
-
-	lanGuestReq := newTokenAPIRequest(http.MethodGet, "/api/system/sync-stats", tokenAPITestLANAddr, tokenAPITestLANHost)
-	lanGuestRec := performServerRequest(env.srv, lanGuestReq)
-	if lanGuestRec.Code != http.StatusForbidden {
-		t.Fatalf("AllowLAN guest without admin auth on sync stats expected 403, got %d (%s)", lanGuestRec.Code, lanGuestRec.Body.String())
-	}
-
-	if err := env.st.SaveSettings(store.SystemSettings{AllowLAN: true, AccessPIN: "246810"}); err != nil {
-		t.Fatal(err)
-	}
-	sysCfg, err := env.st.GetSettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminReq := newTokenAPIRequest(http.MethodGet, "/api/system/sync-stats", tokenAPITestLANAddr, tokenAPITestLANHost)
-	adminReq.AddCookie(&http.Cookie{Name: "mh_lan_auth", Value: env.srv.computeAuthCookieToken(sysCfg)})
-	adminRec := performServerRequest(env.srv, adminReq)
-	if adminRec.Code != http.StatusOK {
-		t.Fatalf("admin cookie on LAN sync stats expected 200, got %d (%s)", adminRec.Code, adminRec.Body.String())
 	}
 }

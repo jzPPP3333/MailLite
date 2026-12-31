@@ -13,6 +13,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/server"
 	"mailbox-hub/internal/store"
@@ -205,15 +206,22 @@ func (c *DesktopController) DispatchDesktopNotify(payload notify.DesktopNotifyPa
 		return
 	}
 
-	if payload.OTPCode != "" || payload.VerifyURL != "" {
-		c.recordLatestOTP(payload.OTPCode, payload.SenderName, payload.VerifyURL, payload.MessageID)
-	}
-	// 免打扰期间仅静默入队最近历史并刷新托盘，绝不顶替剪贴板也不弹系统通知
-	if c.IsAutoCopyDNDActive() {
-		return
-	}
-	if payload.AutoCopyOTP && payload.OTPCode != "" {
-		_ = c.CopyConcealedOTP(payload.OTPCode)
+	if config.IsLite {
+		if payload.OTPCode != "" || payload.VerifyURL != "" {
+			c.recordLatestOTP(payload.OTPCode, payload.SenderName, payload.VerifyURL, payload.MessageID)
+		}
+		// 免打扰期间仅静默入队最近历史并刷新托盘，绝不顶替剪贴板也不弹系统通知
+		if c.IsAutoCopyDNDActive() {
+			return
+		}
+		if payload.AutoCopyOTP && payload.OTPCode != "" {
+			_ = c.CopyConcealedOTP(payload.OTPCode)
+		}
+	} else if payload.OTPCode != "" {
+		c.recordLatestOTP(payload.OTPCode, payload.SenderName, "", payload.MessageID)
+		if payload.AutoCopyOTP {
+			_ = c.CopyText(payload.OTPCode)
+		}
 	}
 
 	svc := c.activeNotifyBackend()

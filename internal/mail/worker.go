@@ -588,8 +588,11 @@ func (w *AccountWorker) isHotWindow() bool {
 	return hot
 }
 
-// ActivateOTPBurst 进入 OTP 突发热窗，缩短 IDLE 心跳与垃圾箱只读巡检间隔，加速验证码邮件到达感知
+// ActivateOTPBurst 进入 OTP 突发热窗（仅 OnlyIn 轨道生效），缩短 IDLE 心跳与垃圾箱只读巡检间隔，加速验证码邮件到达感知
 func (w *AccountWorker) ActivateOTPBurst(d time.Duration) {
+	if !config.IsLite {
+		return
+	}
 	if d <= 0 {
 		d = 90 * time.Second
 	}
@@ -611,6 +614,9 @@ func (w *AccountWorker) ActivateOTPBurst(d time.Duration) {
 }
 
 func (w *AccountWorker) isBurstWindow() bool {
+	if !config.IsLite {
+		return false
+	}
 	w.mu.Lock()
 	active := !w.burstUntil.IsZero() && time.Now().Before(w.burstUntil)
 	w.mu.Unlock()

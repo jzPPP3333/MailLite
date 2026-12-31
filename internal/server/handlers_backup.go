@@ -223,39 +223,6 @@ func (s *Server) handleExportAccountsBackup(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-// handleExportAccountsPlaintext 受控导出明文账号凭据（仅本机回环直连或原生 TLS 连接，且复用既有 BackupGuard 二次鉴权）
-func (s *Server) handleExportAccountsPlaintext(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
-	if !(r.TLS != nil || (isLoopbackRequest(r) && !hasProxyForwardHeaders(r))) {
-		writeError(w, http.StatusForbidden, "局域网明文 HTTP 禁止导出明文账号凭据，请在本机客户端操作或改用加密备份包")
-		return
-	}
-	var req struct {
-		AccountIDs []int64 `json:"account_ids,omitempty"`
-		AuthPIN    string  `json:"auth_pin,omitempty"`
-		TOTPCode   string  `json:"totp_code,omitempty"`
-	}
-	if !decodeJSONRequest(w, r, defaultMaxJSONBodyBytes, &req, true, "请求参数格式错误") {
-		return
-	}
-	if !s.verifyBackupExportAuth(w, r, req.AuthPIN, req.TOTPCode) {
-		return
-	}
-	content, count, err := s.store.ExportPlaintextAccounts(req.AccountIDs)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	filename := fmt.Sprintf("maillite-accounts-%s.txt", time.Now().Format("20060102-150405"))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"filename":      filename,
-		"format":        "email----password----refresh_token----client_id",
-		"account_count": count,
-		"content":       content,
-	})
-}
-
 func (s *Server) requireBackupImportAuth(w http.ResponseWriter, r *http.Request) bool {
 	if s.isPureLoopbackBackupRequest(r) {
 		return true

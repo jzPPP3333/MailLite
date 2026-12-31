@@ -1573,9 +1573,9 @@ func IsPathWithinDir(targetPath, baseDir string) bool {
 	return isPathWithinDir(targetPath, baseDir)
 }
 
-// ActivateOTPBurst 激活指定账号的 OTP 突发热窗；账号未在线但已启用时自动拉起 Worker
+// ActivateOTPBurst 激活指定账号的 OTP 突发热窗（仅 OnlyIn 轨道生效）；账号未在线但已启用时自动拉起 Worker
 func (m *Manager) ActivateOTPBurst(accountID int64, d time.Duration) bool {
-	if m == nil {
+	if !config.IsLite || m == nil {
 		return false
 	}
 	m.mu.Lock()
@@ -1625,9 +1625,9 @@ func (m *Manager) activateBurstForAllOnlineWorkers(d time.Duration) int {
 	return len(workers)
 }
 
-// ActivateOTPBurstForRecipient 根据收件人地址定位目标账号并激活 OTP 突发热窗，兼容 +tag 子地址、同域多账号与外部域名转发兜底
+// ActivateOTPBurstForRecipient 根据收件人地址定位目标账号并激活 OTP 突发热窗（仅 OnlyIn 轨道生效），兼容 +tag 子地址、同域多账号与外部域名转发兜底
 func (m *Manager) ActivateOTPBurstForRecipient(toEmail string, d time.Duration) int {
-	if m == nil {
+	if !config.IsLite || m == nil {
 		return 0
 	}
 	if strings.TrimSpace(toEmail) == "" {

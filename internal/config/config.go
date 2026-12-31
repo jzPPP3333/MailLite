@@ -23,7 +23,7 @@ type Config struct {
 	DesktopManaged   bool // 是否由桌面客户端外壳托管运行（禁用单文件自替换、由宿主接管原生通知）
 	AutoPortFallback bool // 默认端口被占用时自动回退至空闲回环端口 (:0)
 	SeedDemo         bool // 启动时在隔离目录预置可交互示例邮箱与模板邮件
-	StrictReadonly   bool // 严格只读模式（默认 true）：禁止一切 IMAP Flag 回写，INBOX 以只读方式 SELECT
+	StrictReadonly   bool // 严格只读模式（仅 OnlyIn 默认 true，Full 默认 false）：禁止一切 IMAP Flag 回写，INBOX 以只读方式 SELECT
 }
 
 // Default 返回面向 macOS 本地单机运行的默认配置（HTTP 底层绑定全网卡，由中间件默认严格拦截非 127.0.0.1 请求，开启局域网开关后支持 iOS 秒连）

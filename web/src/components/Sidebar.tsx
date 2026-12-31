@@ -1,4 +1,5 @@
 import React, {
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -50,11 +51,18 @@ import {
   type SavedSearch,
   type TGCustomFolder,
 } from '../api/client';
-import { MailAliasPopover } from './OTPWaitingRadarBar';
 import { startOTPRadar } from '../utils/otpRadarBus';
 import { renderTGFolderIcon } from '../tg/TelegramFolderModal';
 import { getFolderColorStyles } from '../tg/tgUtils';
 import { IS_LITE_EDITION } from '../edition';
+
+const LazyMailAliasPopover = IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('./OTPWaitingRadarBar').then((m) => ({
+        default: m.MailAliasPopover,
+      }))
+    )
+  : null;
 import { useUpdateAvailability } from '../hooks/useUpdateAvailability';
 import {
   useAnimeSlidingPill,
@@ -472,6 +480,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const handleCopyMailboxAndRadar = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      if (!IS_LITE_EDITION) return;
       e.stopPropagation();
       e.preventDefault();
       void copyText(acc.email);
@@ -494,6 +503,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const handleToggleAliasPopover = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      if (!IS_LITE_EDITION) return;
       e.stopPropagation();
       e.preventDefault();
       const rect = e.currentTarget.getBoundingClientRect();
@@ -582,6 +592,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [orderedAccounts, normalizedAccountFilter]);
 
   const accountGroupNames = useMemo(() => {
+    if (!IS_LITE_EDITION) return [];
     const seen: string[] = [];
     for (const acc of accounts) {
       const g = (accountGroups[String(acc.id)] || '').trim();
@@ -590,11 +601,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return seen;
   }, [accounts, accountGroups]);
   const hasUngroupedAccounts = useMemo(
-    () => accounts.some((acc) => !(accountGroups[String(acc.id)] || '').trim()),
+    () =>
+      IS_LITE_EDITION &&
+      accounts.some((acc) => !(accountGroups[String(acc.id)] || '').trim()),
     [accounts, accountGroups]
   );
-  const hasAnyAccountGroup = accountGroupNames.length > 0;
+  const hasAnyAccountGroup = IS_LITE_EDITION && accountGroupNames.length > 0;
   const accountGroupKeys = useMemo(() => {
+    if (!IS_LITE_EDITION) return ['all'];
     const keys = ['all', ...accountGroupNames];
     if (hasUngroupedAccounts) keys.push('__ungrouped__');
     return keys;
@@ -603,7 +617,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ? selectedAccountGroup
     : 'all';
   const visibleAccounts = useMemo(() => {
-    if (!hasAnyAccountGroup || effectiveAccountGroup === 'all') {
+    if (!IS_LITE_EDITION || !hasAnyAccountGroup || effectiveAccountGroup === 'all') {
       return renderedAccounts;
     }
     if (effectiveAccountGroup === '__ungrouped__') {
@@ -2121,7 +2135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           data-accounts-list
           className="px-3 pb-3 pt-0.5 space-y-0"
         >
-          {hasAnyAccountGroup && (
+          {IS_LITE_EDITION && hasAnyAccountGroup && (
             <div className="flex flex-wrap items-center gap-1 pb-1.5 pt-0.5">
               {[
                 { key: 'all', label: tr('全部', 'All') },
@@ -2330,45 +2344,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         ) : null}
                       </div>
 
-                      <div className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-white/92 dark:bg-[#26262C]/95 shadow-2xs border border-black/[0.06] dark:border-white/[0.08] opacity-0 translate-x-1 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:translate-x-0 focus-within:pointer-events-auto transition-[opacity,transform] duration-150 ease-out">
-                          <button
-                            type="button"
-                            data-alias-popover-anchor={acc.id}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
-                            title={tr(
-                              '一键复制邮箱地址并开启接码待命',
-                              'Copy email & watch for OTP'
-                            )}
-                            aria-label={tr(
-                              '一键复制邮箱并开启接码待命',
-                              'Copy email & watch for OTP'
-                            )}
-                            className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
-                          >
-                            {copiedMailboxId === acc.id ? (
-                              <Check className="w-2.5 h-2.5 text-emerald-500" />
-                            ) : (
-                              <Copy className="w-2.5 h-2.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            data-alias-popover-anchor={acc.id}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => handleToggleAliasPopover(e, acc)}
-                            title={tr(
-                              '生成子地址并开启接码待命',
-                              'Generate sub-address & watch for OTP'
-                            )}
-                            aria-label={tr(
-                              '生成子地址并开启接码待命',
-                              'Generate sub-address & watch for OTP'
-                            )}
-                            className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
-                          >
-                            <Plus className="w-2.5 h-2.5" />
-                          </button>
+                      {(IS_LITE_EDITION || !parsedErr) && (
+                        <div className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-white/92 dark:bg-[#26262C]/95 shadow-2xs border border-black/[0.06] dark:border-white/[0.08] opacity-0 translate-x-1 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:translate-x-0 focus-within:pointer-events-auto transition-[opacity,transform] duration-150 ease-out">
+                          {IS_LITE_EDITION && (
+                            <>
+                              <button
+                                type="button"
+                                data-alias-popover-anchor={acc.id}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
+                                title={tr(
+                                  '一键复制邮箱地址并开启接码待命',
+                                  'Copy email & watch for OTP'
+                                )}
+                                aria-label={tr(
+                                  '一键复制邮箱并开启接码待命',
+                                  'Copy email & watch for OTP'
+                                )}
+                                className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
+                              >
+                                {copiedMailboxId === acc.id ? (
+                                  <Check className="w-2.5 h-2.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-2.5 h-2.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                data-alias-popover-anchor={acc.id}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => handleToggleAliasPopover(e, acc)}
+                                title={tr(
+                                  '生成子地址并开启接码待命',
+                                  'Generate sub-address & watch for OTP'
+                                )}
+                                aria-label={tr(
+                                  '生成子地址并开启接码待命',
+                                  'Generate sub-address & watch for OTP'
+                                )}
+                                className="p-0.5 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/12 dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
+                              >
+                                <Plus className="w-2.5 h-2.5" />
+                              </button>
+                            </>
+                          )}
                           {!parsedErr && (
                             <button
                               type="button"
@@ -2403,6 +2422,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             </button>
                           )}
                         </div>
+                      )}
                     </div>
 
                     <div className="min-w-0">
@@ -2682,46 +2702,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </button>
                     )}
 
-                    {!anyDragging && (
+                    {!anyDragging && (IS_LITE_EDITION || !hasError) && (
                       <div className="absolute right-0 top-1/2 -translate-y-1/2 z-20 flex items-center gap-0.5 px-1 py-0.5 rounded-lg bg-[#EAE8E1]/95 dark:bg-[#222227]/95 backdrop-blur-xs shadow-2xs border border-black/[0.06] dark:border-white/[0.08] opacity-0 translate-x-1 pointer-events-none group-hover:opacity-100 group-hover:translate-x-0 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:translate-x-0 focus-within:pointer-events-auto transition-[opacity,transform] duration-150 ease-out">
-                        <button
-                          type="button"
-                          data-alias-popover-anchor={acc.id}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
-                          title={tr(
-                            '一键复制邮箱地址并开启接码待命',
-                            'Copy email & watch for OTP'
-                          )}
-                          aria-label={tr(
-                            '一键复制邮箱并开启接码待命',
-                            'Copy email & watch for OTP'
-                          )}
-                          className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
-                        >
-                          {copiedMailboxId === acc.id ? (
-                            <Check className="w-3 h-3 text-emerald-500" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          data-alias-popover-anchor={acc.id}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => handleToggleAliasPopover(e, acc)}
-                          title={tr(
-                            '生成子地址并开启接码待命',
-                            'Generate sub-address & watch for OTP'
-                          )}
-                          aria-label={tr(
-                            '生成子地址并开启接码待命',
-                            'Generate sub-address & watch for OTP'
-                          )}
-                          className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
+                        {IS_LITE_EDITION && (
+                          <>
+                            <button
+                              type="button"
+                              data-alias-popover-anchor={acc.id}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
+                              title={tr(
+                                '一键复制邮箱地址并开启接码待命',
+                                'Copy email & watch for OTP'
+                              )}
+                              aria-label={tr(
+                                '一键复制邮箱并开启接码待命',
+                                'Copy email & watch for OTP'
+                              )}
+                              className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
+                            >
+                              {copiedMailboxId === acc.id ? (
+                                <Check className="w-3 h-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              data-alias-popover-anchor={acc.id}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => handleToggleAliasPopover(e, acc)}
+                              title={tr(
+                                '生成子地址并开启接码待命',
+                                'Generate sub-address & watch for OTP'
+                              )}
+                              aria-label={tr(
+                                '生成子地址并开启接码待命',
+                                'Generate sub-address & watch for OTP'
+                              )}
+                              className="p-1 rounded hover:bg-black/[0.07] text-slate-500 hover:text-emerald-600 dark:hover:bg-white/[0.12] dark:text-tg-muted dark:hover:text-emerald-400 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </>
+                        )}
                         {!hasError && onFullSyncAccount && !acc.syncing_full && !acc.sync_queued && acc.enabled && (
                           <button
                             type="button"
@@ -3339,13 +3363,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {renderClassicDockTooltipPortal()}
-      {aliasPopover && (
-        <MailAliasPopover
-          account={aliasPopover.account}
-          anchorRect={aliasPopover.rect}
-          onClose={() => setAliasPopover(null)}
-          onStarted={() => setAliasPopover(null)}
-        />
+      {IS_LITE_EDITION && LazyMailAliasPopover && aliasPopover && (
+        <Suspense fallback={null}>
+          <LazyMailAliasPopover
+            account={aliasPopover.account}
+            anchorRect={aliasPopover.rect}
+            onClose={() => setAliasPopover(null)}
+            onStarted={() => setAliasPopover(null)}
+          />
+        </Suspense>
       )}
     </>
   );

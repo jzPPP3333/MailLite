@@ -44,6 +44,10 @@ INTERNAL_FIX_SCOPE_RE = re.compile(
     r"^(?:fix|perf)\((?:ci|docs|doc|workflow|workflows|test|tests|build|release|chore|formula)\):",
     re.IGNORECASE,
 )
+ONLYIN_TRACK_SCOPE_RE = re.compile(
+    r"^(?:feat|fix|perf|sec|security)\((?:onlyin|lite|extension)(?:[,/][^)]*)?\):",
+    re.IGNORECASE,
+)
 FIX_PREFIX_RE = re.compile(r"^(?:fix|sec|security)(?:\([^)]+\))?:")
 FEAT_PREFIX_RE = re.compile(r"^(?:feat|perf)(?:\([^)]+\))?:")
 BUG_TRIGGER_HINT_RE = re.compile(
@@ -428,6 +432,11 @@ def audit_range(cwd: pathlib.Path, base: str, head: str) -> list[CommitAudit]:
         if INTERNAL_PREFIX_RE.match(subject) or INTERNAL_FIX_SCOPE_RE.match(subject):
             results.append(
                 CommitAudit(sha, short_sha, subject, body, "SKIPPED", "工程/CI/文档/样式/内部重构提交", from_fix_merge=from_fix)
+            )
+            continue
+        if ONLYIN_TRACK_SCOPE_RE.match(subject):
+            results.append(
+                CommitAudit(sha, short_sha, subject, body, "SKIPPED", "OnlyIn 专属轨道提交（归属 CHANGELOG.onlyin.md，不计入 MailLite Full 更新日志）", from_fix_merge=from_fix)
             )
             continue
         if FIX_PREFIX_RE.match(subject):

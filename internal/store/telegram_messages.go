@@ -55,7 +55,7 @@ func (s *Store) ListChatMessages(q ChatMessageQuery) ([]ChatBubbleMessage, int, 
 	case "unread":
 		where = append(where, "m.is_read = 0")
 	case "otp":
-		where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
+		where = append(where, sqlOTPMatchCond("m"))
 	case "otp_all":
 		where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
 	case "otp_fresh":
@@ -737,9 +737,9 @@ func (s *Store) MarkOTPRead(accountID int64) ([]MessageFlagTarget, error) {
 	var rows *sql.Rows
 	var err error
 	if accountID > 0 {
-		rows, err = s.readDB.Query(`SELECT id FROM messages WHERE account_id = ? AND is_deleted = 0 AND is_read = 0 AND (otp_code != '' OR verify_url != '')`, accountID)
+		rows, err = s.readDB.Query(`SELECT id FROM messages WHERE account_id = ? AND is_deleted = 0 AND is_read = 0 AND `+sqlOTPMatchCond(""), accountID)
 	} else {
-		rows, err = s.readDB.Query(`SELECT m.id FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.is_deleted = 0 AND m.is_read = 0 AND (m.otp_code != '' OR m.verify_url != '') AND a.exclude_from_unified = 0`)
+		rows, err = s.readDB.Query(`SELECT m.id FROM messages m JOIN accounts a ON a.id = m.account_id WHERE m.is_deleted = 0 AND m.is_read = 0 AND ` + sqlOTPMatchCond("m") + ` AND a.exclude_from_unified = 0`)
 	}
 	if err != nil {
 		return nil, err

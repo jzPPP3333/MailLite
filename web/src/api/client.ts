@@ -1011,8 +1011,12 @@ export const api = {
 
   getRawMessageUrl: (id: number) => `/api/messages/${id}/raw`,
 
-  diagnoseMessageOTP: (id: number) =>
-    request<MessageOTPDiagnosisResponse>(`/api/messages/${id}/otp-diagnose`),
+  diagnoseMessageOTP: (id: number) => {
+    if (!IS_LITE_EDITION) {
+      return Promise.reject(new Error('仅 MailLite OnlyIn 版本支持此接口'));
+    }
+    return request<MessageOTPDiagnosisResponse>(`/api/messages/${id}/otp-diagnose`);
+  },
 
   snoozeMessage: (id: number, untilUnix: number, note?: string) =>
     request<{ ok: boolean; message: MessageSummary }>(`/api/messages/${id}/snooze`, {
@@ -1516,11 +1520,15 @@ export const api = {
     account_ids?: number[];
     auth_pin?: string;
     totp_code?: string;
-  }) =>
-    request<PlaintextAccountsExportResponse>('/api/accounts/backup/export-plaintext', {
+  }) => {
+    if (!IS_LITE_EDITION) {
+      return Promise.reject(new Error('仅 MailLite OnlyIn 版本支持此接口'));
+    }
+    return request<PlaintextAccountsExportResponse>('/api/accounts/backup/export-plaintext', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+  },
 
   importAccountsBackup: (payload: {
     backup_data: string;
@@ -1666,8 +1674,11 @@ export const api = {
   syncAccount: (id: number) =>
     request<{ ok: boolean }>(`/api/accounts/${id}/sync`, { method: 'POST' }),
 
-  activateAccountOTPBurst: (id: number, durationSec = 90) =>
-    request<{
+  activateAccountOTPBurst: (id: number, durationSec = 90) => {
+    if (!IS_LITE_EDITION) {
+      return Promise.reject(new Error('仅 MailLite OnlyIn 版本支持此接口'));
+    }
+    return request<{
       ok: boolean;
       account_id: number;
       duration_sec: number;
@@ -1675,7 +1686,8 @@ export const api = {
     }>(`/api/accounts/${id}/otp-burst`, {
       method: 'POST',
       body: JSON.stringify({ duration_sec: durationSec }),
-    }),
+    });
+  },
 
   syncAccountFull: (id: number) =>
     request<Account>(`/api/accounts/${id}/sync-full`, { method: 'POST' }),

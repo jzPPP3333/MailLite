@@ -500,13 +500,16 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
   const showReplyAllItem = Boolean(
     !IS_LITE_EDITION && detail && canMessageReplyAll(detail, { accounts })
   );
-  const distinctSubaddress = extractDistinctRecipientTarget(
-    activeMail.account_email,
-    activeMail.to_address
-  );
-  const otpFreshness = activeMail.otp_code
-    ? computeOTPFreshness(activeMail.received_at, activeMail.otp_ttl_sec)
-    : null;
+  const distinctSubaddress = IS_LITE_EDITION
+    ? extractDistinctRecipientTarget(
+        activeMail.account_email,
+        activeMail.to_address
+      )
+    : '';
+  const otpFreshness =
+    IS_LITE_EDITION && activeMail.otp_code
+      ? computeOTPFreshness(activeMail.received_at, activeMail.otp_ttl_sec)
+      : null;
   const handleCopySubaddress = async (
     e: React.MouseEvent<HTMLButtonElement>
   ) => {
@@ -1337,7 +1340,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                 )}
 
                 {/* 诊断提码规则 */}
-                {onDiagnoseOTP && (
+                {IS_LITE_EDITION && onDiagnoseOTP && (
                   <>
                     <div className="h-px bg-slate-200/80 dark:bg-white/10 mx-1" />
                     <button
@@ -1576,7 +1579,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                         )}
                       </span>
                     )}
-                    {distinctSubaddress && !isOutboundDetail && (
+                    {IS_LITE_EDITION && distinctSubaddress && !isOutboundDetail && (
                       <span className="inline-flex items-center gap-0.5">
                         <button
                           type="button"
@@ -1711,19 +1714,19 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                     <span
                       data-privacy="otp"
                       className={`font-mono text-[15px] tracking-[0.08em] font-bold ${
-                        otpFreshness?.fresh === false
+                        IS_LITE_EDITION && otpFreshness?.fresh === false
                           ? 'text-slate-400 dark:text-slate-500'
                           : ''
                       }`}
                     >
                       {formatOtpDisplayCode(activeMail.otp_code)}
                     </span>
-                    {otpFreshness?.fresh ? (
+                    {IS_LITE_EDITION && otpFreshness?.fresh ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                         <span>{isEn ? otpFreshness.labelEn : otpFreshness.labelZh}</span>
                       </span>
-                    ) : otpFreshness ? (
+                    ) : IS_LITE_EDITION && otpFreshness ? (
                       <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
                         {isEn ? otpFreshness.labelEn : otpFreshness.labelZh}
                       </span>
@@ -1732,7 +1735,7 @@ export const MessageDetail: React.FC<MessageDetailProps> = React.memo(({
                       type="button"
                       onClick={handleCopyCode}
                       title={
-                        otpFreshness?.fresh
+                        !IS_LITE_EDITION || otpFreshness?.fresh
                           ? tr('复制验证码', 'Copy code')
                           : tr(
                               '该验证码可能已过期 · 点击仍可复制',

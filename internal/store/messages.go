@@ -11,8 +11,22 @@ import (
 	"strings"
 	"time"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/otp"
 )
+
+// sqlOTPMatchCond 返回验证码视图/统计的 SQL 命中条件：
+// OnlyIn 纯收件轨道包含纯确认链接（verify_url），Full 完整版保持仅匹配显式验证码（otp_code）。
+func sqlOTPMatchCond(alias string) string {
+	prefix := ""
+	if strings.TrimSpace(alias) != "" {
+		prefix = alias + "."
+	}
+	if config.IsLite {
+		return fmt.Sprintf("(%sotp_code != '' OR %sverify_url != '')", prefix, prefix)
+	}
+	return fmt.Sprintf("%sotp_code != ''", prefix)
+}
 
 var (
 	reRemoteImageRef  = regexp.MustCompile(`(?is)(?:<(?:img|source|video|image)\b[^>]*\b(?:src|srcset|poster|xlink:href|href)\s*=\s*["']?\s*(?:https?:)?//|(?:url|(?:-webkit-)?image-set)\s*\(\s*["']?\s*(?:https?:)?//|<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:)?//)`)
@@ -1456,7 +1470,7 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 		case "spam":
 			where = append(where, sqlSpamCondition("m"))
 		case "otp":
-			where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
+			where = append(where, sqlOTPMatchCond("m"))
 		case "starred":
 			where = append(where, "m.is_starred = 1")
 		case "unread":
@@ -1469,7 +1483,7 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 		case "sent":
 			where = append(where, "m.direction = 'outbound'")
 		case "otp":
-			where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
+			where = append(where, sqlOTPMatchCond("m"))
 		case "starred":
 			where = append(where, "m.is_starred = 1")
 		case "unread":
@@ -1482,7 +1496,7 @@ func buildMessageQueryWhereWithFolderKeys(q MessageQuery, folderKeys []string) (
 		case "spam":
 			where = append(where, sqlSpamCondition("m"))
 		case "otp":
-			where = append(where, "(m.otp_code != '' OR m.verify_url != '')")
+			where = append(where, sqlOTPMatchCond("m"))
 		case "starred":
 			where = append(where, "m.is_starred = 1")
 		case "unread":
@@ -2289,6 +2303,7 @@ func buildOverviewCountsByAccountSQL(accountID int64) (string, []any) {
 	inboxCond := sqlInboxCondition("m")
 	spamCond := sqlSpamCondition("m")
 	feedbackCond := sqlOfficialFeedbackCondition("m", "a")
+	otpCond := sqlOTPMatchCond("m")
 	whereClause := "WHERE m.is_deleted = 0"
 	var args []any
 	if accountID > 0 {
@@ -2301,7 +2316,7 @@ func buildOverviewCountsByAccountSQL(accountID int64) (string, []any) {
 		SELECT
 			COALESCE(SUM(CASE WHEN %[1]s THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN m.is_read = 0 AND (%[1]s) THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN (m.otp_code != '' OR m.verify_url != '') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN %[5]s THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN m.is_starred = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN m.direction = 'outbound' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN %[2]s THEN 1 ELSE 0 END), 0),
@@ -2311,7 +2326,7 @@ func buildOverviewCountsByAccountSQL(accountID int64) (string, []any) {
 		FROM messages m
 		JOIN accounts a ON a.id = m.account_id
 		%[4]s
-	`, inboxCond, spamCond, feedbackCond, whereClause)
+	`, inboxCond, spamCond, feedbackCond, whereClause, otpCond)
 	return query, args
 }
 

@@ -1,4 +1,5 @@
 import React, {
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -21,10 +22,17 @@ import {
   type TGListGroupSortMode,
 } from '../../api/client';
 import { getProviderDotColor } from '../../components/ProviderBadge';
-import { MailAliasPopover } from '../../components/OTPWaitingRadarBar';
 import { startOTPRadar } from '../../utils/otpRadarBus';
 import { UpdateModal } from '../../components/UpdateModal';
 import { IS_LITE_EDITION } from '../../edition';
+
+const LazyMailAliasPopover = IS_LITE_EDITION
+  ? React.lazy(() =>
+      import('../../components/OTPWaitingRadarBar').then((m) => ({
+        default: m.MailAliasPopover,
+      }))
+    )
+  : null;
 import { usePrivacyMask } from '../../hooks/usePrivacyMask';
 import { useUpdateAvailability } from '../../hooks/useUpdateAvailability';
 import { useI18n } from '../../i18n';
@@ -177,7 +185,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
   const [selectedMailboxGroup, setSelectedMailboxGroup] = useState<string>('all');
 
   useEffect(() => {
-    if (accountGroups) return;
+    if (!IS_LITE_EDITION || accountGroups) return;
     let cancelled = false;
     const loadGroups = () => {
       api
@@ -198,6 +206,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
   const effectiveAccountGroups = accountGroups ?? localAccountGroups;
   const mailboxGroupNames = React.useMemo(() => {
+    if (!IS_LITE_EDITION) return [];
     const seen: string[] = [];
     for (const acc of accounts) {
       const g = (effectiveAccountGroups[String(acc.id)] || '').trim();
@@ -206,11 +215,14 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     return seen;
   }, [accounts, effectiveAccountGroups]);
   const hasUngroupedMailboxes = React.useMemo(
-    () => accounts.some((acc) => !(effectiveAccountGroups[String(acc.id)] || '').trim()),
+    () =>
+      IS_LITE_EDITION &&
+      accounts.some((acc) => !(effectiveAccountGroups[String(acc.id)] || '').trim()),
     [accounts, effectiveAccountGroups]
   );
-  const hasAnyMailboxGroup = mailboxGroupNames.length > 0;
+  const hasAnyMailboxGroup = IS_LITE_EDITION && mailboxGroupNames.length > 0;
   const mailboxGroupKeys = React.useMemo(() => {
+    if (!IS_LITE_EDITION) return ['all'];
     const keys = ['all', ...mailboxGroupNames];
     if (hasUngroupedMailboxes) keys.push('__ungrouped__');
     return keys;
@@ -221,7 +233,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
     : 'all';
   const filteredMailboxAccounts = React.useMemo(() => {
     let list = accounts;
-    if (hasAnyMailboxGroup && effectiveMailboxGroup !== 'all') {
+    if (IS_LITE_EDITION && hasAnyMailboxGroup && effectiveMailboxGroup !== 'all') {
       if (effectiveMailboxGroup === '__ungrouped__') {
         list = list.filter((acc) => !(effectiveAccountGroups[String(acc.id)] || '').trim());
       } else {
@@ -323,6 +335,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
   const handleCopyMailboxAndRadar = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      if (!IS_LITE_EDITION) return;
       e.stopPropagation();
       e.preventDefault();
       void copyText(acc.email);
@@ -345,6 +358,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
 
   const handleToggleAliasPopover = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>, acc: Account) => {
+      if (!IS_LITE_EDITION) return;
       e.stopPropagation();
       e.preventDefault();
       const rect = e.currentTarget.getBoundingClientRect();
@@ -1992,7 +2006,7 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                     </button>
                   </div>
 
-                  {hasAnyMailboxGroup && (
+                  {IS_LITE_EDITION && hasAnyMailboxGroup && (
                     <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
                       {[
                         { key: 'all', label: tr('全部', 'All') },
@@ -2205,42 +2219,46 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
                                 {acc.unread_count > 99 ? '99+' : acc.unread_count}
                               </button>
                             )}
-                            <button
-                              type="button"
-                              data-alias-popover-anchor={acc.id}
-                              onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
-                              title={tr(
-                                '一键复制邮箱地址并开启接码待命',
-                                'Copy email & watch for OTP'
-                              )}
-                              aria-label={tr(
-                                '一键复制邮箱并开启接码待命',
-                                'Copy email & watch for OTP'
-                              )}
-                              className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
-                            >
-                              {copiedMailboxId === acc.id ? (
-                                <Check className="w-3 h-3 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              data-alias-popover-anchor={acc.id}
-                              onClick={(e) => handleToggleAliasPopover(e, acc)}
-                              title={tr(
-                                '生成子地址并开启接码待命',
-                                'Generate sub-address & watch for OTP'
-                              )}
-                              aria-label={tr(
-                                '生成子地址并开启接码待命',
-                                'Generate sub-address & watch for OTP'
-                              )}
-                              className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                            </button>
+                            {IS_LITE_EDITION && (
+                              <>
+                                <button
+                                  type="button"
+                                  data-alias-popover-anchor={acc.id}
+                                  onClick={(e) => handleCopyMailboxAndRadar(e, acc)}
+                                  title={tr(
+                                    '一键复制邮箱地址并开启接码待命',
+                                    'Copy email & watch for OTP'
+                                  )}
+                                  aria-label={tr(
+                                    '一键复制邮箱并开启接码待命',
+                                    'Copy email & watch for OTP'
+                                  )}
+                                  className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                                >
+                                  {copiedMailboxId === acc.id ? (
+                                    <Check className="w-3 h-3 text-emerald-500" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-alias-popover-anchor={acc.id}
+                                  onClick={(e) => handleToggleAliasPopover(e, acc)}
+                                  title={tr(
+                                    '生成子地址并开启接码待命',
+                                    'Generate sub-address & watch for OTP'
+                                  )}
+                                  aria-label={tr(
+                                    '生成子地址并开启接码待命',
+                                    'Generate sub-address & watch for OTP'
+                                  )}
+                                  className="p-0.5 rounded text-[#8e8e93] hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
                             {onEditAccount && !isErr && (
                               <button
                                 type="button"
@@ -2572,16 +2590,18 @@ export const TelegramChatTopBar: React.FC<TelegramChatTopBarProps> = React.memo(
         </div>
       </div>
 
-      {aliasPopover && (
-        <MailAliasPopover
-          account={aliasPopover.account}
-          anchorRect={aliasPopover.rect}
-          onClose={() => setAliasPopover(null)}
-          onStarted={() => {
-            setAliasPopover(null);
-            setMailboxMenuOpen(false);
-          }}
-        />
+      {IS_LITE_EDITION && LazyMailAliasPopover && aliasPopover && (
+        <Suspense fallback={null}>
+          <LazyMailAliasPopover
+            account={aliasPopover.account}
+            anchorRect={aliasPopover.rect}
+            onClose={() => setAliasPopover(null)}
+            onStarted={() => {
+              setAliasPopover(null);
+              setMailboxMenuOpen(false);
+            }}
+          />
+        </Suspense>
       )}
 
       {!onOpenUpdates && (

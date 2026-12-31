@@ -23,6 +23,7 @@ import {
   type BackupImportResult,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { IS_LITE_EDITION } from '../../edition';
 import { downloadOrSaveTextFile } from '../../platform/bridge';
 import {
   evaluateBackupExportForm,
@@ -262,7 +263,7 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
   };
 
   const handleExportPlaintext = async () => {
-    if (!canSubmitPlaintext) return;
+    if (!IS_LITE_EDITION || !canSubmitPlaintext) return;
     setPlainExporting(true);
     setPlainError('');
     setPlainResult(null);
@@ -788,6 +789,7 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
           )}
 
           {/* 受控明文多段文本格式导出（复用 BackupGuard） */}
+          {IS_LITE_EDITION && (
           <div className="rounded-xl border border-rose-200 dark:border-rose-800/60 overflow-hidden">
             <button
               type="button"
@@ -965,6 +967,7 @@ export const AccountBackupPanel: React.FC<AccountBackupPanelProps> = ({
               </div>
             )}
           </div>
+          )}
 
           <div className="pt-2 flex justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
             {!embedded && onClose && (

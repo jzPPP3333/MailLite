@@ -98,6 +98,17 @@ class TestChangelogAudit(unittest.TestCase):
         git(self.repo, "commit", "-m", "fix(ci): stabilize github workflow")
         self.sha_ci_fix = git(self.repo, "rev-parse", "--short", "HEAD")
 
+        # 7) OnlyIn 专属轨道提交（feat(onlyin) / feat(extension) / fix(onlyin)）应自动跳过，不计入 MailLite Full 日志
+        (self.repo / "onlyin_ext.ts").write_text("export const onlyin = true;\n", encoding="utf-8")
+        git(self.repo, "add", "onlyin_ext.ts")
+        git(self.repo, "commit", "-m", "feat(onlyin): add onlyin-only radar panel")
+        self.sha_onlyin_feat = git(self.repo, "rev-parse", "--short", "HEAD")
+
+        (self.repo / "onlyin_ext.ts").write_text("export const onlyin = 'v2';\n", encoding="utf-8")
+        git(self.repo, "add", "onlyin_ext.ts")
+        git(self.repo, "commit", "-m", "feat(extension): package mv3 extension for OnlyIn")
+        self.sha_ext_feat = git(self.repo, "rev-parse", "--short", "HEAD")
+
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
@@ -110,6 +121,8 @@ class TestChangelogAudit(unittest.TestCase):
         self.assertEqual(by_sha[self.sha_rel_fix].kind, "RELEASED_FIX")
         self.assertEqual(by_sha[self.sha_trailer_skip].kind, "SKIPPED")
         self.assertEqual(by_sha[self.sha_ci_fix].kind, "SKIPPED")
+        self.assertEqual(by_sha[self.sha_onlyin_feat].kind, "SKIPPED")
+        self.assertEqual(by_sha[self.sha_ext_feat].kind, "SKIPPED")
 
     def test_cross_check_blocks_false_fixed_and_false_added(self) -> None:
         frag_dir = self.repo / ".changelog"

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -121,6 +122,10 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	cfg.HasGoogleClientSecret = googleSecretMasked
 	if config.IsLite {
 		cfg.TOTPEnabled = false
+	} else {
+		// 严格单向功能流：OnlyIn 专属设置项不在 MailLite Full 版中对外暴露
+		cfg.AccountGroups = nil
+		cfg.ClipboardClearSec = 0
 	}
 	if strings.TrimSpace(cfg.OutlookClientID) == "" {
 		cfg.OutlookClientID = mail.DefaultOutlookClientID()
@@ -133,8 +138,19 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		cfg.AccessPIN = ""
 		dataDir = ""
 	}
+	var settingsPayload any = cfg
+	if !config.IsLite {
+		if raw, mErr := json.Marshal(cfg); mErr == nil {
+			var m map[string]any
+			if uErr := json.Unmarshal(raw, &m); uErr == nil {
+				delete(m, "account_groups")
+				delete(m, "clipboard_clear_sec")
+				settingsPayload = m
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"settings":              cfg,
+		"settings":              settingsPayload,
 		"bark_url_masked":       barkMasked,
 		"tg_bot_token_masked":   tgMasked,
 		"api_token_masked":      apiMasked,
@@ -169,21 +185,27 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := payload.SystemSettings
-	if payload.ClipboardClearSec != nil {
-		next.ClipboardClearSec = *payload.ClipboardClearSec
+	if config.IsLite {
+		if payload.ClipboardClearSec != nil {
+			next.ClipboardClearSec = *payload.ClipboardClearSec
+		} else {
+			// 局部更新未携带该字段时保留原值，显式传 0（关闭自动清空）仍会生效
+			next.ClipboardClearSec = oldCfg.ClipboardClearSec
+		}
+		if next.ClipboardClearSec < 0 {
+			next.ClipboardClearSec = 0
+		} else if next.ClipboardClearSec > 600 {
+			next.ClipboardClearSec = 600
+		}
+		if next.AccountGroups == nil {
+			next.AccountGroups = oldCfg.AccountGroups
+		} else {
+			next.AccountGroups = normalizeAccountGroupsMap(next.AccountGroups)
+		}
 	} else {
-		// 局部更新未携带该字段时保留原值，显式传 0（关闭自动清空）仍会生效
+		// Full 完整版忽略 OnlyIn 专属的剪贴板清理与账号分组设置字段，保持原值不生效
 		next.ClipboardClearSec = oldCfg.ClipboardClearSec
-	}
-	if next.ClipboardClearSec < 0 {
-		next.ClipboardClearSec = 0
-	} else if next.ClipboardClearSec > 600 {
-		next.ClipboardClearSec = 600
-	}
-	if next.AccountGroups == nil {
 		next.AccountGroups = oldCfg.AccountGroups
-	} else {
-		next.AccountGroups = normalizeAccountGroupsMap(next.AccountGroups)
 	}
 	next.AccessPIN = strings.TrimSpace(next.AccessPIN)
 	next.BarkURL = strings.TrimSpace(next.BarkURL)

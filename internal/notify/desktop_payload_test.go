@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/store"
 )
 
@@ -82,14 +83,20 @@ func TestBuildDesktopNotifyPayloadsMergedBatchKeepsPureVerifyURL(t *testing.T) {
 	if p.AutoCopyOTP {
 		t.Fatalf("无短码时不得自动拷码: %+v", p)
 	}
-	if p.VerifyURL != "https://example.com/verify?token=fresh" {
-		t.Fatalf("合并分支丢失纯确认链接: %+v", p)
-	}
-	if p.SenderName != "GitHub" {
-		t.Fatalf("合并分支发件人元数据异常: %q", p.SenderName)
-	}
-	if p.MessageID != 202 || p.AccountID != 7 {
-		t.Fatalf("合并分支邮件/账户元数据应指向确认链接邮件: id=%d account=%d", p.MessageID, p.AccountID)
+	if config.IsLite {
+		if p.VerifyURL != "https://example.com/verify?token=fresh" {
+			t.Fatalf("合并分支丢失纯确认链接: %+v", p)
+		}
+		if p.SenderName != "GitHub" {
+			t.Fatalf("合并分支发件人元数据异常: %q", p.SenderName)
+		}
+		if p.MessageID != 202 || p.AccountID != 7 {
+			t.Fatalf("合并分支邮件/账户元数据应指向确认链接邮件: id=%d account=%d", p.MessageID, p.AccountID)
+		}
+	} else {
+		if p.VerifyURL != "" {
+			t.Fatalf("Full 完整版合并通知不应透传 OnlyIn 纯确认链接: %+v", p)
+		}
 	}
 	if p.Count != 4 {
 		t.Fatalf("合并计数异常: %d", p.Count)
@@ -109,14 +116,20 @@ func TestBuildDesktopNotifyPayloadsSinglePureVerifyURLTitle(t *testing.T) {
 	if len(payloads) != 1 {
 		t.Fatalf("expected 1 payload, got %d", len(payloads))
 	}
-	if payloads[0].Title != "确认链接 · GitHub" {
-		t.Fatalf("纯确认链接标题格式异常: %q", payloads[0].Title)
+	if config.IsLite {
+		if payloads[0].Title != "确认链接 · GitHub" {
+			t.Fatalf("纯确认链接标题格式异常: %q", payloads[0].Title)
+		}
+		if !strings.Contains(payloads[0].Title, "确认链接") {
+			t.Fatalf("unexpected title: %q", payloads[0].Title)
+		}
+	} else {
+		if payloads[0].Title != "GitHub" {
+			t.Fatalf("Full 完整版不应使用 OnlyIn 专属确认链接标题: %q", payloads[0].Title)
+		}
 	}
 	if payloads[0].VerifyURL != "https://example.com/verify?token=1" || payloads[0].AutoCopyOTP {
 		t.Fatalf("纯确认链接载荷字段异常: %+v", payloads[0])
-	}
-	if !strings.Contains(payloads[0].Title, "确认链接") {
-		t.Fatalf("unexpected title: %q", payloads[0].Title)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
+	"mailbox-hub/internal/config"
 	"mailbox-hub/internal/crypto"
 	"mailbox-hub/internal/notify"
 	"mailbox-hub/internal/store"
@@ -314,6 +315,9 @@ func TestFlagReconcileSnapshotBoundedAcrossNewUIDRounds(t *testing.T) {
 }
 
 func TestSyncStatsCounters(t *testing.T) {
+	if !config.IsLite {
+		t.Skip("sync stats counters are OnlyIn-only")
+	}
 	dir := t.TempDir()
 	vault, err := crypto.NewVaultFromDir(dir, true)
 	if err != nil {
